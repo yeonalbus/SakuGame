@@ -161,16 +161,17 @@ input[type="checkbox"] {
   padding: 20px 24px 32px;
 }
 
-/* 卡片栅格（v0.3.0：固定 260px 卡片宽度 + 4:3 封面） */
+/* 卡片栅格（v0.3.0：4:3 封面 + 响应式对称间距） */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 260px));
-  gap: 18px;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 20px;
   align-items: stretch;
 }
 
 .card {
-  width: 260px;
+  width: 100%;
+  min-width: 0;
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -874,17 +875,7 @@ input[type="checkbox"] {
 }
 
 /* 卡片版本数角标 */
-.version-badge {
-  position: absolute;
-  left: 6px;
-  bottom: 6px;
-  background: rgba(10, 12, 16, 0.82);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 1px 6px;
-  font-size: 11px;
-  color: var(--text-dim);
-}
+
 
 /* 确认对话框（替代系统 window.confirm） */
 .modal-mask {

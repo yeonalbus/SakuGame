@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUpdated, watch } from "vue";
+import { ref, computed, onMounted, onUpdated, onUnmounted, watch } from "vue";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { GameRow } from "../types";
 
@@ -58,8 +58,19 @@ function fitTags() {
   }
 }
 
-onMounted(fitTags);
+let resizeObserver: ResizeObserver | null = null;
+
+onMounted(() => {
+  fitTags();
+  if (tagsBoxEl.value && typeof ResizeObserver !== "undefined") {
+    resizeObserver = new ResizeObserver(() => fitTags());
+    resizeObserver.observe(tagsBoxEl.value);
+  }
+});
 onUpdated(fitTags);
+onUnmounted(() => {
+  resizeObserver?.disconnect();
+});
 
 function open() {
   if (missing.value) return;
