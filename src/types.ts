@@ -25,6 +25,18 @@ export interface RepositoryRow {
   last_scan_at: string | null;
   locators: RepositoryLocator[];
   resolved_path: string | null;
+  missing_count: number;
+  missing_resolved_count: number;
+}
+
+export interface MissingGameRow {
+  id: number;
+  repository_id: number;
+  relative_path: string;
+  display_name: string;
+  game_code: string | null;
+  missing_resolved: boolean;
+  updated_at: string;
 }
 
 export interface NewLocator {

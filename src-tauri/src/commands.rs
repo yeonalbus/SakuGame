@@ -18,7 +18,7 @@ use crate::metadata;
 use crate::models::{
     AlterRef, AlterSummary, BlocklistRow, CacheConfig, CacheUsage, ExecutableRow, ExeCandidate,
     GameDetail, GameRow, GameVersionRow, LocatorKind, MetadataConflictChoice,
-    MetadataFetchOutcome, MetadataSearchItem, NetworkConfig, NewRepository,
+    MetadataFetchOutcome, MetadataSearchItem, MissingGameRow, NetworkConfig, NewRepository,
     RepositoryDeletePreview, RepositoryLocator, RepositoryRow, ScanPhase, ScanProgress, ScanScope,
     ScanSummary, TransferPreflight, TransferTaskView, UnblockOutcome, VersionState,
     VideoAvailability, WritebackCandidates,
@@ -51,6 +51,8 @@ pub fn list_repositories(state: State<'_, AppState>) -> AppResult<Vec<Repository
                     is_offline: r.get::<_, i64>(6)? != 0,
                     locators: Vec::new(),
                     resolved_path: None,
+                    missing_count: 0,
+                    missing_resolved_count: 0,
                 })
             })?
             .filter_map(|r| r.ok())
@@ -65,6 +67,9 @@ pub fn list_repositories(state: State<'_, AppState>) -> AppResult<Vec<Repository
                     .find(|l| &l.kind == kind)
                     .map(|l| l.path_template.clone())
             });
+            let (mc, mrc) = count_missing_games(conn, row.id)?;
+            row.missing_count = mc;
+            row.missing_resolved_count = mrc;
             out.push(row);
         }
         Ok(out)
@@ -671,6 +676,84 @@ pub fn delete_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
     Ok(())
 }
 
+/// 列出某仓库下所有失效的游戏档案（游戏标识层丢失）
+#[tauri::command]
+pub fn list_missing_games(
+    state: State<'_, AppState>,
+    repository_id: i64,
+) -> AppResult<Vec<MissingGameRow>> {
+    state.db.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, repository_id, relative_path, display_name, game_code, missing_resolved, updated_at
+             FROM games
+             WHERE repository_id=?1 AND status='missing'
+             ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![repository_id], |r| {
+                Ok(MissingGameRow {
+                    id: r.get(0)?,
+                    repository_id: r.get(1)?,
+                    relative_path: r.get(2)?,
+                    display_name: r.get(3)?,
+                    game_code: r.get(4)?,
+                    missing_resolved: r.get::<_, i64>(5)? != 0,
+                    updated_at: r.get(6)?,
+                })
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(rows)
+    })
+}
+
+/// 切换失效游戏档案的「已找回」划线标记（仅持久化标识，不删除记录）
+#[tauri::command]
+pub fn set_missing_game_resolved(
+    state: State<'_, AppState>,
+    game_id: i64,
+    resolved: bool,
+) -> AppResult<()> {
+    state.db.with(|conn| {
+        let affected = conn.execute(
+            "UPDATE games SET missing_resolved=?1 WHERE id=?2 AND status='missing'",
+            params![if resolved { 1i64 } else { 0i64 }, game_id],
+        )?;
+        if affected == 0 {
+            return Err(AppError::GameNotFound(game_id));
+        }
+        Ok(())
+    })
+}
+
+/// 永久删除一条失效游戏档案记录（不进入黑名单，同时清理对应 SakuMeta）
+#[tauri::command]
+pub fn delete_missing_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
+    let meta_target: Option<(i64, Option<String>)> = state.db.with_mut(|conn| {
+        let tx = conn.transaction()?;
+        let row: Option<(i64, Option<String>, String)> = tx
+            .query_row(
+                "SELECT repository_id, game_uuid, status FROM games WHERE id=?1",
+                params![game_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((repository_id, game_uuid, status)) = row else {
+            return Err(AppError::GameNotFound(game_id));
+        };
+        if status != "missing" {
+            return Err(AppError::InvalidInput("仅失效记录可通过此操作删除".into()));
+        }
+        tx.execute("DELETE FROM games WHERE id=?1", params![game_id])?;
+        tx.commit()?;
+        Ok(Some((repository_id, game_uuid)))
+    })?;
+    if let Some((repo_id, Some(guuid))) = meta_target {
+        metadata::cleanup_game_meta(repo_id, &guuid);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn list_blocklist(state: State<'_, AppState>) -> AppResult<Vec<BlocklistRow>> {
     state.db.with(|conn| {
@@ -1204,10 +1287,16 @@ fn run_single_scan(
     // 目录已不存在 → 标记 missing 并明确报错，不静默
     let dir = join_rel(Path::new(&root), &game_rel);
     if !dir.is_dir() {
+        let now = Db::now();
         let _ = db.with(|conn| {
             conn.execute(
                 "UPDATE games SET status='missing', updated_at=?1 WHERE id=?2",
-                params![Db::now(), game_id],
+                params![now, game_id],
+            )?;
+            conn.execute(
+                "UPDATE game_versions SET status='missing', updated_at=?1
+                 WHERE game_id=?2 AND status='ok' AND source != 'manual'",
+                params![now, game_id],
             )?;
             Ok(())
         });
@@ -1224,8 +1313,8 @@ fn run_single_scan(
 
     match store::apply_single(&db, game_id, &game) {
         Ok(outcome) => {
-            // v2.1：单档案重扫同样补写/校验锚点（用户手删锚点时靠这里恢复）
-            let anchor_report = anchor::sync_repository(&db, Path::new(&root), repository_id)
+            // v2.1：单档案重扫仅同步该档案的锚点，避免扫动同仓库其他条目
+            let anchor_report = anchor::sync_game(&db, Path::new(&root), game_id)
                 .unwrap_or_default();
             let warning_total = warnings.total() + anchor_report.failed;
             let _ = db.with(|conn| {
@@ -1353,7 +1442,7 @@ fn load_repository(conn: &Connection, id: i64) -> AppResult<RepositoryRow> {
         "SELECT id, name, share_name, relative_root, active_locator, last_scan_at, is_offline
          FROM repositories WHERE id=?1",
     )?;
-    let row = stmt
+    let mut row = stmt
         .query_row(params![id], |r| {
             Ok(RepositoryRow {
                 id: r.get(0)?,
@@ -1365,11 +1454,29 @@ fn load_repository(conn: &Connection, id: i64) -> AppResult<RepositoryRow> {
                 is_offline: r.get::<_, i64>(6)? != 0,
                 locators: Vec::new(),
                 resolved_path: None,
+                missing_count: 0,
+                missing_resolved_count: 0,
             })
         })
         .optional()?
         .ok_or(AppError::RepositoryNotFound(id))?;
+    let (mc, mrc) = count_missing_games(conn, row.id)?;
+    row.missing_count = mc;
+    row.missing_resolved_count = mrc;
     Ok(row)
+}
+
+fn count_missing_games(conn: &Connection, repository_id: i64) -> AppResult<(u32, u32)> {
+    let (missing, resolved): (i64, i64) = conn.query_row(
+        "SELECT
+            COALESCE(SUM(CASE WHEN missing_resolved = 0 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN missing_resolved != 0 THEN 1 ELSE 0 END), 0)
+         FROM games
+         WHERE repository_id=?1 AND status='missing'",
+        params![repository_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok((missing.max(0) as u32, resolved.max(0) as u32))
 }
 
 fn load_locators(conn: &Connection, repository_id: i64) -> AppResult<Vec<RepositoryLocator>> {

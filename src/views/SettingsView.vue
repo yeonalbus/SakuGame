@@ -3,6 +3,7 @@ import { ref, reactive, computed, onMounted, onUnmounted } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { api, errorText, formatBytes, onScanFailed, onScanFinished, onScanProgress } from "../api";
+import MissingGamesDialog from "../components/MissingGamesDialog.vue";
 import { askConfirm } from "../confirm";
 import type {
   BlocklistRow,
@@ -55,6 +56,7 @@ const progress = ref<ScanProgress | null>(null);
 const version = ref("");
 const showForm = ref(false);
 const busy = ref(false);
+const missingDialogRepo = ref<{ id: number; name: string } | null>(null);
 
 /** 最近一次扫描的可见性告警明细 */
 const lastWarnings = ref<{
@@ -613,6 +615,20 @@ onUnmounted(() => {
               <span class="tag" :class="r.is_offline ? 'off' : 'ok'">
                 {{ r.is_offline ? "离线" : "已配置" }}
               </span>
+              <button
+                v-if="r.missing_count + r.missing_resolved_count > 0"
+                type="button"
+                class="missing-pill"
+                :class="{ resolved: r.missing_count === 0 }"
+                title="查看并管理已失效的游戏文件夹记录"
+                @click="missingDialogRepo = { id: r.id, name: r.name }"
+              >
+                {{
+                  r.missing_count > 0
+                    ? `失效 ${r.missing_count}`
+                    : `已找回 ${r.missing_resolved_count}`
+                }}
+              </button>
               <span class="muted" style="margin-left: 8px">{{ r.name }}</span>
             </div>
             <div style="display: flex; gap: 6px">
@@ -696,5 +712,14 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
+
+    <MissingGamesDialog
+      v-if="missingDialogRepo"
+      :repo-id="missingDialogRepo.id"
+      :repo-name="missingDialogRepo.name"
+      @close="missingDialogRepo = null"
+      @changed="loadRepos"
+      @toast="(text, err) => emit('toast', text, err)"
+    />
   </div>
 </template>

@@ -50,6 +50,12 @@ impl Db {
             conn.execute("ALTER TABLE repositories ADD COLUMN cache_slot INTEGER", [])?;
         }
         ensure_v21_columns(&conn)?;
+        if !table_has_column(&conn, "games", "missing_resolved")? {
+            conn.execute(
+                "ALTER TABLE games ADD COLUMN missing_resolved INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         backfill_cache_slots(&conn)?;
         backfill_v21_uuids(&conn)?;
         conn.execute(
@@ -118,7 +124,8 @@ impl Db {
 ///     games 追加 game_uuid；game_versions 追加 version_uuid / last_known_path / anchor_hash / user_path；
 ///     追加 alter_files / mtime_baseline / writeback_packages。
 /// v6（v0.3.0）：追加 game_metadata（DLsite 在线元数据），默认初始化网络设置。
-pub const SCHEMA_VERSION: i32 = 6;
+/// v7：games 追加 missing_resolved（失效弹窗「已找回」划线标记）。
+pub const SCHEMA_VERSION: i32 = 7;
 
 /// 仓库根级目录排除名单默认值（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）
 pub const DEFAULT_ROOT_EXCLUDED_DIRS: &str = r##"["#recycle","@eaDir","#snapshot","$RECYCLE.BIN","System Volume Information","lost+found",".Trash*",".DS_Store"]"##;
@@ -171,6 +178,7 @@ CREATE TABLE IF NOT EXISTS games (
     size_bytes          INTEGER NOT NULL DEFAULT 0,
     selected_version_id INTEGER,
     status              TEXT    NOT NULL DEFAULT 'ok' CHECK (status IN ('ok','missing')),
+    missing_resolved    INTEGER NOT NULL DEFAULT 0,
     created_at          TEXT    NOT NULL,
     updated_at          TEXT    NOT NULL,
     UNIQUE (repository_id, relative_path)
@@ -544,8 +552,13 @@ mod tests {
         let (db, dir) = temp_db("meta");
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("6")
+            Some("7")
         );
+        db.with(|c| {
+            assert!(table_has_column(c, "games", "missing_resolved")?);
+            Ok(())
+        })
+        .unwrap();
         let excluded = db.get_setting("root_excluded_dirs").unwrap().unwrap();
         assert!(excluded.contains("#recycle") && excluded.contains("@eaDir"));
         let _ = std::fs::remove_dir_all(&dir);

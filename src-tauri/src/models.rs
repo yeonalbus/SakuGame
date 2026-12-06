@@ -285,6 +285,24 @@ pub struct RepositoryRow {
     pub locators: Vec<RepositoryLocator>,
     /// 当前可达的绝对路径（探测后填充；不可达为 None）
     pub resolved_path: Option<String>,
+    /// 未处理的失效游戏档案数（status='missing' AND missing_resolved=0）
+    #[serde(default)]
+    pub missing_count: u32,
+    /// 已划线标记为找回的失效游戏档案数（status='missing' AND missing_resolved=1）
+    #[serde(default)]
+    pub missing_resolved_count: u32,
+}
+
+/// 失效的游戏档案条目（游戏标识层目录丢失）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MissingGameRow {
+    pub id: i64,
+    pub repository_id: i64,
+    pub relative_path: String,
+    pub display_name: String,
+    pub game_code: Option<String>,
+    pub missing_resolved: bool,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

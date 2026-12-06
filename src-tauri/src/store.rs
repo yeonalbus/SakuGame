@@ -198,8 +198,9 @@ fn upsert_game(
     match existing {
         Some(id) => {
             // 只刷新客观字段；display_name / game_code / cover_path / selected_version_id 不动
+            // 目录重新出现时清除「已找回」划线标记
             tx.execute(
-                "UPDATE games SET layout=?1, size_bytes=?2, status='ok', updated_at=?3 WHERE id=?4",
+                "UPDATE games SET layout=?1, size_bytes=?2, status='ok', missing_resolved=0, updated_at=?3 WHERE id=?4",
                 params![g.layout.as_str(), g.size_bytes as i64, now, id],
             )?;
             Ok((id, false))
@@ -417,6 +418,11 @@ fn mark_missing_games(
         }
         tx.execute(
             "UPDATE games SET status='missing', updated_at=?1 WHERE id=?2",
+            params![now, id],
+        )?;
+        tx.execute(
+            "UPDATE game_versions SET status='missing', updated_at=?1
+             WHERE game_id=?2 AND status='ok' AND source != 'manual'",
             params![now, id],
         )?;
         n += 1;
@@ -942,6 +948,52 @@ mod tests {
             1,
             "同一路径只应有一行"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 游戏目录被删除后复扫：游戏与非手动版本一并标 missing；放回后复扫恢复 ok 并清除 missing_resolved
+    #[test]
+    fn missing_game_cascades_to_versions_and_resets_resolved_on_restore() {
+        let (db, dir) = temp_db("missing_cascade");
+        let repo = seed_repo(&db);
+
+        apply_report(&db, repo, &[standard_game("L", &["Ver1.0", "Ver2.0"])], true).unwrap();
+        // 空扫一次 → 游戏 L 及其非手动版本都应变为 missing
+        let out = apply_report(&db, repo, &[], true).unwrap();
+        assert_eq!(out.missing, 1);
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM games WHERE relative_path='L' AND status='missing'"),
+            1
+        );
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM game_versions WHERE status='missing'"),
+            2,
+            "游戏缺失时其下非手动版本必须联动标 missing"
+        );
+
+        // 模拟用户在弹窗点击「划线」
+        db.with(|c| {
+            c.execute(
+                "UPDATE games SET missing_resolved=1 WHERE relative_path='L'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 同名目录放回并复扫 → 恢复 ok 且清除 missing_resolved
+        apply_report(&db, repo, &[standard_game("L", &["Ver1.0", "Ver2.0"])], true).unwrap();
+        let (status, resolved): (String, i64) = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT status, missing_resolved FROM games WHERE relative_path='L'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(status, "ok");
+        assert_eq!(resolved, 0, "目录恢复后应自动清除已找回标记");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

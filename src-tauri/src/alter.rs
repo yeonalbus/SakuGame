@@ -806,6 +806,12 @@ fn manifest_total(m: &WritebackManifest) -> i64 {
 pub fn apply_manifest(db: &Db, manifest: &WritebackManifest) -> AppResult<()> {
     let repo_root = crate::transfer::resolve_repo_root(db, manifest.repository_id)?;
     let version_root = join_rel(&repo_root, &manifest.version_rel);
+    if !extend_path(&version_root).is_dir() {
+        return Err(AppError::Internal(format!(
+            "目标版本目录不存在，无法回写：{}",
+            version_root.display()
+        )));
+    }
     let alter = anchor::alter_dir(&version_root);
     let staged_root = manifest_staged_root(db, manifest.task_id)?;
 

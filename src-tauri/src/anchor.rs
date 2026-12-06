@@ -86,15 +86,19 @@ impl AnchorSync {
 }
 
 /// 保证版本层根下有正确锚点。
-/// `SakuAlter` 不存在时**创建目录**（扫描期也要落锚点）；写入失败（只读盘 / 网络）向上返回错误，
+/// **物理防线**：`version_root` 本身不存在时直接跳过，绝不允许通过 `create_dir_all` 反向重建已删除目录；
+/// `SakuAlter` 不存在时仅创建这一层目录（`create_dir`）；写入失败（只读盘 / 网络）向上返回错误，
 /// 由调用方按告警处理，不阻断扫描。
 pub fn ensure_anchor(version_root: &Path, game_uuid: &str, version_uuid: &str) -> AppResult<AnchorSync> {
     if game_uuid.is_empty() || version_uuid.is_empty() {
         return Ok(AnchorSync::skipped());
     }
+    if !extend_path(version_root).is_dir() {
+        return Ok(AnchorSync::skipped());
+    }
     let dir = alter_dir(version_root);
-    if !dir.is_dir() {
-        std::fs::create_dir_all(extend_path(&dir))?;
+    if !extend_path(&dir).is_dir() {
+        std::fs::create_dir(extend_path(&dir))?;
     }
     let path = dir.join(ANCHOR_FILE);
     let existing = read_anchor(&path);
@@ -135,7 +139,7 @@ pub struct SyncReport {
 }
 
 /// 扫描落库后同步整仓锚点（每个版本一个）。
-/// 单个版本写失败只计数，不中断其余版本。
+/// 仅同步 `g.status='ok' AND v.status='ok'` 且磁盘目录确实存在的版本；单个版本写失败只计数，不中断其余版本。
 pub fn sync_repository(
     db: &Db,
     repository_root: &Path,
@@ -145,7 +149,7 @@ pub fn sync_repository(
         let mut stmt = conn.prepare(
             "SELECT v.id, v.relative_path, COALESCE(g.game_uuid,''), COALESCE(v.version_uuid,'')
              FROM game_versions v JOIN games g ON g.id = v.game_id
-             WHERE g.repository_id=?1 AND v.status='ok'",
+             WHERE g.repository_id=?1 AND g.status='ok' AND v.status='ok'",
         )?;
         let it = stmt.query_map(params![repository_id], |r| {
             Ok((
@@ -157,10 +161,45 @@ pub fn sync_repository(
         })?;
         Ok(it.filter_map(|r| r.ok()).collect())
     })?;
+    sync_version_rows(db, repository_root, rows)
+}
 
+/// 单档案重扫后只同步该游戏下状态为 `ok` 且目录存在的版本锚点。
+pub fn sync_game(
+    db: &Db,
+    repository_root: &Path,
+    game_id: i64,
+) -> AppResult<SyncReport> {
+    let rows: Vec<(i64, String, String, String)> = db.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT v.id, v.relative_path, COALESCE(g.game_uuid,''), COALESCE(v.version_uuid,'')
+             FROM game_versions v JOIN games g ON g.id = v.game_id
+             WHERE v.game_id=?1 AND g.status='ok' AND v.status='ok'",
+        )?;
+        let it = stmt.query_map(params![game_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        Ok(it.filter_map(|r| r.ok()).collect())
+    })?;
+    sync_version_rows(db, repository_root, rows)
+}
+
+fn sync_version_rows(
+    db: &Db,
+    repository_root: &Path,
+    rows: Vec<(i64, String, String, String)>,
+) -> AppResult<SyncReport> {
     let mut report = SyncReport::default();
     for (version_id, version_rel, game_uuid, version_uuid) in rows {
         let vroot = join_rel(repository_root, &version_rel);
+        if !extend_path(&vroot).is_dir() {
+            continue;
+        }
         match ensure_anchor(&vroot, &game_uuid, &version_uuid) {
             Ok(sync) if sync.state == "skipped" => continue,
             Ok(sync) => {
@@ -338,17 +377,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 写入失败（只读盘 / 父路径非法）必须向上返回错误，由 sync_repository 计入告警
+    /// 写入失败（SakuAlter 无法创建）必须向上返回错误，由 sync_repository 计入告警
     #[test]
     fn ensure_anchor_reports_error_when_unwritable() {
         let dir = temp_dir("badroot");
-        let blocker = dir.join("blocker");
-        std::fs::write(&blocker, b"x").unwrap(); // 用文件占位，使其下无法建目录
-        let root = blocker.join("nested");
+        std::fs::write(dir.join(ALTER_DIR), b"x").unwrap(); // 用同名文件占位，使 SakuAlter 无法建目录
         assert!(
-            ensure_anchor(&root, "g-1", "v-1").is_err(),
-            "无法创建目录时应返回错误"
+            ensure_anchor(&dir, "g-1", "v-1").is_err(),
+            "无法创建 SakuAlter 目录时应返回错误"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 物理防线：版本目录本身不存在时直接跳过，绝不重建被删除的目录
+    #[test]
+    fn ensure_anchor_skips_when_version_root_missing() {
+        let dir = temp_dir("missingroot");
+        let deleted = dir.join("DeletedGame").join("Ver1.0");
+        let sync = ensure_anchor(&deleted, "g-1", "v-1").unwrap();
+        assert_eq!(sync.state, "skipped");
+        assert!(!deleted.exists(), "不得重建已删除的版本目录");
+        assert!(!dir.join("DeletedGame").exists(), "不得重建已删除的游戏目录");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

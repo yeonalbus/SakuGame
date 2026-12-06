@@ -13,6 +13,7 @@ import type {
   MetadataFetchOutcome,
   MetadataProgressEvent,
   MetadataSearchItem,
+  MissingGameRow,
   NetworkConfig,
   NewRepository,
   RepositoryDeletePreview,
@@ -50,6 +51,12 @@ export const api = {
     coverPath: string | null,
   ) => invoke<void>("update_game", { gameId, displayName, gameCode, coverPath }),
   deleteGame: (gameId: number) => invoke<void>("delete_game", { gameId }),
+  listMissingGames: (repositoryId: number) =>
+    invoke<MissingGameRow[]>("list_missing_games", { repositoryId }),
+  setMissingGameResolved: (gameId: number, resolved: boolean) =>
+    invoke<void>("set_missing_game_resolved", { gameId, resolved }),
+  deleteMissingGame: (gameId: number) =>
+    invoke<void>("delete_missing_game", { gameId }),
 
   // 版本
   updateVersion: (versionId: number, displayName: string, note: string | null) =>
