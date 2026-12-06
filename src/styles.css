@@ -3202,6 +3202,46 @@ button.danger-solid:hover:not(:disabled) {
   width: 210px;
 }
 
+.net-proxy-input:disabled {
+  opacity: 0.45;
+  color: var(--text-faint);
+  background: rgba(20, 22, 26, 0.6);
+  cursor: not-allowed;
+}
+
+.unit-switch {
+  display: inline-flex;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.unit-switch button {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  color: var(--text-dim);
+  padding: 6px 12px;
+  font-size: 12.5px;
+}
+
+.unit-switch button + button {
+  border-left: 1px solid var(--border);
+}
+
+.unit-switch button:hover:not(.active) {
+  background: var(--bg-hover);
+  color: var(--text);
+  border-color: transparent;
+}
+
+.unit-switch button.active {
+  background: var(--bg-active);
+  color: var(--text);
+  font-weight: 600;
+}
+
 .net-switch {
   position: relative;
   width: 40px;
