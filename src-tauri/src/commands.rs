@@ -231,8 +231,8 @@ pub fn delete_repository(state: State<'_, AppState>, repository_id: i64) -> AppR
 
 const GAME_ROW_SQL: &str = "SELECT g.id, g.repository_id, g.relative_path, g.layout, g.display_name,
         g.game_code, g.cover_path, g.size_bytes, g.status, g.selected_version_id, g.updated_at,
-        (SELECT COUNT(*) FROM game_versions v WHERE v.game_id = g.id),
-        (SELECT v.display_name FROM game_versions v WHERE v.id = g.selected_version_id),
+        (SELECT COUNT(*) FROM game_versions v WHERE v.game_id = g.id AND v.status = 'ok'),
+        (SELECT v.display_name FROM game_versions v WHERE v.id = g.selected_version_id AND v.status = 'ok'),
         (SELECT m.tags_json FROM game_metadata m WHERE m.game_id = g.id),
         (SELECT m.rating FROM game_metadata m WHERE m.game_id = g.id),
         (SELECT m.cover_local FROM game_metadata m WHERE m.game_id = g.id)
@@ -1383,7 +1383,7 @@ fn load_versions(conn: &Connection, game_id: i64) -> AppResult<Vec<GameVersionRo
     let mut stmt = conn.prepare(
         "SELECT id, game_id, relative_path, version_label, display_name, note, game_type,
                 size_bytes, source, status, updated_at, user_path
-         FROM game_versions WHERE game_id=?1
+         FROM game_versions WHERE game_id=?1 AND status='ok'
          ORDER BY version_label COLLATE NOCASE ASC",
     )?;
     let mut rows: Vec<GameVersionRow> = stmt
