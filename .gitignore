@@ -41,3 +41,11 @@ Thumbs.db
 
 # ---- 扫描探测中间产物 ----
 _probe/
+
+# ---- 本地文件夹 ----
+_local/
+
+# ---- 规划文档（DSPlans 仅上传 VerNotes，不上传 YeonPlans）----
+DSPlans/*
+!DSPlans/VerNotes/
+YeonPlans/
