@@ -1008,8 +1008,8 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <!-- 5. 底部：手动新建版本 -->
-    <div class="gdet-foot">
+    <!-- 5. 底部：手动新建版本（仅在版本管理 Tab 下显示） -->
+    <div v-if="activeTab === 'versions'" class="gdet-foot">
       <button class="primary manual-open" @click="openManual">＋ 手动新建版本</button>
 
       <div v-if="manualOpen" class="manual-panel">
