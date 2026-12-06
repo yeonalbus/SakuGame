@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from "vue";
+import { ref, computed, nextTick, onMounted, onUnmounted } from "vue";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -61,6 +61,7 @@ const activeMediaIdx = ref(0);
 const videoPlaying = ref(false);
 const videoStates = ref<VideoAvailability[]>([]);
 const zoomOpen = ref(false);
+const thumbsTrackEl = ref<HTMLElement | null>(null);
 
 type LightboxItem =
   | { kind: "video"; label: string; url: string; localPath: string | null; localOk: boolean }
@@ -129,6 +130,17 @@ function selectLightbox(i: number) {
   if (cur && cur.kind === "video" && cur.localPath && !cur.localOk) {
     emit("toast", "本地视频资源缺失或损坏，已自动切换为外链兜底", true);
   }
+  void nextTick(() => {
+    const el = thumbsTrackEl.value?.children[i] as HTMLElement | undefined;
+    el?.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+  });
+}
+
+function stepLightbox(delta: number) {
+  const n = lightboxItems.value.length;
+  if (n <= 1) return;
+  const next = (activeMediaIdx.value + delta + n) % n;
+  selectLightbox(next);
 }
 
 function toggleVideoPlay() {
@@ -747,9 +759,6 @@ onUnmounted(() => {
         <div class="gdet-stage">
           <template v-if="currentLightbox">
             <template v-if="currentLightbox.kind === 'video'">
-              <span class="gdet-stage-badge">
-                P0 · {{ currentLightbox.label }}（{{ videoPlaying ? "播放中" : "暂停态" }}）
-              </span>
               <video
                 v-if="videoPlaying && activeVideoSrc && (activeVideoSrc.includes('.mp4') || activeVideoSrc.includes('.webm') || activeVideoSrc.startsWith('asset:'))"
                 :src="activeVideoSrc"
@@ -767,9 +776,13 @@ onUnmounted(() => {
               </div>
             </template>
             <template v-else>
-              <span class="gdet-stage-badge">{{ currentLightbox.label }}</span>
-              <img :src="currentLightbox.src" alt="" class="gdet-stage-img" @click="zoomOpen = true" />
-              <button class="gdet-zoom-btn" @click="zoomOpen = true">放大查看</button>
+              <img
+                :src="currentLightbox.src"
+                alt=""
+                title="点击放大查看"
+                class="gdet-stage-img"
+                @click="zoomOpen = true"
+              />
             </template>
           </template>
           <div v-else class="gdet-stage-empty">
@@ -778,20 +791,39 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div v-if="lightboxItems.length > 0" class="gdet-thumbs">
-          <div
-            v-for="(item, idx) in lightboxItems"
-            :key="idx"
-            class="gdet-thumb"
-            :class="{ active: idx === activeMediaIdx }"
-            @click="selectLightbox(idx)"
+        <div v-if="lightboxItems.length > 0" class="gdet-thumb-bar">
+          <button
+            v-if="lightboxItems.length > 1"
+            type="button"
+            class="gdet-thumb-nav"
+            title="上一张"
+            @click="stepLightbox(-1)"
           >
-            <template v-if="item.kind === 'video'">
-              <div class="gdet-thumb-video">▶</div>
-              <span class="gdet-thumb-tag">P0视频</span>
-            </template>
-            <img v-else :src="item.src" alt="" />
+            ‹
+          </button>
+          <div ref="thumbsTrackEl" class="gdet-thumbs">
+            <div
+              v-for="(item, idx) in lightboxItems"
+              :key="idx"
+              class="gdet-thumb"
+              :class="{ active: idx === activeMediaIdx }"
+              @click="selectLightbox(idx)"
+            >
+              <template v-if="item.kind === 'video'">
+                <div class="gdet-thumb-video">▶</div>
+              </template>
+              <img v-else :src="item.src" alt="" />
+            </div>
           </div>
+          <button
+            v-if="lightboxItems.length > 1"
+            type="button"
+            class="gdet-thumb-nav"
+            title="下一张"
+            @click="stepLightbox(1)"
+          >
+            ›
+          </button>
         </div>
       </div>
 

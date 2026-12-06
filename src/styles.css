@@ -2539,11 +2539,44 @@ button.danger-solid:hover:not(:disabled) {
   text-align: center;
 }
 
+.gdet-thumb-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.gdet-thumb-nav {
+  width: 28px;
+  flex-shrink: 0;
+  padding: 0;
+  border-radius: 7px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  font-size: 18px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gdet-thumb-nav:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+  border-color: var(--accent-dim);
+}
+
 .gdet-thumbs {
+  flex: 1;
+  min-width: 0;
   display: flex;
   gap: 8px;
   overflow-x: auto;
-  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.gdet-thumbs::-webkit-scrollbar {
+  display: none;
 }
 
 .gdet-thumb {
