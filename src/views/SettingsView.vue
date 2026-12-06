@@ -491,7 +491,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div v-if="tab === 'repos'">
+    <div v-else-if="tab === 'repos'">
       <!-- v2：缓存池 -->
       <div class="section cache-section">
         <h3>缓存管理</h3>
