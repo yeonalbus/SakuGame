@@ -246,7 +246,7 @@ pub fn list_games(
     state.db.with(|conn| {
         let sql = format!(
             "{GAME_ROW_SQL}
-             WHERE (?1 IS NULL OR g.repository_id = ?1)
+             WHERE g.status = 'ok' AND (?1 IS NULL OR g.repository_id = ?1)
              ORDER BY g.display_name COLLATE NOCASE ASC"
         );
         let mut stmt = conn.prepare(&sql)?;
