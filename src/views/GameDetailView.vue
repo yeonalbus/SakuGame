@@ -797,7 +797,7 @@ onUnmounted(() => {
 
       <div class="gdet-info-v3">
         <div class="gdet-title-line">
-          <span class="gdet-code-pill" :class="{ empty: !(meta?.workno || detail.game_code) }">
+          <span class="gdet-code-pill" :class="{ 'is-empty': !(meta?.workno || detail.game_code) }">
             {{ meta?.workno || detail.game_code || "未知/暂无" }}
           </span>
           <input
@@ -821,10 +821,10 @@ onUnmounted(() => {
         <!-- 第一梯队：作品类型 + 官方标签（不截断）+ 精确评分 + 发售日 -->
         <div class="gdet-tier-primary">
           <div class="gdet-primary-top">
-            <span class="gdet-type-badge" :class="{ empty: !meta?.work_type }">
+            <span class="gdet-type-badge" :class="{ 'is-empty': !meta?.work_type }">
               {{ meta?.work_type || "未知/暂无" }}
             </span>
-            <span class="gdet-score-chip" :class="{ empty: meta?.rating === null || meta?.rating === undefined }">
+            <span class="gdet-score-chip" :class="{ 'is-empty': meta?.rating === null || meta?.rating === undefined }">
               ★ {{ meta?.rating !== null && meta?.rating !== undefined ? meta.rating.toFixed(2) : "暂无评分" }}
             </span>
             <span v-if="meta?.release_date" class="gdet-date-chip">
@@ -832,7 +832,7 @@ onUnmounted(() => {
             </span>
           </div>
           <div class="gdet-tag-list">
-            <span v-if="!meta || meta.tags.length === 0" class="gdet-tag-pill empty">未知/暂无</span>
+            <span v-if="!meta || meta.tags.length === 0" class="gdet-tag-pill is-empty">未知/暂无</span>
             <span v-for="(t, i) in meta?.tags ?? []" v-else :key="i" class="gdet-tag-pill">{{ t }}</span>
           </div>
         </div>

@@ -94,12 +94,12 @@ function open() {
 
     <div class="card-body">
       <div class="card-title-box">
-        <span class="card-code-pill" :class="{ empty: !badge }">{{ badge || "暂无" }}</span>
+        <span class="card-code-pill" :class="{ 'is-empty': !badge }">{{ badge || "暂无" }}</span>
         <span>{{ game.display_name }}</span>
       </div>
 
       <div ref="tagsBoxEl" class="card-tags-box">
-        <span v-if="tags.length === 0" class="card-tag-pill empty">暂无</span>
+        <span v-if="tags.length === 0" class="card-tag-pill is-empty">暂无</span>
         <span v-for="(t, i) in tags" v-else :key="i" class="card-tag-pill">{{ t }}</span>
       </div>
 

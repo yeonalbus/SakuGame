@@ -2357,7 +2357,7 @@ button.danger-solid:hover:not(:disabled) {
   border: 1px solid rgba(91, 140, 255, 0.34);
 }
 
-.card-code-pill.empty {
+.card-code-pill.is-empty {
   font-family: inherit;
   background: rgba(107, 114, 128, 0.14);
   color: var(--text-faint);
@@ -2390,7 +2390,7 @@ button.danger-solid:hover:not(:disabled) {
   text-overflow: ellipsis;
 }
 
-.card-tag-pill.empty {
+.card-tag-pill.is-empty {
   color: var(--text-faint);
   border-style: dashed;
 }
@@ -2438,6 +2438,7 @@ button.danger-solid:hover:not(:disabled) {
   display: grid;
   grid-template-columns: 420px 1fr;
   gap: 22px;
+  align-items: start;
   padding: 18px;
   background: var(--bg-elev);
   border: 1px solid var(--border);
@@ -2617,7 +2618,7 @@ button.danger-solid:hover:not(:disabled) {
   border: 1px solid rgba(91, 140, 255, 0.36);
 }
 
-.gdet-code-pill.empty {
+.gdet-code-pill.is-empty {
   font-family: inherit;
   background: rgba(107, 114, 128, 0.14);
   color: var(--text-faint);
@@ -2651,7 +2652,7 @@ button.danger-solid:hover:not(:disabled) {
   border: 1px solid rgba(91, 140, 255, 0.38);
 }
 
-.gdet-type-badge.empty {
+.gdet-type-badge.is-empty {
   background: rgba(107, 114, 128, 0.14);
   color: var(--text-faint);
   border-color: rgba(107, 114, 128, 0.3);
@@ -2663,7 +2664,7 @@ button.danger-solid:hover:not(:disabled) {
   color: #e5a93c;
 }
 
-.gdet-score-chip.empty {
+.gdet-score-chip.is-empty {
   color: var(--text-faint);
   font-weight: 400;
 }
@@ -2689,7 +2690,7 @@ button.danger-solid:hover:not(:disabled) {
   color: var(--text);
 }
 
-.gdet-tag-pill.empty {
+.gdet-tag-pill.is-empty {
   color: var(--text-faint);
   border-style: dashed;
 }
