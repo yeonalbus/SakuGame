@@ -820,6 +820,84 @@ fn parse_creators(prod: &Value) -> MetadataCreators {
     out
 }
 
+fn parse_revisions_json(val: &Value) -> Vec<MetadataChangelogItem> {
+    let Some(list) = val.get("list").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in list {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let date = obj
+            .get("release_date")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let version = obj
+            .get("content_update_type")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            })
+            .filter(|s| !s.is_empty());
+        let body = obj
+            .get("info")
+            .and_then(|v| v.as_str())
+            .map(strip_html_tags)
+            .unwrap_or_default();
+        if !body.is_empty() || date.is_some() || version.is_some() {
+            out.push(MetadataChangelogItem {
+                version,
+                date,
+                body,
+            });
+        }
+    }
+    out
+}
+
+fn fetch_dlsite_revisions(client: &Client, site_id: &str, workno: &str) -> Vec<MetadataChangelogItem> {
+    let mut all = Vec::new();
+    let site = if site_id.trim().is_empty() {
+        "maniax"
+    } else {
+        site_id.trim()
+    };
+    for page in 1..=5 {
+        let url = format!(
+            "https://www.dlsite.com/api/product/{}/fetchRevision?product_id={}&page={}",
+            urlencoding::encode(site),
+            urlencoding::encode(workno),
+            page
+        );
+        let Ok(resp) = client.get(&url).send() else {
+            break;
+        };
+        if !resp.status().is_success() {
+            break;
+        }
+        let Ok(val) = resp.json::<Value>() else {
+            break;
+        };
+        let items = parse_revisions_json(&val);
+        let count = items.len();
+        if count == 0 {
+            break;
+        }
+        all.extend(items);
+        if count < 10 {
+            break;
+        }
+    }
+    all
+}
+
 fn scrape_dlsite_work(
     cfg: &NetworkConfig,
     game_id: i64,
@@ -863,17 +941,29 @@ fn scrape_dlsite_work(
         .and_then(|r| r.json::<Value>().ok())
         .and_then(|j| j.get(&workno).cloned().or(Some(j)));
 
-    // 3. 详情页 HTML __NUXT_DATA__（长图文、更新说明、视频；失败时用 intro_s 兜底）
+    // 3. 详情页 HTML __NUXT_DATA__（长图文、更新说明兜底、视频；失败时用 intro_s 兜底）
     let detail_url = format!(
         "https://www.dlsite.com/maniax/work/=/product_id/{}.html",
         urlencoding::encode(&workno)
     );
-    let (mut details, changelog, mut videos) = match client.get(&detail_url).send() {
+    let (mut details, nuxt_changelog, mut videos) = match client.get(&detail_url).send() {
         Ok(r) if r.status().is_success() => match r.text() {
             Ok(html) => extract_nuxt_rich_content(&html),
             Err(_) => (Vec::new(), Vec::new(), Vec::new()),
         },
         _ => (Vec::new(), Vec::new(), Vec::new()),
+    };
+
+    // 4. 更新情報接口（/api/product/{site_id}/fetchRevision?product_id=...&page=1）
+    let site_id = prod
+        .get("site_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("maniax");
+    let revisions = fetch_dlsite_revisions(&client, site_id, &workno);
+    let changelog = if !revisions.is_empty() {
+        revisions
+    } else {
+        nuxt_changelog
     };
 
     if details.is_empty() {
@@ -2162,5 +2252,20 @@ mod tests {
         assert_eq!(items[0].workno, "RJ01452332");
         assert_eq!(items[0].title, "星穹边境");
         assert_eq!(items[0].thumb_url.as_deref(), Some("https://img.dlsite.jp/a.jpg"));
+    }
+
+    #[test]
+    fn test_parse_revisions_json() {
+        let raw: Value = serde_json::from_str(
+            r#"{"success":true,"list":[{"release_date":"2026年01月31日","content_update_type":["内容追加"],"info":"Ver1.10:シーン追加(+9シーン)"},{"release_date":"2025年12月15日","content_update_type":["誤字脱字修正","不具合修正"],"info":"誤字修正<br />進行不能修正"}]}"#,
+        )
+        .unwrap();
+        let items = parse_revisions_json(&raw);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].date.as_deref(), Some("2026年01月31日"));
+        assert_eq!(items[0].version.as_deref(), Some("内容追加"));
+        assert_eq!(items[0].body, "Ver1.10:シーン追加(+9シーン)");
+        assert_eq!(items[1].version.as_deref(), Some("誤字脱字修正 / 不具合修正"));
+        assert_eq!(items[1].body, "誤字修正\n進行不能修正");
     }
 }
