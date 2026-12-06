@@ -572,17 +572,75 @@ fn collect_from_nuxt_value(
     }
     match val {
         Value::Object(map) => {
-            // 1. introductions（长图文详情段落数组）
+            // 1. introductions（长图文详情段落数组：真实结构为 { type, title, body: [{ intro, image_info: { url } }] }）
             if details.is_empty() {
                 if let Some(Value::Array(intros)) = map.get("introductions") {
                     for item in intros {
-                        if let Some(obj) = item.as_object() {
-                            let heading = obj
-                                .get("title")
-                                .or_else(|| obj.get("heading"))
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty());
+                        let Some(obj) = item.as_object() else {
+                            continue;
+                        };
+                        let mut heading = obj
+                            .get("title")
+                            .or_else(|| obj.get("heading"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+
+                        if let Some(Value::Array(body_items)) = obj.get("body") {
+                            for b_item in body_items {
+                                let Some(b_obj) = b_item.as_object() else {
+                                    continue;
+                                };
+                                let raw_text = b_obj
+                                    .get("intro")
+                                    .or_else(|| b_obj.get("description"))
+                                    .or_else(|| b_obj.get("text"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let body = strip_html_tags(raw_text);
+
+                                let mut images = Vec::new();
+                                if let Some(u) = b_obj
+                                    .get("image_info")
+                                    .or_else(|| b_obj.get("image"))
+                                    .and_then(|im| im.get("url"))
+                                    .and_then(|x| x.as_str())
+                                {
+                                    let fixed = fix_protocol_url(u);
+                                    if !fixed.is_empty() {
+                                        images.push(MetadataImageAsset {
+                                            url: fixed,
+                                            local_path: None,
+                                        });
+                                    }
+                                }
+                                if let Some(Value::Array(imgs)) = b_obj.get("images") {
+                                    for im in imgs {
+                                        if let Some(u) = im
+                                            .as_str()
+                                            .or_else(|| im.get("url").and_then(|x| x.as_str()))
+                                        {
+                                            let fixed = fix_protocol_url(u);
+                                            if !fixed.is_empty() {
+                                                images.push(MetadataImageAsset {
+                                                    url: fixed,
+                                                    local_path: None,
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if !body.is_empty() || !images.is_empty() {
+                                    details.push(MetadataDetailSection {
+                                        heading: heading.take(),
+                                        body,
+                                        images,
+                                    });
+                                }
+                            }
+                        } else {
+                            // 兼容 body / description 为纯字符串的格式
                             let raw_body = obj
                                 .get("description")
                                 .or_else(|| obj.get("body"))
@@ -2046,7 +2104,7 @@ mod tests {
 
     #[test]
     fn test_unpack_nuxt_devalue() {
-        let raw = r#"[["ShallowReactive",1],{"data":2},["ShallowReactive",3],{"title":4,"introductions":5},"测试标题",[6],{"title":7,"description":8},"世界观","第一行<br />第二行"]"#;
+        let raw = r#"[["ShallowReactive",1],{"data":2},["ShallowReactive",3],{"title":4,"introductions":5},"测试标题",[6],{"title":7,"body":8},"世界观",[9],{"intro":10,"image_info":11},"第一行<br />第二行",{"url":12},"//img.dlsite.jp/modpub/images2/parts/test.jpg"]"#;
         let v = unpack_nuxt_devalue(raw).expect("devalue should unpack");
         let (details, _, _) = extract_nuxt_rich_content(&format!(
             r#"<html><script id="__NUXT_DATA__">{raw}</script></html>"#
@@ -2055,6 +2113,11 @@ mod tests {
         assert_eq!(details.len(), 1);
         assert_eq!(details[0].heading.as_deref(), Some("世界观"));
         assert_eq!(details[0].body, "第一行\n第二行");
+        assert_eq!(details[0].images.len(), 1);
+        assert_eq!(
+            details[0].images[0].url,
+            "https://img.dlsite.jp/modpub/images2/parts/test.jpg"
+        );
     }
 
     #[test]
