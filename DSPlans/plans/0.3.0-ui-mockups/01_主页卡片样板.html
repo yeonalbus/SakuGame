@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SakuGame v0.3.0 UI 样板 — 01 主页卡片</title>
+  <style>
+    :root {
+      --bg: #14161a;
+      --bg-elev: #1c1f26;
+      --bg-hover: #232833;
+      --bg-active: #2b3240;
+      --border: #2c313c;
+      --text: #e6e8ec;
+      --text-dim: #9aa0ac;
+      --text-faint: #6b7280;
+      --accent: #5b8cff;
+      --accent-dim: #3d63b8;
+      --danger: #e05c5c;
+      --ok: #4caf7d;
+      --warn: #e5a93c;
+      --radius: 10px;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      font-size: 14px;
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .page {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 20px 28px 48px;
+    }
+
+    /* 样板顶部控制条 */
+    .mockup-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 12px 16px;
+      margin-bottom: 22px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    .mockup-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .mockup-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(91, 140, 255, 0.16);
+      color: var(--accent);
+      border: 1px solid rgba(91, 140, 255, 0.35);
+    }
+
+    .mockup-title h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+    }
+
+    .mockup-sub {
+      font-size: 12px;
+      color: var(--text-dim);
+    }
+
+    .width-switcher {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .width-switcher span {
+      font-size: 12px;
+      color: var(--text-dim);
+      margin-right: 4px;
+    }
+
+    button {
+      font-family: inherit;
+      font-size: 12px;
+      color: var(--text);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+
+    button:hover {
+      background: var(--bg-hover);
+      border-color: var(--accent-dim);
+    }
+
+    button.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }
+
+    /* 模拟主页网格 */
+    .grid {
+      --card-w: 260px;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(var(--card-w), var(--card-w)));
+      gap: 18px;
+      align-items: stretch;
+    }
+
+    /* 固定高度卡片：4:3 封面 + 2 行标题 + 2 行 Tag + 1 行评分 */
+    .card {
+      width: var(--card-w);
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      cursor: pointer;
+      transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .card:hover {
+      transform: translateY(-2px);
+      border-color: var(--accent-dim);
+      background: var(--bg-hover);
+    }
+
+    .card.missing {
+      opacity: 0.56;
+      filter: grayscale(0.45);
+      cursor: not-allowed;
+    }
+
+    .card.missing:hover {
+      transform: none;
+      border-color: var(--border);
+      background: var(--bg-elev);
+    }
+
+    /* 4:3 横向封面容器 */
+    .cover {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: #101216;
+      border-bottom: 1px solid var(--border);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .cover svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* 沿用现有占位图逻辑（4:3 居中显示目录名） */
+    .placeholder {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      text-align: center;
+      background: linear-gradient(145deg, #1b1f28 0%, #12141a 100%);
+      color: var(--text-dim);
+      font-weight: 600;
+      font-size: 13px;
+      line-height: 1.45;
+      word-break: break-all;
+    }
+
+    .placeholder small {
+      margin-top: 6px;
+      font-size: 11px;
+      font-weight: 400;
+      color: var(--text-faint);
+    }
+
+    .version-badge {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      border-radius: 999px;
+      background: rgba(20, 22, 26, 0.84);
+      color: var(--text);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(4px);
+    }
+
+    .missing-badge {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      border-radius: 999px;
+      background: rgba(224, 92, 92, 0.22);
+      color: #fca5a5;
+      border: 1px solid rgba(224, 92, 92, 0.45);
+    }
+
+    /* 卡片内容区 */
+    .card-body {
+      padding: 11px 12px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex: 1;
+    }
+
+    /* 标题行：最多 2 行，【编号】胶囊 + 标题 */
+    .title-box {
+      height: 40px;
+      line-height: 20px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      word-break: break-word;
+    }
+
+    .code-pill {
+      display: inline-block;
+      vertical-align: 1px;
+      font-family: Consolas, "JetBrains Mono", monospace;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 16px;
+      padding: 1px 6px;
+      margin-right: 5px;
+      border-radius: 5px;
+      background: rgba(91, 140, 255, 0.15);
+      color: #93b4ff;
+      border: 1px solid rgba(91, 140, 255, 0.34);
+    }
+
+    .code-pill.empty {
+      background: rgba(107, 114, 128, 0.14);
+      color: var(--text-faint);
+      border-color: rgba(107, 114, 128, 0.3);
+      font-family: inherit;
+    }
+
+    /* 标签区：固定 2 行高度，按顺序智能截断 */
+    .tags-box {
+      height: 48px;
+      display: flex;
+      flex-wrap: wrap;
+      align-content: flex-start;
+      gap: 4px;
+      overflow: hidden;
+    }
+
+    .tag-pill {
+      display: inline-flex;
+      align-items: center;
+      height: 22px;
+      padding: 0 7px;
+      border-radius: 5px;
+      font-size: 11px;
+      line-height: 1;
+      color: var(--text-dim);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      white-space: nowrap;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .tag-pill.empty {
+      color: var(--text-faint);
+      border-style: dashed;
+    }
+
+    .tag-pill.more {
+      color: var(--accent);
+      border-color: rgba(91, 140, 255, 0.35);
+      background: rgba(91, 140, 255, 0.08);
+      font-weight: 600;
+    }
+
+    /* 评分行：单独占一行 */
+    .rating-row {
+      margin-top: auto;
+      padding-top: 6px;
+      border-top: 1px solid rgba(44, 49, 60, 0.6);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      line-height: 18px;
+    }
+
+    .rating-score {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-weight: 600;
+      color: var(--warn);
+    }
+
+    .rating-score.zero {
+      color: var(--text-faint);
+      font-weight: 400;
+    }
+
+    .card-state-hint {
+      font-size: 11px;
+      color: var(--text-faint);
+    }
+
+    .legend {
+      margin-top: 26px;
+      padding: 12px 16px;
+      border-radius: var(--radius);
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-dim);
+      line-height: 1.7;
+    }
+
+    .legend strong { color: var(--text); }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="mockup-bar">
+      <div class="mockup-title">
+        <span class="mockup-badge">样板 01</span>
+        <div>
+          <h1>主页游戏卡片（4:3 固定尺寸 + 智能截断 Tag）</h1>
+          <div class="mockup-sub">展示：完整元数据、超长文本压力测试、未抓元数据空态、部分缺失态、多版本/仓库缺失态</div>
+        </div>
+      </div>
+
+      <div class="width-switcher">
+        <span>卡片固定宽度：</span>
+        <button data-w="220">紧凑 220px</button>
+        <button data-w="260" class="active">标准 260px</button>
+        <button data-w="300">宽松 300px</button>
+      </div>
+    </header>
+
+    <main id="card-grid" class="grid"></main>
+
+    <section class="legend">
+      <strong>交互说明：</strong>切换右上角「紧凑 / 标准 / 宽松」宽度时，每张卡片都会严格维持 4:3 封面、2 行标题、2 行 Tag、1 行评分的固定高度；Tag 会根据当前实际像素宽度按顺序自动截断（可选择末尾保留 <code>+N</code> 或纯按序截断，当前演示按序截断）。
+    </section>
+  </div>
+
+  <script>
+    const GAMES = [
+      {
+        stateLabel: "完整元数据",
+        code: "RJ01452332",
+        title: "星穹边境：苍蓝回廊编年史",
+        tags: ["回合制策略", "像素风", "迷宫探索", "多结局", "高自由度", "装备锻造", "支线丰富", "日语配音", "SteamDeck适配", "原创世界观"],
+        rating: 4.41,
+        versions: 1,
+        missing: false,
+        cover: { bg1: "#1d3557", bg2: "#457b9d", accent: "#a8dadc", shape: "orb" }
+      },
+      {
+        stateLabel: "长标题压力测试",
+        code: "VJ011095",
+        title: "新编·机械都市观测录：零号特区档案集与失落信号调查全记录（完全重制典藏版）",
+        tags: ["视觉小说", "赛博朋克", "悬疑推理", "多周目差分", "全语音", "群像剧", "分支路线", "剧情向"],
+        rating: 4.82,
+        versions: 2,
+        missing: false,
+        cover: { bg1: "#2b193d", bg2: "#44318d", accent: "#e980fc", shape: "grid" }
+      },
+      {
+        stateLabel: "未获取元数据（空态）",
+        code: null,
+        title: "[250821] Crimson_Valley_v1.04_CHS",
+        tags: [],
+        rating: null,
+        versions: 1,
+        missing: false,
+        cover: null
+      },
+      {
+        stateLabel: "部分字段缺失",
+        code: null,
+        title: "微光森林的炼金工坊",
+        tags: ["模拟经营", "休闲"],
+        rating: null,
+        versions: 1,
+        missing: false,
+        cover: { bg1: "#1b4332", bg2: "#2d6a4f", accent: "#95d5b2", shape: "leaf" }
+      },
+      {
+        stateLabel: "多版本 + 仓库缺失",
+        code: "RJ01389012",
+        title: "白夜铁道与七日巡礼",
+        tags: ["冒险RPG", "解谜", "手绘美术", "治愈", "短篇"],
+        rating: 4.65,
+        versions: 3,
+        missing: true,
+        cover: { bg1: "#3d2c2e", bg2: "#6d4c3d", accent: "#f4d35e", shape: "arch" }
+      }
+    ];
+
+    function makeCoverSvg(cover) {
+      return `
+        <svg viewBox="0 0 400 300" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid slice">
+          <defs>
+            <linearGradient id="g-${cover.shape}" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="${cover.bg1}"/>
+              <stop offset="100%" stop-color="${cover.bg2}"/>
+            </linearGradient>
+          </defs>
+          <rect width="400" height="300" fill="url(#g-${cover.shape})"/>
+          <circle cx="310" cy="85" r="78" fill="${cover.accent}" fill-opacity="0.16"/>
+          <circle cx="95" cy="230" r="95" fill="${cover.accent}" fill-opacity="0.1"/>
+          <path d="M0 245 Q130 190 250 235 T400 215 L400 300 L0 300 Z" fill="#0d0f13" fill-opacity="0.38"/>
+          <rect x="24" y="24" width="64" height="4" rx="2" fill="${cover.accent}" fill-opacity="0.65"/>
+        </svg>
+      `;
+    }
+
+    function renderGrid() {
+      const grid = document.getElementById("card-grid");
+      grid.innerHTML = GAMES.map((g, idx) => `
+        <article class="card ${g.missing ? "missing" : ""}" data-idx="${idx}">
+          <div class="cover">
+            ${g.cover
+              ? makeCoverSvg(g.cover)
+              : `<div class="placeholder"><span>${g.title}</span><small>暂无封面（沿用本地占位）</small></div>`
+            }
+            ${g.versions > 1 ? `<span class="version-badge">${g.versions} 版本</span>` : ""}
+            ${g.missing ? `<span class="missing-badge">路径缺失</span>` : ""}
+          </div>
+          <div class="card-body">
+            <div class="title-box" title="${g.title}">
+              <span class="code-pill ${g.code ? "" : "empty"}">${g.code || "暂无"}</span>${g.title}
+            </div>
+            <div class="tags-box" data-tags-idx="${idx}"></div>
+            <div class="rating-row">
+              <span class="rating-score ${g.rating === null ? "zero" : ""}">
+                <span>★</span>
+                <span>${g.rating === null ? "0 分" : g.rating.toFixed(2)}</span>
+              </span>
+              <span class="card-state-hint">${g.stateLabel}</span>
+            </div>
+          </div>
+        </article>
+      `).join("");
+
+      fitAllTags();
+    }
+
+    /**
+     * 按真实渲染宽度智能计算 2 行可容纳的 Tag 数量，并按获取顺序截断
+     */
+    function fitAllTags() {
+      document.querySelectorAll(".tags-box").forEach(box => {
+        const idx = Number(box.dataset.tagsIdx);
+        const tags = GAMES[idx].tags;
+        box.innerHTML = "";
+
+        if (!tags || tags.length === 0) {
+          const empty = document.createElement("span");
+          empty.className = "tag-pill empty";
+          empty.textContent = "暂无";
+          box.appendChild(empty);
+          return;
+        }
+
+        const maxBottom = box.getBoundingClientRect().top + 48; // 两行总高 22*2 + 4 = 48px
+        for (let i = 0; i < tags.length; i++) {
+          const pill = document.createElement("span");
+          pill.className = "tag-pill";
+          pill.textContent = tags[i];
+          box.appendChild(pill);
+          const rect = pill.getBoundingClientRect();
+          if (rect.bottom > maxBottom + 1) {
+            box.removeChild(pill);
+            break;
+          }
+        }
+      });
+    }
+
+    document.querySelectorAll(".width-switcher button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".width-switcher button").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        const w = btn.dataset.w;
+        document.getElementById("card-grid").style.setProperty("--card-w", `${w}px`);
+        requestAnimationFrame(fitAllTags);
+      });
+    });
+
+    renderGrid();
+  </script>
+</body>
+</html>

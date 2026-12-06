@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SakuGame v0.3.0 UI 样板 — 03 下载元数据弹窗</title>
+  <style>
+    :root {
+      --bg: #14161a;
+      --bg-elev: #1c1f26;
+      --bg-hover: #232833;
+      --bg-active: #2b3240;
+      --border: #2c313c;
+      --text: #e6e8ec;
+      --text-dim: #9aa0ac;
+      --text-faint: #6b7280;
+      --accent: #5b8cff;
+      --accent-dim: #3d63b8;
+      --danger: #e05c5c;
+      --ok: #4caf7d;
+      --warn: #e5a93c;
+      --radius: 10px;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      font-size: 14px;
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* 背景模拟被遮罩的详情页 */
+    .bg-backdrop {
+      position: fixed;
+      inset: 0;
+      padding: 28px;
+      opacity: 0.22;
+      pointer-events: none;
+      filter: blur(2px);
+    }
+
+    .bg-mock-card {
+      max-width: 980px;
+      margin: 40px auto;
+      height: 520px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+
+    .mask {
+      position: relative;
+      z-index: 10;
+      min-height: 100vh;
+      background: rgba(10, 12, 16, 0.72);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 18px 20px 36px;
+      gap: 14px;
+    }
+
+    /* 顶部样板状态切换条 */
+    .mockup-bar {
+      width: 100%;
+      max-width: 820px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    .mockup-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(91, 140, 255, 0.2);
+      color: #9bb8ff;
+    }
+
+    .state-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    button {
+      font-family: inherit;
+      font-size: 13px;
+      color: var(--text);
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+
+    button:hover:not(:disabled) {
+      background: var(--bg-hover);
+      border-color: var(--accent-dim);
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }
+
+    button.primary:hover:not(:disabled) { background: #6d9aff; }
+
+    button.danger {
+      color: var(--danger);
+      border-color: #4a2a2a;
+    }
+
+    button.sm {
+      font-size: 12px;
+      padding: 5px 10px;
+    }
+
+    button.sm.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }
+
+    /* 复用弹窗主体 */
+    .dialog {
+      width: 100%;
+      max-width: 820px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .dialog-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .dialog-title {
+      font-size: 15px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .source-tag {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(76, 175, 125, 0.15);
+      color: var(--ok);
+      border: 1px solid rgba(76, 175, 125, 0.32);
+    }
+
+    .dialog-body {
+      padding: 18px;
+    }
+
+    /* ===== 状态 1：搜索态 ===== */
+    .substate-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+      font-size: 12px;
+      color: var(--text-dim);
+    }
+
+    .results-box {
+      height: 330px;
+      overflow-y: auto;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    /* 单条搜索结果：左缩略图 | 右【编号】+ 标题 / 简介 */
+    .result-item {
+      display: grid;
+      grid-template-columns: 96px 1fr;
+      gap: 12px;
+      padding: 10px;
+      border-radius: 9px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .result-item:hover {
+      border-color: var(--accent);
+      background: var(--bg-hover);
+    }
+
+    .result-thumb {
+      width: 96px;
+      height: 72px;
+      border-radius: 6px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #101216;
+      flex-shrink: 0;
+    }
+
+    .result-info {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 5px;
+    }
+
+    .result-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .code-pill {
+      font-family: Consolas, monospace;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: rgba(91, 140, 255, 0.16);
+      color: #9bb8ff;
+      border: 1px solid rgba(91, 140, 255, 0.35);
+      flex-shrink: 0;
+    }
+
+    .result-intro {
+      font-size: 12px;
+      color: var(--text-dim);
+      line-height: 1.45;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .result-empty {
+      margin: auto;
+      text-align: center;
+      padding: 24px;
+      max-width: 440px;
+      color: var(--text-dim);
+      line-height: 1.7;
+    }
+
+    .search-bar {
+      display: flex;
+      gap: 8px;
+    }
+
+    .search-bar input {
+      flex: 1;
+      font-family: inherit;
+      font-size: 13px;
+      color: var(--text);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      outline: none;
+    }
+
+    .search-bar input:focus { border-color: var(--accent-dim); }
+
+    /* ===== 状态 2：下载中（Loading 态） ===== */
+    .loading-panel {
+      padding: 46px 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 14px;
+    }
+
+    .spinner {
+      width: 34px;
+      height: 34px;
+      border: 3px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.9s linear infinite;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .progress-wrap {
+      width: 100%;
+      max-width: 420px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      width: 38%;
+      height: 100%;
+      background: var(--accent);
+      transition: width 0.25s;
+    }
+
+    .loading-tip {
+      font-size: 12px;
+      color: var(--text-faint);
+    }
+
+    /* ===== 状态 3：冲突覆写对比态（左右两列） ===== */
+    .conflict-hint {
+      font-size: 12px;
+      color: var(--text-dim);
+      margin-bottom: 12px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+    }
+
+    .conflict-list {
+      max-height: 410px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding-right: 4px;
+    }
+
+    .conflict-row {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--bg);
+      padding: 10px 12px;
+    }
+
+    .conflict-field {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-dim);
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .cols {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .choice-card {
+      padding: 10px;
+      border-radius: 8px;
+      background: var(--bg-elev);
+      border: 1.5px solid var(--border);
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .choice-card:hover { background: var(--bg-hover); }
+
+    .choice-card.selected {
+      border-color: var(--accent);
+      background: rgba(91, 140, 255, 0.1);
+    }
+
+    .choice-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-faint);
+    }
+
+    .choice-card.selected .choice-label { color: #9bb8ff; font-weight: 600; }
+
+    .choice-val {
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--text);
+    }
+
+    .mini-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .mini-tag {
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text-dim);
+    }
+
+    .media-preview {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .media-thumb {
+      width: 64px;
+      height: 48px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .fold-toggle {
+      font-size: 11px;
+      color: var(--accent);
+      background: transparent;
+      border: none;
+      padding: 0;
+      text-align: left;
+    }
+
+    .fold-body {
+      font-size: 12px;
+      color: var(--text-dim);
+      line-height: 1.5;
+      max-height: 42px;
+      overflow: hidden;
+    }
+
+    .fold-body.expanded { max-height: none; }
+
+    .dialog-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--bg-elev);
+    }
+
+    .foot-note { font-size: 12px; color: var(--text-faint); }
+    .foot-btns { display: flex; gap: 8px; }
+  </style>
+</head>
+<body>
+  <div class="bg-backdrop">
+    <div class="bg-mock-card"></div>
+  </div>
+
+  <div class="mask">
+    <div class="mockup-bar">
+      <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-dim);">
+        <span class="mockup-badge">样板 03</span>
+        <span>《下载元数据》复用弹窗 · 三态切换（亦可点击列表项直接走通流程）</span>
+      </div>
+      <div class="state-tabs">
+        <button class="sm active" data-tab="search">1. 搜索态</button>
+        <button class="sm" data-tab="loading">2. 下载中（Loading）</button>
+        <button class="sm" data-tab="conflict">3. 冲突覆写对比</button>
+      </div>
+    </div>
+
+    <div class="dialog" id="dialog-root"></div>
+  </div>
+
+  <script>
+    let currentTab = "search";
+    let searchSub = "list"; // list | empty | error
+    let progressVal = 38;
+    let progressCount = 7;
+
+    const CONFLICTS = [
+      {
+        id: "title",
+        label: "作品标题",
+        kind: "text",
+        oldVal: "星穹边境：苍蓝回廊",
+        newVal: "星穹边境：苍蓝回廊编年史（完全版）",
+        pick: "old"
+      },
+      {
+        id: "tags",
+        label: "官方标签",
+        kind: "tags",
+        oldVal: ["回合制策略", "像素风", "迷宫探索"],
+        newVal: ["回合制策略", "像素风", "迷宫探索", "多结局", "高自由度", "装备锻造"],
+        pick: "old"
+      },
+      {
+        id: "images",
+        label: "图片资产（封面 + 样本图 + 详情内嵌图）",
+        kind: "media",
+        oldVal: { count: "封面 1 张 + 样本图 5 张", c1: "#1d3557", c2: "#457b9d" },
+        newVal: { count: "封面 1 张 + 样本图 7 张 + 内嵌图 12 张", c1: "#2b193d", c2: "#44318d" },
+        pick: "old"
+      },
+      {
+        id: "detail",
+        label: "长图文详情报告（折叠对比）",
+        kind: "fold",
+        oldVal: "旧版介绍：在浮空迷宫中组建四人小队，包含基础主线剧情与 12 套战术事件，游玩时长约 1 小时。",
+        newVal: "新版完全介绍：在不断重组的浮空迷宫中组建四人小队，新增第二章地下回廊与隐藏挑战模式，包含 18 套战术事件与完整图鉴系统。",
+        pick: "old",
+        expanded: false
+      },
+      {
+        id: "video",
+        label: "视频资源",
+        kind: "text",
+        oldVal: "外链：https://example.com/pv_v1.mp4（未下载本地）",
+        newVal: "外链：https://example.com/pv_v2.mp4（已更新）",
+        pick: "old"
+      }
+    ];
+
+    function render() {
+      const root = document.getElementById("dialog-root");
+      if (currentTab === "search") {
+        let boxContent = "";
+        if (searchSub === "list") {
+          boxContent = [
+            { code: "RJ01452332", title: "星穹边境：苍蓝回廊编年史", intro: "在不断重组的浮空迷宫中组建四人小队，利用属性克制与地形机关突破守卫的回合制策略 RPG。", c1: "#1d3557", c2: "#457b9d" },
+            { code: "VJ011095", title: "新编·机械都市观测录：零号特区档案集", intro: "扮演档案局外勤记录员，在七天调查周期内通过终端检索与现场勘查拼凑真相的悬疑文字冒险。", c1: "#2b193d", c2: "#44318d" },
+            { code: "RJ01389012", title: "白夜铁道与七日巡礼", intro: "乘坐夜间列车穿越七座风格迥异的车站，收集车票与记忆碎片的短篇解谜冒险。", c1: "#3d2c2e", c2: "#6d4c3d" }
+          ].map(item => `
+            <div class="result-item" onclick="startDownload()">
+              <div class="result-thumb" style="background:linear-gradient(135deg,${item.c1},${item.c2});display:flex;align-items:center;justify-content:center;font-size:11px;color:rgba(255,255,255,0.75);">官方缩略图</div>
+              <div class="result-info">
+                <div class="result-head">
+                  <span class="code-pill">${item.code}</span>
+                  <span>${item.title}</span>
+                </div>
+                <div class="result-intro">${item.intro}</div>
+              </div>
+            </div>
+          `).join("");
+        } else if (searchSub === "empty") {
+          boxContent = `
+            <div class="result-empty">
+              <div style="font-size:14px;font-weight:600;color:var(--text);margin-bottom:6px;">未找到匹配结果</div>
+              <div>搜索不到内容，请检查关键词或确认代理地区是日区</div>
+            </div>
+          `;
+        } else {
+          boxContent = `
+            <div class="result-empty">
+              <div style="font-size:14px;font-weight:600;color:var(--danger);margin-bottom:6px;">网络请求失败</div>
+              <div>无法连接 DLsite（连接超时或代理不可达），请在「设置 - 网络」检查代理配置后重试。</div>
+            </div>
+          `;
+        }
+
+        root.innerHTML = `
+          <div class="dialog-head">
+            <div class="dialog-title">下载在线元数据 <span class="source-tag">数据源：DLsite</span></div>
+            <button class="sm" onclick="alert('关闭弹窗')">关闭</button>
+          </div>
+          <div class="dialog-body">
+            <div class="substate-row">
+              <span>点击任意结果即可进入「下载中」阶段：</span>
+              <div style="display:flex;gap:6px;">
+                <button class="sm ${searchSub === "list" ? "active" : ""}" onclick="setSearchSub('list')">有结果</button>
+                <button class="sm ${searchSub === "empty" ? "active" : ""}" onclick="setSearchSub('empty')">搜索不到 / 锁区</button>
+                <button class="sm ${searchSub === "error" ? "active" : ""}" onclick="setSearchSub('error')">网络故障</button>
+              </div>
+            </div>
+            <div class="results-box">${boxContent}</div>
+            <div class="search-bar">
+              <input type="text" value="RJ01452332 或 游戏关键词" placeholder="输入 DLsite 作品编号（RJ/VJ）或游戏名..." />
+              <button class="primary" onclick="setSearchSub('list')">搜索</button>
+            </div>
+          </div>
+        `;
+      } else if (currentTab === "loading") {
+        root.innerHTML = `
+          <div class="dialog-head">
+            <div class="dialog-title">元数据获取中 <span class="source-tag">RJ01452332</span></div>
+            <button class="sm" disabled title="获取期间禁止误关闭">关闭</button>
+          </div>
+          <div class="dialog-body">
+            <div class="loading-panel">
+              <div class="spinner"></div>
+              <div style="font-size:15px;font-weight:600;">正在下载详情内嵌图片 ${progressCount} / 18</div>
+              <div class="progress-wrap"><div class="progress-fill" style="width:${progressVal}%"></div></div>
+              <div class="loading-tip">正在写入 SakuMeta 暂存目录，获取期间请勿关闭窗口。若网络卡顿可点击下方取消。</div>
+              <div style="display:flex;gap:8px;margin-top:6px;">
+                <button class="danger" onclick="switchTab('search')">取消下载</button>
+                <button class="sm" onclick="simulateFinish()">模拟完成并进入冲突对比 →</button>
+              </div>
+            </div>
+          </div>
+        `;
+      } else {
+        root.innerHTML = `
+          <div class="dialog-head">
+            <div class="dialog-title">冲突检查与覆写确认 <span class="source-tag">仅列出有冲突字段</span></div>
+            <button class="sm" onclick="switchTab('search')">✕</button>
+          </div>
+          <div class="dialog-body">
+            <div class="conflict-hint">
+              默认选中<strong>左侧原本内容</strong>；值完全相同的字段已静默跳过，本地空缺字段将自动填入。点击左/右卡片切换保留项：
+            </div>
+            <div class="conflict-list">
+              ${CONFLICTS.map((c, idx) => `
+                <div class="conflict-row">
+                  <div class="conflict-field">
+                    <span>${c.label}</span>
+                    <span style="color:var(--accent);font-weight:400;">当前保留：${c.pick === "old" ? "原本内容" : "新获取内容"}</span>
+                  </div>
+                  <div class="cols">
+                    <div class="choice-card ${c.pick === "old" ? "selected" : ""}" onclick="pickSide(${idx}, 'old')">
+                      <div class="choice-label"><span>原本内容（默认）</span><span>${c.pick === "old" ? "✓ 已选中" : "点击选择"}</span></div>
+                      ${renderChoiceBody(c, "old", idx)}
+                    </div>
+                    <div class="choice-card ${c.pick === "new" ? "selected" : ""}" onclick="pickSide(${idx}, 'new')">
+                      <div class="choice-label"><span>新获取内容</span><span>${c.pick === "new" ? "✓ 已选中" : "点击选择"}</span></div>
+                      ${renderChoiceBody(c, "new", idx)}
+                    </div>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+          <div class="dialog-foot">
+            <span class="foot-note">取消将保留原本内容并丢弃冲突的新内容（空缺字段仍保留）</span>
+            <div class="foot-btns">
+              <button onclick="switchTab('search')">取消</button>
+              <button class="primary" onclick="alert('已确认保存！未选中项将从 SakuMeta 与数据库中清理。')">确认保存</button>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    function renderChoiceBody(c, side, idx) {
+      const val = side === "old" ? c.oldVal : c.newVal;
+      if (c.kind === "text") {
+        return `<div class="choice-val">${val}</div>`;
+      }
+      if (c.kind === "tags") {
+        return `<div class="mini-tags">${val.map(t => `<span class="mini-tag">${t}</span>`).join("")}</div>`;
+      }
+      if (c.kind === "media") {
+        return `
+          <div class="media-preview">
+            <div class="media-thumb" style="background:linear-gradient(135deg,${val.c1},${val.c2});"></div>
+            <div style="font-size:12px;color:var(--text);">${val.count}</div>
+          </div>
+        `;
+      }
+      return `
+        <div class="fold-body ${c.expanded ? "expanded" : ""}">${val}</div>
+        <button class="fold-toggle" onclick="event.stopPropagation();toggleFold(${idx})">${c.expanded ? "收起 ▲" : "展开对比详情 ▼"}</button>
+      `;
+    }
+
+    function setSearchSub(s) { searchSub = s; render(); }
+    function startDownload() {
+      progressCount = 7;
+      progressVal = 38;
+      switchTab("loading");
+    }
+    function simulateFinish() { switchTab("conflict"); }
+    function pickSide(idx, side) { CONFLICTS[idx].pick = side; render(); }
+    function toggleFold(idx) { CONFLICTS[idx].expanded = !CONFLICTS[idx].expanded; render(); }
+
+    function switchTab(t) {
+      currentTab = t;
+      document.querySelectorAll(".state-tabs button").forEach(b => {
+        b.classList.toggle("active", b.dataset.tab === t);
+      });
+      render();
+    }
+
+    document.querySelectorAll(".state-tabs button").forEach(btn => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+
+    render();
+  </script>
+</body>
+</html>
