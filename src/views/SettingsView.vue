@@ -14,7 +14,41 @@ import type {
 
 const emit = defineEmits<{ toast: [text: string, error?: boolean] }>();
 
-const tab = ref<"repos" | "blocklist" | "about">("repos");
+const tab = ref<"repos" | "network" | "blocklist" | "about">("repos");
+
+// ---- v0.3.0：网络与代理配置 ----
+const proxyMode = ref<"manual" | "system">("manual");
+const proxyAddr = ref("127.0.0.1:7897");
+const downloadVideo = ref(false);
+const networkSaving = ref(false);
+
+async function loadNetwork() {
+  try {
+    const cfg = await api.getNetworkConfig();
+    proxyMode.value = cfg.proxy_mode === "system" ? "system" : "manual";
+    proxyAddr.value = cfg.proxy_addr || "127.0.0.1:7897";
+    downloadVideo.value = cfg.download_video;
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
+async function saveNetwork() {
+  if (networkSaving.value) return;
+  networkSaving.value = true;
+  try {
+    await api.setNetworkConfig({
+      proxy_mode: proxyMode.value,
+      proxy_addr: proxyAddr.value.trim() || "127.0.0.1:7897",
+      download_video: downloadVideo.value,
+    });
+    emit("toast", "网络配置已保存");
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    networkSaving.value = false;
+  }
+}
 const repos = ref<RepositoryRow[]>([]);
 const blocklist = ref<BlocklistRow[]>([]);
 const progress = ref<ScanProgress | null>(null);
@@ -330,6 +364,7 @@ onMounted(async () => {
   await loadRepos();
   await loadBlocklist();
   await loadCache();
+  await loadNetwork();
   await refreshProgress();
   version.value = await getVersion().catch(() => "0.1.0");
   unlisteners.push(
@@ -374,6 +409,9 @@ onUnmounted(() => {
       <button class="nav-item" :class="{ active: tab === 'repos' }" @click="tab = 'repos'">
         仓库管理
       </button>
+      <button class="nav-item" :class="{ active: tab === 'network' }" @click="tab = 'network'">
+        网络
+      </button>
       <button
         class="nav-item"
         :class="{ active: tab === 'blocklist' }"
@@ -388,6 +426,70 @@ onUnmounted(() => {
         关于
       </button>
     </nav>
+
+    <div v-if="tab === 'network'" class="section">
+      <h3>网络</h3>
+      <div class="net-form-grid">
+        <div class="net-form-row">
+          <span class="net-form-label">代理配置</span>
+          <div class="net-form-ctrl">
+            <div class="unit-switch">
+              <button
+                type="button"
+                :class="{ active: proxyMode === 'manual' }"
+                @click="proxyMode = 'manual'"
+              >
+                手动端口
+              </button>
+              <button
+                type="button"
+                :class="{ active: proxyMode === 'system' }"
+                @click="proxyMode = 'system'"
+              >
+                跟随系统代理
+              </button>
+            </div>
+            <input
+              v-model="proxyAddr"
+              type="text"
+              class="net-proxy-input"
+              :disabled="proxyMode === 'system'"
+              placeholder="127.0.0.1:7897"
+            />
+            <span class="faint">
+              {{
+                proxyMode === "manual"
+                  ? "默认 127.0.0.1:7897；用于 DLsite 元数据与媒体资源请求"
+                  : "自动调用系统现有代理（适用于已开启 VPN 软件但未开 TUN 模式的环境）"
+              }}
+            </span>
+          </div>
+        </div>
+
+        <div class="net-form-row">
+          <span class="net-form-label">下载视频资源到本地</span>
+          <div class="net-form-ctrl">
+            <label class="net-switch">
+              <input v-model="downloadVideo" type="checkbox" />
+              <span class="net-slider" />
+            </label>
+            <span class="faint">
+              {{
+                downloadVideo
+                  ? "已开启：获取元数据时将视频下载到 SakuMeta，同时保留外链作为本地损坏时的兜底"
+                  : "当前关闭（默认）：仅存储视频外链并在详情页内嵌播放"
+              }}
+            </span>
+          </div>
+        </div>
+
+        <div>
+          <button class="primary" :disabled="networkSaving" @click="saveNetwork">
+            {{ networkSaving ? "保存中..." : "保存网络配置" }}
+          </button>
+        </div>
+      </div>
+    </div>
 
     <div v-if="tab === 'repos'">
       <!-- v2：缓存池 -->

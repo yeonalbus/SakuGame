@@ -9,6 +9,11 @@ import type {
   ExeCandidate,
   GameDetail,
   GameRow,
+  MetadataConflictChoice,
+  MetadataFetchOutcome,
+  MetadataProgressEvent,
+  MetadataSearchItem,
+  NetworkConfig,
   NewRepository,
   RepositoryDeletePreview,
   RepositoryRow,
@@ -19,6 +24,7 @@ import type {
   TransferTaskView,
   UnblockOutcome,
   VersionState,
+  VideoAvailability,
   WritebackCandidates,
 } from "./types";
 
@@ -122,6 +128,21 @@ export const api = {
   launchGame: (gameId: number) => invoke<void>("launch_game", { gameId }),
   getRepositoryDeletePreview: (repositoryId: number) =>
     invoke<RepositoryDeletePreview>("get_repository_delete_preview", { repositoryId }),
+
+  // ---- 在线元数据 & 网络（v0.3.0）----
+  getNetworkConfig: () => invoke<NetworkConfig>("get_network_config"),
+  setNetworkConfig: (config: NetworkConfig) => invoke<void>("set_network_config", { config }),
+  searchDlsiteMetadata: (keyword: string) =>
+    invoke<MetadataSearchItem[]>("search_dlsite_metadata", { keyword }),
+  fetchDlsiteMetadata: (gameId: number, workno: string) =>
+    invoke<MetadataFetchOutcome>("fetch_dlsite_metadata", { gameId, workno }),
+  cancelMetadataFetch: () => invoke<void>("cancel_metadata_fetch"),
+  resolveMetadataConflict: (sessionId: string, choices: MetadataConflictChoice[]) =>
+    invoke<void>("resolve_metadata_conflict", { sessionId, choices }),
+  cancelMetadataConflict: (sessionId: string) =>
+    invoke<void>("cancel_metadata_conflict", { sessionId }),
+  checkGameVideos: (gameId: number) =>
+    invoke<VideoAvailability[]>("check_game_videos", { gameId }),
 };
 
 export function onScanProgress(cb: (p: ScanProgress) => void): Promise<UnlistenFn> {
@@ -152,6 +173,12 @@ export function onTransferState(
 
 export function onCacheUsage(cb: (u: CacheUsage) => void): Promise<UnlistenFn> {
   return listen<CacheUsage>("cache://usage", (e) => cb(e.payload));
+}
+
+export function onMetadataProgress(
+  cb: (p: MetadataProgressEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<MetadataProgressEvent>("metadata://progress", (e) => cb(e.payload));
 }
 
 /** 把后端 AppError（{ kind, message }）转成可读文本 */

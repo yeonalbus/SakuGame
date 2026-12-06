@@ -6,6 +6,7 @@ pub mod commands;
 pub mod db;
 pub mod error;
 pub mod locator;
+pub mod metadata;
 pub mod models;
 pub mod scanner;
 pub mod state;
@@ -82,6 +83,14 @@ pub fn run() {
             commands::get_version_states,
             commands::launch_game,
             commands::get_repository_delete_preview,
+            commands::get_network_config,
+            commands::set_network_config,
+            commands::search_dlsite_metadata,
+            commands::fetch_dlsite_metadata,
+            commands::cancel_metadata_fetch,
+            commands::resolve_metadata_conflict,
+            commands::cancel_metadata_conflict,
+            commands::check_game_videos,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

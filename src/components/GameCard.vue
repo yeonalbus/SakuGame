@@ -1,38 +1,65 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from "vue";
+import { ref, computed, onMounted, onUpdated, watch } from "vue";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { GameRow } from "../types";
 
 const props = defineProps<{ game: GameRow }>();
 const emit = defineEmits<{ open: [id: number] }>();
 
-const titleEl = ref<HTMLElement | null>(null);
+const tagsBoxEl = ref<HTMLElement | null>(null);
 const imgFailed = ref(false);
 
 const missing = computed(() => props.game.status === "missing");
 const badge = computed(() => (props.game.game_code ? props.game.game_code : null));
+const tags = computed(() => props.game.meta_tags ?? []);
+const ratingText = computed(() => {
+  const r = props.game.meta_rating;
+  return r === null || r === undefined ? "0 分" : r.toFixed(2);
+});
+const hasRating = computed(
+  () => props.game.meta_rating !== null && props.game.meta_rating !== undefined,
+);
 
 const coverSrc = computed(() => {
-  if (!props.game.cover_path || imgFailed.value) return null;
-  return convertFileSrc(props.game.cover_path);
+  const path = props.game.meta_cover_path || props.game.cover_path;
+  if (!path || imgFailed.value) return null;
+  return convertFileSrc(path);
 });
 
-/** DUI-02：长标题先缩字号，最小字号仍溢出则靠 CSS line-clamp 截断 */
-function fitTitle() {
-  const el = titleEl.value;
-  if (!el) return;
-  el.style.fontSize = "";
-  for (let size = 13; size >= 11; size--) {
-    el.style.fontSize = `${size}px`;
-    if (el.scrollHeight <= el.clientHeight + 1) break;
+watch(
+  () => [props.game.cover_path, props.game.meta_cover_path],
+  () => {
+    imgFailed.value = false;
+  },
+);
+
+/** 按真实容器宽度智能计算 2 行可容纳的 Tag 数量，并按获取顺序截断 */
+function fitTags() {
+  const box = tagsBoxEl.value;
+  if (!box) return;
+  const children = Array.from(box.children) as HTMLElement[];
+  children.forEach((el) => {
+    el.style.display = "";
+  });
+  if (tags.value.length === 0) return;
+
+  const maxBottom = box.getBoundingClientRect().top + 48; // 2 行总高 22*2 + 4
+  let hiding = false;
+  for (const el of children) {
+    if (hiding) {
+      el.style.display = "none";
+      continue;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.bottom > maxBottom + 1) {
+      el.style.display = "none";
+      hiding = true;
+    }
   }
 }
 
-onMounted(fitTitle);
-watch(
-  () => props.game.display_name,
-  () => setTimeout(fitTitle, 0),
-);
+onMounted(fitTags);
+onUpdated(fitTags);
 
 function open() {
   if (missing.value) return;
@@ -41,15 +68,36 @@ function open() {
 </script>
 
 <template>
-  <div class="card" :class="{ missing }" :title="missing ? '缺失：仓库中已找不到该游戏' : game.display_name" @click="open">
+  <article
+    class="card"
+    :class="{ missing }"
+    :title="missing ? '缺失：仓库中已找不到该游戏' : game.display_name"
+    @click="open"
+  >
     <div class="cover">
       <img v-if="coverSrc" :src="coverSrc" alt="" @error="imgFailed = true" />
       <div v-else class="placeholder">{{ game.display_name }}</div>
-      <span v-if="badge" class="badge">{{ badge }}</span>
       <span v-if="game.version_count > 1" class="version-badge">{{ game.version_count }} 版本</span>
+      <span v-if="missing" class="missing-badge">路径缺失</span>
     </div>
-    <div class="card-title">
-      <span ref="titleEl">{{ game.display_name }}</span>
+
+    <div class="card-body">
+      <div class="card-title-box">
+        <span class="card-code-pill" :class="{ empty: !badge }">{{ badge || "暂无" }}</span>
+        <span>{{ game.display_name }}</span>
+      </div>
+
+      <div ref="tagsBoxEl" class="card-tags-box">
+        <span v-if="tags.length === 0" class="card-tag-pill empty">暂无</span>
+        <span v-for="(t, i) in tags" v-else :key="i" class="card-tag-pill">{{ t }}</span>
+      </div>
+
+      <div class="card-rating-row">
+        <span class="card-rating-score" :class="{ zero: !hasRating }">
+          <span>★</span>
+          <span>{{ ratingText }}</span>
+        </span>
+      </div>
     </div>
-  </div>
+  </article>
 </template>

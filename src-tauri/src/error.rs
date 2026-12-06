@@ -90,6 +90,10 @@ pub enum AppError {
     #[error("找不到该版本的可达路径（version_uuid={0}），请重新扫描仓库")]
     AnchorUnresolved(String),
 
+    // ---- v0.3.0：在线元数据 / 网络 ----
+    #[error("网络请求失败: {0}")]
+    Network(String),
+
     #[error("内部错误: {0}")]
     Internal(String),
 }
@@ -130,6 +134,7 @@ impl Serialize for AppError {
             AppError::WritebackNotConfirmable(_) => "writeback_not_confirmable",
             AppError::UserPathInvalid(_) => "user_path_invalid",
             AppError::AnchorUnresolved(_) => "anchor_unresolved",
+            AppError::Network(_) => "network",
             AppError::Internal(_) => "internal",
         };
         let mut s = serializer.serialize_struct("AppError", 2)?;

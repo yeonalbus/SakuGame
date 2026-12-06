@@ -14,11 +14,14 @@ use crate::cache;
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::locator;
+use crate::metadata;
 use crate::models::{
     AlterRef, AlterSummary, BlocklistRow, CacheConfig, CacheUsage, ExecutableRow, ExeCandidate,
-    GameDetail, GameRow, GameVersionRow, LocatorKind, NewRepository, RepositoryDeletePreview,
-    RepositoryLocator, RepositoryRow, ScanPhase, ScanProgress, ScanScope, ScanSummary,
-    TransferPreflight, TransferTaskView, UnblockOutcome, VersionState, WritebackCandidates,
+    GameDetail, GameRow, GameVersionRow, LocatorKind, MetadataConflictChoice,
+    MetadataFetchOutcome, MetadataSearchItem, NetworkConfig, NewRepository,
+    RepositoryDeletePreview, RepositoryLocator, RepositoryRow, ScanPhase, ScanProgress, ScanScope,
+    ScanSummary, TransferPreflight, TransferTaskView, UnblockOutcome, VersionState,
+    VideoAvailability, WritebackCandidates,
 };
 use crate::scanner::{self, ScanConfig, ScanControl};
 use crate::state::{ActiveScan, AppState, ScanSlot};
@@ -202,6 +205,8 @@ pub fn delete_repository(state: State<'_, AppState>, repository_id: i64) -> AppR
             std::fs::remove_dir_all(scanner::extend_path(&dir))?;
         }
     }
+    // v0.3.0：同步销毁该档案库下的 SakuMeta/<repo_id>/
+    metadata::cleanup_repo_meta(repository_id);
     db.with(|conn| {
         // 档案随仓库级联删除（O5）
         let affected = conn.execute(
@@ -222,7 +227,10 @@ pub fn delete_repository(state: State<'_, AppState>, repository_id: i64) -> AppR
 const GAME_ROW_SQL: &str = "SELECT g.id, g.repository_id, g.relative_path, g.layout, g.display_name,
         g.game_code, g.cover_path, g.size_bytes, g.status, g.selected_version_id, g.updated_at,
         (SELECT COUNT(*) FROM game_versions v WHERE v.game_id = g.id),
-        (SELECT v.display_name FROM game_versions v WHERE v.id = g.selected_version_id)
+        (SELECT v.display_name FROM game_versions v WHERE v.id = g.selected_version_id),
+        (SELECT m.tags_json FROM game_metadata m WHERE m.game_id = g.id),
+        (SELECT m.rating FROM game_metadata m WHERE m.game_id = g.id),
+        (SELECT m.cover_local FROM game_metadata m WHERE m.game_id = g.id)
    FROM games g";
 
 #[tauri::command]
@@ -257,10 +265,12 @@ pub fn get_game(state: State<'_, AppState>, game_id: i64) -> AppResult<GameDetai
 
         let versions = load_versions(conn, game_id)?;
         let abs = absolute_path(conn, &row)?;
+        let meta = metadata::load_game_metadata(conn, game_id)?;
         Ok(GameDetail {
             row,
             versions,
             absolute_path: abs,
+            metadata: meta,
         })
     })
 }
@@ -630,16 +640,16 @@ pub fn delete_version(state: State<'_, AppState>, version_id: i64) -> AppResult<
 
 #[tauri::command]
 pub fn delete_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
-    state.db.with_mut(|conn| {
+    let meta_target: Option<(i64, Option<String>)> = state.db.with_mut(|conn| {
         let tx = conn.transaction()?;
-        let row: Option<(i64, String)> = tx
+        let row: Option<(i64, String, Option<String>)> = tx
             .query_row(
-                "SELECT repository_id, relative_path FROM games WHERE id=?1",
+                "SELECT repository_id, relative_path, game_uuid FROM games WHERE id=?1",
                 params![game_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let Some((repository_id, game_rel)) = row else {
+        let Some((repository_id, game_rel, game_uuid)) = row else {
             return Err(AppError::GameNotFound(game_id));
         };
 
@@ -653,8 +663,12 @@ pub fn delete_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
         )?;
         tx.execute("DELETE FROM games WHERE id=?1", params![game_id])?;
         tx.commit()?;
-        Ok(())
-    })
+        Ok(Some((repository_id, game_uuid)))
+    })?;
+    if let Some((repo_id, Some(guuid))) = meta_target {
+        metadata::cleanup_game_meta(repo_id, &guuid);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1102,6 +1116,10 @@ fn run_full_scan(
             // v2.1：落库后同步锚点（每个版本都落；只读盘 / 网络失败只计告警，不影响扫描结果）
             let anchor_report = anchor::sync_repository(&db, Path::new(&root), repository_id)
                 .unwrap_or_default();
+            // v0.3.0：对 missing 档案进行跨库 .SakuAnchor.json 核查，找不到则销毁对应 SakuMeta
+            if start_index == 0 {
+                metadata::reconcile_missing_games_meta(&db, repository_id);
+            }
             let warning_total = warnings.total() + anchor_report.failed;
             let _ = db.with(|conn| {
                 conn.execute(
@@ -1248,6 +1266,10 @@ fn run_single_scan(
 // ---------------------------------------------------------------------------
 
 fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRow> {
+    let tags_json: Option<String> = r.get(13)?;
+    let meta_tags: Vec<String> = tags_json
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
     Ok(GameRow {
         id: r.get(0)?,
         repository_id: r.get(1)?,
@@ -1262,6 +1284,9 @@ fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRow> {
         updated_at: r.get(10)?,
         version_count: r.get(11)?,
         selected_version_label: r.get(12)?,
+        meta_tags,
+        meta_rating: r.get(14)?,
+        meta_cover_path: r.get(15)?,
     })
 }
 
@@ -1878,4 +1903,115 @@ pub fn get_repository_delete_preview(
             active_task_count: active,
         })
     })
+}
+
+// ---------------------------------------------------------------------------
+// v0.3.0：DLsite 在线元数据与网络配置
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn get_network_config(state: State<'_, AppState>) -> AppResult<NetworkConfig> {
+    metadata::get_network_config(&state.db)
+}
+
+#[tauri::command]
+pub fn set_network_config(state: State<'_, AppState>, config: NetworkConfig) -> AppResult<()> {
+    metadata::set_network_config(&state.db, &config)
+}
+
+#[tauri::command]
+pub async fn search_dlsite_metadata(
+    state: State<'_, AppState>,
+    keyword: String,
+) -> AppResult<Vec<MetadataSearchItem>> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = metadata::get_network_config(&db)?;
+        metadata::search_dlsite(&cfg, &keyword)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn fetch_dlsite_metadata(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: i64,
+    workno: String,
+) -> AppResult<MetadataFetchOutcome> {
+    let db = state.db.clone();
+    let cancel = state.meta_cancel.clone();
+    let sessions = state.meta_sessions.clone();
+
+    let (outcome, pending) = tauri::async_runtime::spawn_blocking(move || {
+        metadata::fetch_and_prepare(&app, &db, game_id, &workno, &cancel)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))??;
+
+    if let (Some(sid), Some(p)) = (&outcome.session_id, pending) {
+        if let Ok(mut guard) = sessions.lock() {
+            guard.insert(sid.clone(), p);
+        }
+    }
+    Ok(outcome)
+}
+
+#[tauri::command]
+pub fn cancel_metadata_fetch(state: State<'_, AppState>) -> AppResult<()> {
+    state
+        .meta_cancel
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn resolve_metadata_conflict(
+    state: State<'_, AppState>,
+    session_id: String,
+    choices: Vec<MetadataConflictChoice>,
+) -> AppResult<()> {
+    let pending = {
+        let mut guard = state
+            .meta_sessions
+            .lock()
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        guard
+            .remove(&session_id)
+            .ok_or_else(|| AppError::InvalidInput("冲突会话已过期或不存在".into()))?
+    };
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || metadata::resolve_conflict(&db, pending, &choices))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn cancel_metadata_conflict(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> AppResult<()> {
+    let pending = {
+        let mut guard = state
+            .meta_sessions
+            .lock()
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        guard.remove(&session_id)
+    };
+    if let Some(p) = pending {
+        let db = state.db.clone();
+        tauri::async_runtime::spawn_blocking(move || metadata::cancel_conflict(&db, p))
+            .await
+            .map_err(|e| AppError::Internal(e.to_string()))??;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn check_game_videos(
+    state: State<'_, AppState>,
+    game_id: i64,
+) -> AppResult<Vec<VideoAvailability>> {
+    metadata::check_game_videos(&state.db, game_id)
 }

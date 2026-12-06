@@ -60,6 +60,18 @@ impl Db {
             "INSERT OR IGNORE INTO settings(key, value) VALUES('root_excluded_dirs', ?1)",
             [DEFAULT_ROOT_EXCLUDED_DIRS],
         )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO settings(key, value) VALUES('network_proxy_mode', 'manual')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO settings(key, value) VALUES('network_proxy_addr', '127.0.0.1:7897')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO settings(key, value) VALUES('network_download_video', '0')",
+            [],
+        )?;
         Ok(())
     }
 
@@ -105,7 +117,8 @@ impl Db {
 /// v5（MVP v2.1）：transfer_tasks 追加 direction / stage 并放开 waiting_confirm、cancelled；
 ///     games 追加 game_uuid；game_versions 追加 version_uuid / last_known_path / anchor_hash / user_path；
 ///     追加 alter_files / mtime_baseline / writeback_packages。
-pub const SCHEMA_VERSION: i32 = 5;
+/// v6（v0.3.0）：追加 game_metadata（DLsite 在线元数据），默认初始化网络设置。
+pub const SCHEMA_VERSION: i32 = 6;
 
 /// 仓库根级目录排除名单默认值（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）
 pub const DEFAULT_ROOT_EXCLUDED_DIRS: &str = r##"["#recycle","@eaDir","#snapshot","$RECYCLE.BIN","System Volume Information","lost+found",".Trash*",".DS_Store"]"##;
@@ -321,6 +334,32 @@ CREATE TABLE IF NOT EXISTS writeback_packages (
     created_at TEXT    NOT NULL,
     updated_at TEXT    NOT NULL
 );
+
+-- 在线元数据（v0.3.0；按游戏标识层 game_id 绑定）
+CREATE TABLE IF NOT EXISTS game_metadata (
+    game_id         INTEGER PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE,
+    source          TEXT    NOT NULL DEFAULT 'dlsite',
+    workno          TEXT,
+    title           TEXT,
+    work_type       TEXT,
+    age_category    TEXT,
+    series_name     TEXT,
+    maker_name      TEXT,
+    maker_id        TEXT,
+    release_date    TEXT,
+    rating          REAL,
+    tags_json       TEXT    NOT NULL DEFAULT '[]',
+    creators_json   TEXT    NOT NULL DEFAULT '{}',
+    details_json    TEXT    NOT NULL DEFAULT '[]',
+    changelog_json  TEXT    NOT NULL DEFAULT '[]',
+    cover_url       TEXT,
+    cover_local     TEXT,
+    thumb_url       TEXT,
+    thumb_local     TEXT,
+    samples_json    TEXT    NOT NULL DEFAULT '[]',
+    videos_json     TEXT    NOT NULL DEFAULT '[]',
+    updated_at      TEXT    NOT NULL
+);
 "#;
 
 const INDEXES: &str = r#"
@@ -505,7 +544,7 @@ mod tests {
         let (db, dir) = temp_db("meta");
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("5")
+            Some("6")
         );
         let excluded = db.get_setting("root_excluded_dirs").unwrap().unwrap();
         assert!(excluded.contains("#recycle") && excluded.contains("@eaDir"));

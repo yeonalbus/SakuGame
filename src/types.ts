@@ -54,6 +54,9 @@ export interface GameRow {
   selected_version_id: number | null;
   selected_version_label: string | null;
   updated_at: string;
+  meta_tags?: string[];
+  meta_rating?: number | null;
+  meta_cover_path?: string | null;
 }
 
 /** 版本内的可执行文件 */
@@ -89,6 +92,7 @@ export interface GameVersionRow {
 export interface GameDetail extends GameRow {
   versions: GameVersionRow[];
   absolute_path: string | null;
+  metadata?: GameMetadata | null;
 }
 
 export interface BlocklistRow {
@@ -291,3 +295,114 @@ export interface AlterSummary {
 }
 
 export type ViewKey = "home" | "transfer" | "settings" | "detail";
+
+// ---- v0.3.0：DLsite 在线元数据 & 网络配置 ----
+
+export interface NetworkConfig {
+  proxy_mode: "manual" | "system" | string;
+  proxy_addr: string;
+  download_video: boolean;
+}
+
+export interface MetadataSearchItem {
+  workno: string;
+  title: string;
+  maker_name: string | null;
+  work_type: string | null;
+  thumb_url: string | null;
+  intro: string | null;
+}
+
+export interface MetadataCreators {
+  illust_by: string[];
+  scenario_by: string[];
+  voice_by: string[];
+  music_by: string[];
+}
+
+export interface MetadataImageAsset {
+  url: string;
+  local_path: string | null;
+}
+
+export interface MetadataDetailSection {
+  heading: string | null;
+  body: string;
+  images: MetadataImageAsset[];
+}
+
+export interface MetadataChangelogItem {
+  version: string | null;
+  date: string | null;
+  body: string;
+}
+
+export interface MetadataVideoAsset {
+  url: string;
+  local_path: string | null;
+  title: string | null;
+}
+
+export interface GameMetadata {
+  game_id: number;
+  source: string;
+  workno: string | null;
+  title: string | null;
+  work_type: string | null;
+  age_category: string | null;
+  series_name: string | null;
+  maker_name: string | null;
+  maker_id: string | null;
+  release_date: string | null;
+  rating: number | null;
+  tags: string[];
+  creators: MetadataCreators;
+  details: MetadataDetailSection[];
+  changelog: MetadataChangelogItem[];
+  cover_url: string | null;
+  cover_local: string | null;
+  thumb_url: string | null;
+  thumb_local: string | null;
+  samples: MetadataImageAsset[];
+  videos: MetadataVideoAsset[];
+  updated_at: string;
+}
+
+export interface MetadataConflictField {
+  key: string;
+  label: string;
+  kind: "text" | "tags" | "media" | "fold" | "video" | string;
+  old_display: string;
+  new_display: string;
+  old_tags: string[];
+  new_tags: string[];
+  old_thumb: string | null;
+  new_thumb: string | null;
+}
+
+export interface MetadataFetchOutcome {
+  status: "applied" | "conflict" | "cancelled" | string;
+  session_id: string | null;
+  conflicts: MetadataConflictField[];
+  auto_filled_count: number;
+  skipped_same_count: number;
+}
+
+export interface MetadataConflictChoice {
+  key: string;
+  choice: "old" | "new";
+}
+
+export interface MetadataProgressEvent {
+  game_id: number;
+  stage: string;
+  done: number;
+  total: number;
+}
+
+export interface VideoAvailability {
+  url: string;
+  local_path: string | null;
+  local_ok: boolean;
+  title: string | null;
+}

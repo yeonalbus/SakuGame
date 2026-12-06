@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from "vue";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, errorText, formatBytes, onScanFinished, onTransferProgress, onTransferState } from "../api";
 import { askConfirm } from "../confirm";
+import MetadataDialog from "../components/MetadataDialog.vue";
 import WritebackDialog from "../components/WritebackDialog.vue";
 import type {
   AlterSummary,
@@ -13,6 +14,7 @@ import type {
   GameVersionRow,
   TransferProgressEvent,
   VersionState,
+  VideoAvailability,
 } from "../types";
 
 const props = defineProps<{ gameId: number }>();
@@ -22,11 +24,9 @@ const detail = ref<GameDetail | null>(null);
 const imgFailed = ref(false);
 const rescanning = ref(false);
 
-// 名称 / 编号内联编辑
+// 名称内联编辑
 const editingName = ref(false);
-const editingCode = ref(false);
 const nameDraft = ref("");
-const codeDraft = ref("");
 
 // 运行时状态（v2 搬运 / v2.1 回写）
 const versionStates = ref<Record<number, VersionState>>({});
@@ -54,6 +54,105 @@ const manualExes = ref<ExeCandidate[]>([]);
 const manualSelected = ref<string | null>(null);
 const manualBusy = ref(false);
 
+// v0.3.0：详情页元数据、灯箱与 Tab 状态
+const metaDialogOpen = ref(false);
+const activeTab = ref<"detail" | "changelog" | "versions">("detail");
+const activeMediaIdx = ref(0);
+const videoPlaying = ref(false);
+const videoStates = ref<VideoAvailability[]>([]);
+const zoomOpen = ref(false);
+
+type LightboxItem =
+  | { kind: "video"; label: string; url: string; localPath: string | null; localOk: boolean }
+  | { kind: "image"; label: string; src: string };
+
+const meta = computed(() => detail.value?.metadata ?? null);
+const hasMetadata = computed(() => Boolean(meta.value));
+const lightboxItems = computed<LightboxItem[]>(() => {
+  const items: LightboxItem[] = [];
+  const m = meta.value;
+  if (m) {
+    if (m.videos.length > 0) {
+      const v0 = m.videos[0];
+      const vCheck = videoStates.value.find((x) => x.url === v0.url);
+      items.push({
+        kind: "video",
+        label: v0.title || "PV 宣传片",
+        url: v0.url,
+        localPath: v0.local_path,
+        localOk: vCheck ? vCheck.local_ok : Boolean(v0.local_path),
+      });
+    }
+    const covPath = m.cover_local || detail.value?.cover_path;
+    if (covPath) {
+      items.push({ kind: "image", label: "高清主封面", src: convertFileSrc(covPath) });
+    }
+    m.samples.forEach((s, idx) => {
+      const src = s.local_path ? convertFileSrc(s.local_path) : s.url;
+      items.push({ kind: "image", label: `样本图 ${idx + 1}`, src });
+    });
+  } else if (detail.value?.cover_path && !imgFailed.value) {
+    items.push({
+      kind: "image",
+      label: "封面",
+      src: convertFileSrc(detail.value.cover_path),
+    });
+  }
+  return items;
+});
+
+const currentLightbox = computed(() => lightboxItems.value[activeMediaIdx.value] ?? lightboxItems.value[0] ?? null);
+
+const activeVideoSrc = computed(() => {
+  const cur = currentLightbox.value;
+  if (!cur || cur.kind !== "video") return null;
+  if (cur.localPath && cur.localOk) return convertFileSrc(cur.localPath);
+  return cur.url;
+});
+
+const creatorRows = computed(() => {
+  const m = meta.value;
+  if (!m) return [] as Array<[string, string]>;
+  const rows: Array<[string, string]> = [];
+  if (m.creators.illust_by.length) rows.push(["原画", m.creators.illust_by.join(" / ")]);
+  if (m.creators.scenario_by.length) rows.push(["脚本", m.creators.scenario_by.join(" / ")]);
+  if (m.creators.voice_by.length) rows.push(["声优", m.creators.voice_by.join(" / ")]);
+  if (m.creators.music_by.length) rows.push(["音乐", m.creators.music_by.join(" / ")]);
+  if (m.age_category) rows.push(["年龄分级", m.age_category]);
+  return rows;
+});
+
+function selectLightbox(i: number) {
+  activeMediaIdx.value = i;
+  videoPlaying.value = false;
+  const cur = lightboxItems.value[i];
+  if (cur && cur.kind === "video" && cur.localPath && !cur.localOk) {
+    emit("toast", "本地视频资源缺失或损坏，已自动切换为外链兜底", true);
+  }
+}
+
+function toggleVideoPlay() {
+  const cur = currentLightbox.value;
+  if (!cur || cur.kind !== "video") return;
+  if (cur.localPath && !cur.localOk) {
+    emit("toast", "本地视频资源缺失，已使用外链播放（若无法加载请检查网络代理设置）", true);
+  }
+  videoPlaying.value = !videoPlaying.value;
+}
+
+async function openVideoExternal(url: string) {
+  try {
+    await openUrl(url);
+  } catch {
+    emit("toast", "外链不可达，请检查网络代理设置", true);
+  }
+}
+
+async function onMetaSaved(msg: string) {
+  await load();
+  emit("toast", msg);
+}
+
 let unlisten: UnlistenFn | null = null;
 let unProgress: UnlistenFn | null = null;
 let unState: UnlistenFn | null = null;
@@ -76,7 +175,19 @@ async function load() {
     const d = await api.getGame(props.gameId);
     detail.value = d;
     nameDraft.value = d.display_name;
-    codeDraft.value = d.game_code ?? "";
+    activeMediaIdx.value = 0;
+    videoPlaying.value = false;
+    if (d.metadata && d.metadata.videos.length > 0) {
+      videoStates.value = await api.checkGameVideos(props.gameId).catch(() => []);
+      if (videoStates.value.some((v) => v.local_path && !v.local_ok)) {
+        emit("toast", "检测到本地视频资源缺失，将使用外链兜底", true);
+      }
+    } else {
+      videoStates.value = [];
+    }
+    if (activeTab.value === "changelog" && !(d.metadata?.changelog?.length)) {
+      activeTab.value = "detail";
+    }
     await loadStates();
   } catch (e) {
     emit("toast", errorText(e), true);
@@ -490,60 +601,6 @@ async function saveName() {
   }
 }
 
-function startEditCode() {
-  if (!detail.value) return;
-  codeDraft.value = detail.value.game_code ?? "";
-  editingCode.value = true;
-}
-
-async function saveCode() {
-  if (!detail.value || !editingCode.value) return;
-  editingCode.value = false;
-  const code = codeDraft.value.trim();
-  const prev = detail.value.game_code ?? "";
-  if (code === prev) return;
-  try {
-    await api.updateGame(
-      detail.value.id,
-      detail.value.display_name,
-      code || null,
-      detail.value.cover_path,
-    );
-    await load();
-    emit("toast", "编号已更新");
-  } catch (e) {
-    emit("toast", errorText(e), true);
-  }
-}
-
-async function pickCover() {
-  if (!detail.value) return;
-  const picked = await open({
-    multiple: false,
-    directory: false,
-    filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp"] }],
-  });
-  if (!picked || Array.isArray(picked)) return;
-  try {
-    imgFailed.value = false;
-    await api.updateGame(
-      detail.value.id,
-      detail.value.display_name,
-      detail.value.game_code,
-      picked as string,
-    );
-    await load();
-  } catch (e) {
-    emit("toast", errorText(e), true);
-  }
-}
-
-const coverSrc = computed(() => {
-  const p = detail.value?.cover_path;
-  if (!p || imgFailed.value) return null;
-  return convertFileSrc(p);
-});
-
 // ---------------------------------------------------------------------------
 // 删除 / 重扫 / 手动新建
 // ---------------------------------------------------------------------------
@@ -678,21 +735,71 @@ onUnmounted(() => {
     <div class="detail-topbar">
       <button class="gdet-back" @click="emit('back')">← 返回</button>
       <div class="detail-topbar-right">
+        <button class="pill-meta-btn" @click="metaDialogOpen = true">⬇ 下载元数据</button>
         <button :disabled="rescanning" @click="rescan">档案重扫</button>
         <button class="danger" @click="removeGame">删除档案</button>
       </div>
     </div>
 
-    <!-- 2. 游戏头部：竖版封面 + 标题 / 形态胶囊 + 编号 -->
-    <section class="gdet-hero">
-      <div class="gdet-cover">
-        <img v-if="coverSrc" :src="coverSrc" alt="" @error="imgFailed = true" />
-        <span v-else class="faint gdet-cover-code">{{ detail.game_code || detail.display_name }}</span>
-        <button class="cover-edit" title="更换封面" @click="pickCover">✎</button>
+    <!-- 2. 上方分区：左侧灯箱 + 右侧三梯队元数据（只读） -->
+    <section class="gdet-hero-v3">
+      <div class="gdet-lightbox">
+        <div class="gdet-stage">
+          <template v-if="currentLightbox">
+            <template v-if="currentLightbox.kind === 'video'">
+              <span class="gdet-stage-badge">
+                P0 · {{ currentLightbox.label }}（{{ videoPlaying ? "播放中" : "暂停态" }}）
+              </span>
+              <video
+                v-if="videoPlaying && activeVideoSrc && (activeVideoSrc.includes('.mp4') || activeVideoSrc.includes('.webm') || activeVideoSrc.startsWith('asset:'))"
+                :src="activeVideoSrc"
+                controls
+                autoplay
+                class="gdet-stage-video"
+                @error="emit('toast', '视频外链不可达或格式不支持，请检查网络代理设置或使用浏览器打开', true)"
+              />
+              <div v-else class="gdet-video-mock">
+                <button class="gdet-play-circle" @click="toggleVideoPlay">▶</button>
+                <div class="faint" style="font-size:12px;">
+                  {{ currentLightbox.localPath && currentLightbox.localOk ? "本地视频就绪 · 点击内嵌播放" : "P0 默认暂停 · 点击内嵌播放或浏览器打开" }}
+                </div>
+                <button class="sm" @click="openVideoExternal(currentLightbox.url)">在浏览器中打开</button>
+              </div>
+            </template>
+            <template v-else>
+              <span class="gdet-stage-badge">{{ currentLightbox.label }}</span>
+              <img :src="currentLightbox.src" alt="" class="gdet-stage-img" @click="zoomOpen = true" />
+              <button class="gdet-zoom-btn" @click="zoomOpen = true">放大查看</button>
+            </template>
+          </template>
+          <div v-else class="gdet-stage-empty">
+            <div style="font-weight:600;margin-bottom:6px;">{{ detail.display_name }}</div>
+            <div class="faint" style="font-size:12px;">暂无封面与样本图</div>
+          </div>
+        </div>
+
+        <div v-if="lightboxItems.length > 0" class="gdet-thumbs">
+          <div
+            v-for="(item, idx) in lightboxItems"
+            :key="idx"
+            class="gdet-thumb"
+            :class="{ active: idx === activeMediaIdx }"
+            @click="selectLightbox(idx)"
+          >
+            <template v-if="item.kind === 'video'">
+              <div class="gdet-thumb-video">▶</div>
+              <span class="gdet-thumb-tag">P0视频</span>
+            </template>
+            <img v-else :src="item.src" alt="" />
+          </div>
+        </div>
       </div>
 
-      <div class="gdet-meta">
-        <div class="gdet-title-row">
+      <div class="gdet-info-v3">
+        <div class="gdet-title-line">
+          <span class="gdet-code-pill" :class="{ empty: !(meta?.workno || detail.game_code) }">
+            {{ meta?.workno || detail.game_code || "未知/暂无" }}
+          </span>
           <input
             v-if="editingName"
             v-model="nameDraft"
@@ -700,46 +807,108 @@ onUnmounted(() => {
             @keyup.enter="saveName"
             @blur="saveName"
           />
-          <h1 v-else class="gdet-title">{{ detail.display_name }}</h1>
+          <h1 v-else class="gdet-title">{{ meta?.title || detail.display_name || "未知/暂无" }}</h1>
           <button v-if="!editingName" class="icon-btn" title="修改名称" @click="startEditName">✎</button>
-        </div>
-
-        <div class="gdet-sub-row">
           <span
             class="layout-pill"
             :class="detail.layout === 'compact' ? 'compact' : 'standard'"
-            :title="
-              detail.layout === 'compact'
-                ? '紧凑形态：游戏标识层即版本层（直接含可执行文件）'
-                : '标准形态：游戏标识层下含版本目录'
-            "
           >
             <i />
             {{ detail.layout === "compact" ? "紧凑" : "标准" }}
           </span>
-          <span class="faint">编号</span>
-          <input
-            v-if="editingCode"
-            v-model="codeDraft"
-            class="code-input"
-            placeholder="可留空"
-            @keyup.enter="saveCode"
-            @blur="saveCode"
-          />
-          <span v-else class="gdet-code mono">{{ detail.game_code || "—" }}</span>
-          <button v-if="!editingCode" class="icon-btn" title="修改编号" @click="startEditCode">✎</button>
+        </div>
+
+        <!-- 第一梯队：作品类型 + 官方标签（不截断）+ 精确评分 + 发售日 -->
+        <div class="gdet-tier-primary">
+          <div class="gdet-primary-top">
+            <span class="gdet-type-badge" :class="{ empty: !meta?.work_type }">
+              {{ meta?.work_type || "未知/暂无" }}
+            </span>
+            <span class="gdet-score-chip" :class="{ empty: meta?.rating === null || meta?.rating === undefined }">
+              ★ {{ meta?.rating !== null && meta?.rating !== undefined ? meta.rating.toFixed(2) : "暂无评分" }}
+            </span>
+            <span v-if="meta?.release_date" class="gdet-date-chip">
+              发售日：{{ meta.release_date }}
+            </span>
+          </div>
+          <div class="gdet-tag-list">
+            <span v-if="!meta || meta.tags.length === 0" class="gdet-tag-pill empty">未知/暂无</span>
+            <span v-for="(t, i) in meta?.tags ?? []" v-else :key="i" class="gdet-tag-pill">{{ t }}</span>
+          </div>
+        </div>
+
+        <!-- 第二梯队：左侧社团/品牌，右侧所属系列（缺失隐藏） -->
+        <div v-if="meta?.maker_name || meta?.series_name" class="gdet-tier-secondary">
+          <div v-if="meta?.maker_name" class="gdet-kv">
+            <span class="k">社团 / 品牌</span>
+            <span class="v">{{ meta.maker_name }}</span>
+            <span v-if="meta.maker_id" class="id-sub">{{ meta.maker_id }}</span>
+          </div>
+          <div v-if="meta?.series_name" class="gdet-kv">
+            <span class="k">所属系列</span>
+            <span class="v">{{ meta.series_name }}</span>
+          </div>
+        </div>
+
+        <!-- 第三梯队：画师 / 脚本 / 声优 / 音乐 / 年龄分级（缺失整行隐藏） -->
+        <div v-if="creatorRows.length > 0" class="gdet-tier-tertiary">
+          <div v-for="[k, v] in creatorRows" :key="k" class="row">
+            <span class="k">{{ k }}</span>
+            <span>{{ v }}</span>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- 3. 单 Tab 导航 -->
+    <!-- 3. 下方分区 Tab 栏 -->
     <div class="tabs">
-      <button class="tab active">版本管理（{{ versions.length }}）</button>
-      <span class="faint gdet-tab-hint">点卡片右侧「⚙ 配置」调整启动项与用户路径</span>
+      <button class="tab" :class="{ active: activeTab === 'detail' }" @click="activeTab = 'detail'">
+        详情介绍
+      </button>
+      <button
+        v-if="meta && meta.changelog.length > 0"
+        class="tab"
+        :class="{ active: activeTab === 'changelog' }"
+        @click="activeTab = 'changelog'"
+      >
+        更新说明
+      </button>
+      <button class="tab" :class="{ active: activeTab === 'versions' }" @click="activeTab = 'versions'">
+        版本管理（{{ versions.length }}）
+      </button>
     </div>
 
-    <!-- 4. 版本卡片列表 -->
-    <section class="gdet-list">
+    <!-- Tab 1：详情介绍 -->
+    <section v-if="activeTab === 'detail'" class="gdet-tab-panel">
+      <div v-if="!hasMetadata || (meta?.details.length ?? 0) === 0" class="gdet-empty-guide">
+        <div class="gdet-empty-title">暂无元数据</div>
+        <div class="faint">点击获取按钮从 DLsite 检索并下载详情介绍、官方标签与媒体资源。</div>
+        <button class="primary" @click="metaDialogOpen = true">点击获取</button>
+      </div>
+      <div v-else class="gdet-detail-sections">
+        <div v-for="(sec, idx) in meta?.details ?? []" :key="idx" class="gdet-detail-sec">
+          <h3 v-if="sec.heading">{{ sec.heading }}</h3>
+          <p v-if="sec.body">{{ sec.body }}</p>
+          <div v-for="(im, iIdx) in sec.images" :key="iIdx" class="gdet-inline-img-wrap">
+            <img :src="im.local_path ? convertFileSrc(im.local_path) : im.url" alt="" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2：更新说明 -->
+    <section v-else-if="activeTab === 'changelog'" class="gdet-tab-panel">
+      <div v-for="(c, idx) in meta?.changelog ?? []" :key="idx" class="gdet-changelog-item">
+        <div class="gdet-changelog-head">
+          <span v-if="c.version" class="gdet-ver-tag">{{ c.version }}</span>
+          <span v-if="c.date" class="faint" style="font-size:12px;">{{ c.date }}</span>
+        </div>
+        <p class="gdet-changelog-body">{{ c.body }}</p>
+      </div>
+    </section>
+
+    <!-- Tab 3：版本管理（保持现状） -->
+    <section v-else class="gdet-list">
       <div
         v-for="v in versions"
         :key="v.id"
@@ -972,4 +1141,29 @@ onUnmounted(() => {
     @confirmed="loadStates"
     @toast="(text, error) => emit('toast', text, error)"
   />
+
+  <!-- 8. v0.3.0 下载元数据 / 冲突对比弹窗 -->
+  <MetadataDialog
+    :open="metaDialogOpen"
+    :game-id="detail?.id ?? props.gameId"
+    :initial-query="detail?.game_code || ''"
+    @close="metaDialogOpen = false"
+    @saved="onMetaSaved"
+    @toast="(text, error) => emit('toast', text, error)"
+  />
+
+  <!-- 9. v0.3.0 灯箱全屏放大预览 -->
+  <div
+    v-if="zoomOpen && currentLightbox && currentLightbox.kind === 'image'"
+    class="meta-mask"
+    @click.self="zoomOpen = false"
+  >
+    <div class="gdet-zoom-box">
+      <div class="gdet-zoom-head">
+        <span>{{ currentLightbox.label }}</span>
+        <button class="sm" @click="zoomOpen = false">关闭</button>
+      </div>
+      <img :src="currentLightbox.src" alt="" class="gdet-zoom-img" />
+    </div>
+  </div>
 </template>

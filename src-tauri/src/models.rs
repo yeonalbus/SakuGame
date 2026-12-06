@@ -324,6 +324,13 @@ pub struct GameRow {
     /// 选中版本的显示名（便于前端直接展示按钮文案）
     pub selected_version_label: Option<String>,
     pub updated_at: String,
+    /// v0.3.0：主页卡片直出元数据的精简字段
+    #[serde(default)]
+    pub meta_tags: Vec<String>,
+    #[serde(default)]
+    pub meta_rating: Option<f64>,
+    #[serde(default)]
+    pub meta_cover_path: Option<String>,
 }
 
 /// 版本内的可执行文件行
@@ -373,6 +380,9 @@ pub struct GameDetail {
     pub versions: Vec<GameVersionRow>,
     /// 拼接后的绝对路径（详情页"本机详情"）
     pub absolute_path: Option<String>,
+    /// v0.3.0：关联的在线元数据（未获取为 None）
+    #[serde(default)]
+    pub metadata: Option<GameMetadata>,
 }
 
 /// 黑名单记录
@@ -667,4 +677,150 @@ pub struct ManifestFile {
     pub rel_path: String,
     pub hash: String,
     pub size_bytes: i64,
+}
+
+// ---------------------------------------------------------------------------
+// v0.3.0：DLsite 在线元数据 & 网络配置
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkConfig {
+    /// "manual" | "system"
+    pub proxy_mode: String,
+    pub proxy_addr: String,
+    pub download_video: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetadataSearchItem {
+    pub workno: String,
+    pub title: String,
+    pub maker_name: Option<String>,
+    pub work_type: Option<String>,
+    pub thumb_url: Option<String>,
+    pub intro: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MetadataCreators {
+    #[serde(default)]
+    pub illust_by: Vec<String>,
+    #[serde(default)]
+    pub scenario_by: Vec<String>,
+    #[serde(default)]
+    pub voice_by: Vec<String>,
+    #[serde(default)]
+    pub music_by: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MetadataImageAsset {
+    pub url: String,
+    pub local_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MetadataDetailSection {
+    pub heading: Option<String>,
+    pub body: String,
+    #[serde(default)]
+    pub images: Vec<MetadataImageAsset>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MetadataChangelogItem {
+    pub version: Option<String>,
+    pub date: Option<String>,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MetadataVideoAsset {
+    pub url: String,
+    pub local_path: Option<String>,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GameMetadata {
+    pub game_id: i64,
+    pub source: String,
+    pub workno: Option<String>,
+    pub title: Option<String>,
+    pub work_type: Option<String>,
+    pub age_category: Option<String>,
+    pub series_name: Option<String>,
+    pub maker_name: Option<String>,
+    pub maker_id: Option<String>,
+    pub release_date: Option<String>,
+    pub rating: Option<f64>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub creators: MetadataCreators,
+    #[serde(default)]
+    pub details: Vec<MetadataDetailSection>,
+    #[serde(default)]
+    pub changelog: Vec<MetadataChangelogItem>,
+    pub cover_url: Option<String>,
+    pub cover_local: Option<String>,
+    pub thumb_url: Option<String>,
+    pub thumb_local: Option<String>,
+    #[serde(default)]
+    pub samples: Vec<MetadataImageAsset>,
+    #[serde(default)]
+    pub videos: Vec<MetadataVideoAsset>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetadataConflictField {
+    /// 字段键：workno / title / work_type / age_category / series_name / maker_name / maker_id /
+    /// release_date / rating / tags / creators / details / changelog / cover / samples / videos
+    pub key: String,
+    pub label: String,
+    /// "text" | "tags" | "media" | "fold" | "video"
+    pub kind: String,
+    pub old_display: String,
+    pub new_display: String,
+    #[serde(default)]
+    pub old_tags: Vec<String>,
+    #[serde(default)]
+    pub new_tags: Vec<String>,
+    pub old_thumb: Option<String>,
+    pub new_thumb: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetadataFetchOutcome {
+    /// "applied"（无冲突已直接保存，或完全相同静默跳过）| "conflict" | "cancelled"
+    pub status: String,
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub conflicts: Vec<MetadataConflictField>,
+    pub auto_filled_count: usize,
+    pub skipped_same_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetadataConflictChoice {
+    pub key: String,
+    /// "old" | "new"
+    pub choice: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetadataProgressEvent {
+    pub game_id: i64,
+    pub stage: String,
+    pub done: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoAvailability {
+    pub url: String,
+    pub local_path: Option<String>,
+    pub local_ok: bool,
+    pub title: Option<String>,
 }

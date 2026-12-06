@@ -27,10 +27,14 @@ regex = "1"
 uuid = { version = "1", features = ["v4"] }
 # v2.1：变更组文件指纹（hash 严格口径）
 blake3 = "1"
+# v0.3.0：DLsite 在线元数据爬取与 HTML 解析
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "cookies", "gzip", "brotli", "native-tls"] }
+scraper = "0.22"
+urlencoding = "2"
 
-# 卷容量探测（缓存池容量校验）
+# 卷容量探测（缓存池容量校验）与系统代理读取
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Registry"] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

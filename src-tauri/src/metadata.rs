@@ -1,0 +1,2103 @@
+//! v0.3.0：DLsite 在线元数据爬取、媒体本地化、冲突比对与生命周期管理。
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use regex::Regex;
+use reqwest::blocking::Client;
+use reqwest::Proxy;
+use rusqlite::{params, Connection, OptionalExtension};
+use scraper::{Html, Selector};
+use serde_json::Value;
+use tauri::{AppHandle, Emitter};
+
+use crate::db::Db;
+use crate::error::{AppError, AppResult};
+use crate::models::{
+    GameMetadata, MetadataChangelogItem, MetadataConflictChoice, MetadataConflictField,
+    MetadataCreators, MetadataDetailSection, MetadataFetchOutcome, MetadataImageAsset,
+    MetadataProgressEvent, MetadataSearchItem, MetadataVideoAsset, NetworkConfig,
+    VideoAvailability,
+};
+use crate::scanner;
+
+const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+
+/// 冲突确认等待中的暂存会话
+#[derive(Debug, Clone)]
+pub struct PendingMetaSession {
+    pub game_id: i64,
+    pub repository_id: i64,
+    pub game_uuid: String,
+    pub staging_dir: PathBuf,
+    pub merged_auto: GameMetadata,
+    pub candidate_new: GameMetadata,
+    pub conflict_keys: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// 网络配置与代理客户端
+// ---------------------------------------------------------------------------
+
+pub fn get_network_config(db: &Db) -> AppResult<NetworkConfig> {
+    let proxy_mode = db
+        .get_setting("network_proxy_mode")?
+        .unwrap_or_else(|| "manual".to_string());
+    let proxy_addr = db
+        .get_setting("network_proxy_addr")?
+        .unwrap_or_else(|| "127.0.0.1:7897".to_string());
+    let download_video = db
+        .get_setting("network_download_video")?
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    Ok(NetworkConfig {
+        proxy_mode,
+        proxy_addr,
+        download_video,
+    })
+}
+
+pub fn set_network_config(db: &Db, cfg: &NetworkConfig) -> AppResult<()> {
+    let mode = if cfg.proxy_mode == "system" {
+        "system"
+    } else {
+        "manual"
+    };
+    let addr = cfg.proxy_addr.trim();
+    if mode == "manual" && addr.is_empty() {
+        return Err(AppError::InvalidInput("代理地址不能为空".into()));
+    }
+    db.set_setting("network_proxy_mode", mode)?;
+    db.set_setting(
+        "network_proxy_addr",
+        if addr.is_empty() {
+            "127.0.0.1:7897"
+        } else {
+            addr
+        },
+    )?;
+    db.set_setting(
+        "network_download_video",
+        if cfg.download_video { "1" } else { "0" },
+    )?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_system_proxy() -> Option<String> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
+        REG_SZ,
+    };
+
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\0"
+        .encode_utf16()
+        .collect();
+    let mut hkey = std::ptr::null_mut();
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if rc != 0 {
+        return None;
+    }
+
+    let mut enable: u32 = 0;
+    let mut enable_len: u32 = std::mem::size_of::<u32>() as u32;
+    let mut enable_type: u32 = 0;
+    let enable_name: Vec<u16> = "ProxyEnable\0".encode_utf16().collect();
+    let rc_en = unsafe {
+        RegQueryValueExW(
+            hkey,
+            enable_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut enable_type,
+            &mut enable as *mut u32 as *mut u8,
+            &mut enable_len,
+        )
+    };
+    if rc_en != 0 || enable_type != REG_DWORD || enable == 0 {
+        unsafe { RegCloseKey(hkey) };
+        return None;
+    }
+
+    let mut buf = vec![0u16; 512];
+    let mut buf_bytes: u32 = (buf.len() * 2) as u32;
+    let mut srv_type: u32 = 0;
+    let srv_name: Vec<u16> = "ProxyServer\0".encode_utf16().collect();
+    let rc_srv = unsafe {
+        RegQueryValueExW(
+            hkey,
+            srv_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut srv_type,
+            buf.as_mut_ptr() as *mut u8,
+            &mut buf_bytes,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+
+    if rc_srv != 0 || srv_type != REG_SZ {
+        return None;
+    }
+    let char_len = (buf_bytes as usize) / 2;
+    let raw = String::from_utf16_lossy(&buf[..char_len])
+        .trim_end_matches('\0')
+        .trim()
+        .to_string();
+    if raw.is_empty() {
+        return None;
+    }
+    // 兼容 "http=127.0.0.1:7897;https=127.0.0.1:7897" 或纯 "127.0.0.1:7897"
+    if raw.contains('=') {
+        for part in raw.split(';') {
+            if let Some(rest) = part.strip_prefix("https=").or_else(|| part.strip_prefix("http=")) {
+                return Some(normalize_proxy_url(rest));
+            }
+        }
+        None
+    } else {
+        Some(normalize_proxy_url(&raw))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_windows_system_proxy() -> Option<String> {
+    None
+}
+
+fn normalize_proxy_url(raw: &str) -> String {
+    let t = raw.trim();
+    if t.starts_with("http://") || t.starts_with("https://") || t.starts_with("socks5://") {
+        t.to_string()
+    } else {
+        format!("http://{t}")
+    }
+}
+
+pub fn build_client(cfg: &NetworkConfig, timeout_secs: u64) -> AppResult<Client> {
+    let mut builder = Client::builder()
+        .user_agent(UA)
+        .cookie_store(true)
+        .timeout(Duration::from_secs(timeout_secs));
+
+    if cfg.proxy_mode == "system" {
+        if let Some(p) = read_windows_system_proxy() {
+            let proxy = Proxy::all(&p).map_err(|e| AppError::Network(e.to_string()))?;
+            builder = builder.proxy(proxy);
+        }
+    } else {
+        let addr = cfg.proxy_addr.trim();
+        if !addr.is_empty() {
+            let url = normalize_proxy_url(addr);
+            let proxy = Proxy::all(&url).map_err(|e| AppError::Network(e.to_string()))?;
+            builder = builder.proxy(proxy);
+        }
+    }
+
+    builder
+        .build()
+        .map_err(|e| AppError::Network(format!("构建 HTTP 客户端失败: {e}")))
+}
+
+// ---------------------------------------------------------------------------
+// SakuMeta 路径管理
+// ---------------------------------------------------------------------------
+
+pub fn saku_meta_root() -> AppResult<PathBuf> {
+    let exe = std::env::current_exe().map_err(AppError::Io)?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| AppError::Internal("无法定位 sakugame.exe 所在目录".into()))?;
+    Ok(dir.join("SakuMeta"))
+}
+
+pub fn repo_meta_dir(repo_id: i64) -> AppResult<PathBuf> {
+    Ok(saku_meta_root()?.join(repo_id.to_string()))
+}
+
+pub fn game_meta_dir(repo_id: i64, game_uuid: &str) -> AppResult<PathBuf> {
+    Ok(repo_meta_dir(repo_id)?.join(game_uuid))
+}
+
+pub fn cleanup_repo_meta(repo_id: i64) {
+    if let Ok(dir) = repo_meta_dir(repo_id) {
+        if dir.exists() {
+            let _ = fs::remove_dir_all(scanner::extend_path(&dir));
+        }
+    }
+}
+
+pub fn cleanup_game_meta(repo_id: i64, game_uuid: &str) {
+    if game_uuid.trim().is_empty() {
+        return;
+    }
+    if let Ok(dir) = game_meta_dir(repo_id, game_uuid) {
+        if dir.exists() {
+            let _ = fs::remove_dir_all(scanner::extend_path(&dir));
+        }
+    }
+}
+
+fn write_meta_anchor(dir: &Path, game_uuid: &str, workno: Option<&str>) -> AppResult<()> {
+    fs::create_dir_all(scanner::extend_path(dir))?;
+    let payload = serde_json::json!({
+        "schema_version": 1,
+        "game_uuid": game_uuid,
+        "workno": workno,
+        "updated_at": Db::now(),
+    });
+    let path = dir.join(".SakuAnchor.json");
+    fs::write(
+        scanner::extend_path(&path),
+        serde_json::to_string_pretty(&payload).unwrap_or_default(),
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// DLsite 搜索
+// ---------------------------------------------------------------------------
+
+pub fn is_dlsite_workno(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    let re = Regex::new(r"(?i)^((?:RJ|VJ|BJ)\d{6,8})$").ok()?;
+    re.captures(trimmed).map(|c| c[1].to_uppercase())
+}
+
+fn fix_protocol_url(raw: &str) -> String {
+    let s = raw.trim().trim_matches('\'').trim_matches('"');
+    if s.starts_with("//") {
+        format!("https:{s}")
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn search_dlsite(cfg: &NetworkConfig, keyword: &str) -> AppResult<Vec<MetadataSearchItem>> {
+    let kw = keyword.trim();
+    if kw.is_empty() {
+        return Err(AppError::InvalidInput("请输入搜索关键词或作品编号".into()));
+    }
+    let client = build_client(cfg, 20)?;
+
+    // 1. 精确编号直查
+    if let Some(workno) = is_dlsite_workno(kw) {
+        let url = format!(
+            "https://www.dlsite.com/maniax/api/=/product.json?workno={}&locale=zh_CN",
+            urlencoding::encode(&workno)
+        );
+        let resp = client
+            .get(&url)
+            .send()
+            .map_err(|e| AppError::Network(format!("请求 DLsite 失败: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(AppError::Network(format!(
+                "DLsite 返回状态码 {}",
+                resp.status()
+            )));
+        }
+        let arr: Vec<Value> = resp
+            .json()
+            .map_err(|e| AppError::Network(format!("解析 DLsite 响应失败: {e}")))?;
+        let Some(first) = arr.first() else {
+            return Ok(Vec::new());
+        };
+        let title = first
+            .get("work_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&workno)
+            .to_string();
+        let maker = first
+            .get("maker_name")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let wtype = first
+            .get("work_type_string")
+            .and_then(|v| v.as_str())
+            .or_else(|| first.get("work_type").and_then(|v| v.as_str()))
+            .map(|s| s.to_string());
+        let thumb = first
+            .get("image_thumb")
+            .and_then(|v| v.as_str())
+            .map(fix_protocol_url);
+        let intro = first
+            .get("intro_s")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        return Ok(vec![MetadataSearchItem {
+            workno,
+            title,
+            maker_name: maker,
+            work_type: wtype,
+            thumb_url: thumb,
+            intro,
+        }]);
+    }
+
+    // 2. 关键词列表搜索（fsr show_type/1）
+    let url = format!(
+        "https://www.dlsite.com/maniax/fsr/=/keyword/{}/order/trend/per_page/20/show_type/1/locale/zh_CN",
+        urlencoding::encode(kw)
+    );
+    let resp = client
+        .get(&url)
+        .send()
+        .map_err(|e| AppError::Network(format!("请求 DLsite 搜索页失败: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(AppError::Network(format!(
+            "DLsite 搜索返回状态码 {}",
+            resp.status()
+        )));
+    }
+    let html = resp
+        .text()
+        .map_err(|e| AppError::Network(format!("读取搜索响应失败: {e}")))?;
+    Ok(parse_fsr_search_html(&html))
+}
+
+pub fn parse_fsr_search_html(html: &str) -> Vec<MetadataSearchItem> {
+    let doc = Html::parse_document(html);
+    let row_sel = Selector::parse("table.n_worklist tr").unwrap();
+    let pid_sel = Selector::parse("[data-product_id]").unwrap();
+    let title_sel = Selector::parse(".work_name a").unwrap();
+    let maker_sel = Selector::parse(".maker_name a").unwrap();
+    let type_sel = Selector::parse(".work_category a, .work_type a").unwrap();
+    let intro_sel = Selector::parse(".work_text").unwrap();
+    let img_sel = Selector::parse("img").unwrap();
+
+    let url_re = Regex::new(r"//img\.dlsite\.jp/[^'\s\)]+").unwrap();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for row in doc.select(&row_sel) {
+        let Some(pid_el) = row.select(&pid_sel).next() else {
+            continue;
+        };
+        let Some(pid) = pid_el.value().attr("data-product_id") else {
+            continue;
+        };
+        let workno = pid.trim().to_uppercase();
+        if workno.is_empty() || !seen.insert(workno.clone()) {
+            continue;
+        }
+
+        let title = row
+            .select(&title_sel)
+            .next()
+            .map(|e| e.text().collect::<String>().trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| workno.clone());
+        let maker_name = row
+            .select(&maker_sel)
+            .next()
+            .map(|e| e.text().collect::<String>().trim().to_string())
+            .filter(|s| !s.is_empty());
+        let work_type = row
+            .select(&type_sel)
+            .next()
+            .map(|e| e.text().collect::<String>().trim().to_string())
+            .filter(|s| !s.is_empty());
+        let intro = row
+            .select(&intro_sel)
+            .next()
+            .map(|e| e.text().collect::<String>().trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let mut thumb_url = None;
+        for img in row.select(&img_sel) {
+            if let Some(v_src) = img.value().attr(":src") {
+                if let Some(m) = url_re.find(v_src) {
+                    thumb_url = Some(fix_protocol_url(m.as_str()));
+                    break;
+                }
+            }
+            if let Some(src) = img.value().attr("data-src").or_else(|| img.value().attr("src")) {
+                if !src.starts_with("data:") && src.contains("dlsite") {
+                    thumb_url = Some(fix_protocol_url(src));
+                    break;
+                }
+            }
+        }
+
+        out.push(MetadataSearchItem {
+            workno,
+            title,
+            maker_name,
+            work_type,
+            thumb_url,
+            intro,
+        });
+        if out.len() >= 20 {
+            break;
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// DLsite 详情解析（product.json + info/ajax + __NUXT_DATA__）
+// ---------------------------------------------------------------------------
+
+/// 将 Nuxt 3 `<script id="__NUXT_DATA__">` 的 devalue 扁平数组解包为标准 JSON Value
+pub fn unpack_nuxt_devalue(raw_json: &str) -> Option<Value> {
+    let arr: Vec<Value> = serde_json::from_str(raw_json).ok()?;
+    if arr.is_empty() {
+        return None;
+    }
+    let mut visiting = HashSet::new();
+    Some(resolve_devalue_idx(&arr, 0, &mut visiting, 0))
+}
+
+fn resolve_devalue_idx(
+    arr: &[Value],
+    idx: usize,
+    visiting: &mut HashSet<usize>,
+    depth: usize,
+) -> Value {
+    if idx >= arr.len() || depth > 40 || !visiting.insert(idx) {
+        return Value::Null;
+    }
+    let res = resolve_devalue_val(arr, &arr[idx], visiting, depth + 1);
+    visiting.remove(&idx);
+    res
+}
+
+fn resolve_devalue_val(
+    arr: &[Value],
+    val: &Value,
+    visiting: &mut HashSet<usize>,
+    depth: usize,
+) -> Value {
+    if depth > 40 {
+        return Value::Null;
+    }
+    match val {
+        Value::Array(items) => {
+            // Nuxt devalue 特殊标记包装：["ShallowReactive", idx] / ["Reactive", idx] / ["Ref", idx] / ["Set", ...]
+            if items.len() == 2 {
+                if let Some(tag) = items[0].as_str() {
+                    if matches!(tag, "ShallowReactive" | "Reactive" | "Ref" | "ShallowRef") {
+                        if let Some(target_idx) = items[1].as_u64() {
+                            return resolve_devalue_idx(arr, target_idx as usize, visiting, depth);
+                        }
+                    }
+                }
+            }
+            let out: Vec<Value> = items
+                .iter()
+                .map(|it| match it.as_u64() {
+                    Some(i) => resolve_devalue_idx(arr, i as usize, visiting, depth),
+                    None => resolve_devalue_val(arr, it, visiting, depth + 1),
+                })
+                .collect();
+            Value::Array(out)
+        }
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                let resolved = match v.as_u64() {
+                    Some(i) => resolve_devalue_idx(arr, i as usize, visiting, depth),
+                    None => resolve_devalue_val(arr, v, visiting, depth + 1),
+                };
+                out.insert(k.clone(), resolved);
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+fn strip_html_tags(input: &str) -> String {
+    let with_newlines = input
+        .replace("<br />", "\n")
+        .replace("<br/>", "\n")
+        .replace("<br>", "\n")
+        .replace("</p>", "\n");
+    let frag = Html::parse_fragment(&with_newlines);
+    frag.root_element()
+        .text()
+        .collect::<String>()
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn extract_nuxt_rich_content(
+    html: &str,
+) -> (
+    Vec<MetadataDetailSection>,
+    Vec<MetadataChangelogItem>,
+    Vec<MetadataVideoAsset>,
+) {
+    let doc = Html::parse_document(html);
+    let sel = Selector::parse("script#__NUXT_DATA__").unwrap();
+    let Some(script) = doc.select(&sel).next() else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+    let raw = script.text().collect::<String>();
+    let Some(root) = unpack_nuxt_devalue(&raw) else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+
+    let mut details = Vec::new();
+    let mut changelog = Vec::new();
+    let mut videos = Vec::new();
+    let mut seen_video_urls = HashSet::new();
+
+    collect_from_nuxt_value(
+        &root,
+        &mut details,
+        &mut changelog,
+        &mut videos,
+        &mut seen_video_urls,
+        0,
+    );
+    (details, changelog, videos)
+}
+
+fn collect_from_nuxt_value(
+    val: &Value,
+    details: &mut Vec<MetadataDetailSection>,
+    changelog: &mut Vec<MetadataChangelogItem>,
+    videos: &mut Vec<MetadataVideoAsset>,
+    seen_videos: &mut HashSet<String>,
+    depth: usize,
+) {
+    if depth > 12 {
+        return;
+    }
+    match val {
+        Value::Object(map) => {
+            // 1. introductions（长图文详情段落数组）
+            if details.is_empty() {
+                if let Some(Value::Array(intros)) = map.get("introductions") {
+                    for item in intros {
+                        if let Some(obj) = item.as_object() {
+                            let heading = obj
+                                .get("title")
+                                .or_else(|| obj.get("heading"))
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty());
+                            let raw_body = obj
+                                .get("description")
+                                .or_else(|| obj.get("body"))
+                                .or_else(|| obj.get("text"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let body = strip_html_tags(raw_body);
+                            let mut images = Vec::new();
+                            if let Some(Value::Array(imgs)) = obj.get("images") {
+                                for im in imgs {
+                                    if let Some(u) = im
+                                        .as_str()
+                                        .or_else(|| im.get("url").and_then(|x| x.as_str()))
+                                    {
+                                        let fixed = fix_protocol_url(u);
+                                        if !fixed.is_empty() {
+                                            images.push(MetadataImageAsset {
+                                                url: fixed,
+                                                local_path: None,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            if !body.is_empty() || !images.is_empty() {
+                                details.push(MetadataDetailSection {
+                                    heading,
+                                    body,
+                                    images,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. notice_list / updates（更新日志）
+            if changelog.is_empty() {
+                if let Some(Value::Array(notices)) =
+                    map.get("notice_list").or_else(|| map.get("updates"))
+                {
+                    for item in notices {
+                        if let Some(obj) = item.as_object() {
+                            let ver = obj
+                                .get("version")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string());
+                            let date = obj
+                                .get("date")
+                                .or_else(|| obj.get("regist_date"))
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string());
+                            let body = obj
+                                .get("description")
+                                .or_else(|| obj.get("body"))
+                                .or_else(|| obj.get("text"))
+                                .and_then(|v| v.as_str())
+                                .map(strip_html_tags)
+                                .unwrap_or_default();
+                            if !body.is_empty() {
+                                changelog.push(MetadataChangelogItem {
+                                    version: ver,
+                                    date,
+                                    body,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. movies / video
+            for key in ["movies", "video", "videos"] {
+                if let Some(v) = map.get(key) {
+                    extract_videos_from_val(v, videos, seen_videos);
+                }
+            }
+
+            for (_, v) in map {
+                collect_from_nuxt_value(v, details, changelog, videos, seen_videos, depth + 1);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                collect_from_nuxt_value(v, details, changelog, videos, seen_videos, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_videos_from_val(
+    v: &Value,
+    videos: &mut Vec<MetadataVideoAsset>,
+    seen: &mut HashSet<String>,
+) {
+    match v {
+        Value::Array(arr) => {
+            for item in arr {
+                extract_videos_from_val(item, videos, seen);
+            }
+        }
+        Value::Object(obj) => {
+            let url = obj
+                .get("url")
+                .or_else(|| obj.get("src"))
+                .or_else(|| obj.get("video_url"))
+                .and_then(|x| x.as_str())
+                .map(fix_protocol_url);
+            if let Some(u) = url {
+                if !u.is_empty() && seen.insert(u.clone()) {
+                    let title = obj
+                        .get("title")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string());
+                    videos.push(MetadataVideoAsset {
+                        url: u,
+                        local_path: None,
+                        title,
+                    });
+                }
+            }
+        }
+        Value::String(s) => {
+            let fixed = fix_protocol_url(s);
+            if (fixed.contains("http://") || fixed.contains("https://")) && seen.insert(fixed.clone()) {
+                videos.push(MetadataVideoAsset {
+                    url: fixed,
+                    local_path: None,
+                    title: None,
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_creators(prod: &Value) -> MetadataCreators {
+    let mut out = MetadataCreators::default();
+    if let Some(obj) = prod.get("creaters").and_then(|v| v.as_object()) {
+        for (key, target) in [
+            ("illust_by", &mut out.illust_by),
+            ("scenario_by", &mut out.scenario_by),
+            ("voice_by", &mut out.voice_by),
+            ("music_by", &mut out.music_by),
+        ] {
+            if let Some(Value::Array(arr)) = obj.get(key) {
+                for item in arr {
+                    if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
+                        let t = name.trim();
+                        if !t.is_empty() && !target.iter().any(|x| x == t) {
+                            target.push(t.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 同人区偶发平铺字段兜底
+    for (key, target) in [
+        ("original_illust", &mut out.illust_by),
+        ("scenario_by", &mut out.scenario_by),
+        ("voice_by", &mut out.voice_by),
+        ("music_by", &mut out.music_by),
+    ] {
+        if target.is_empty() {
+            if let Some(s) = prod.get(key).and_then(|v| v.as_str()) {
+                for part in s.split(&[',', '、', '/'][..]) {
+                    let t = part.trim();
+                    if !t.is_empty() && !target.iter().any(|x| x == t) {
+                        target.push(t.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn scrape_dlsite_work(
+    cfg: &NetworkConfig,
+    game_id: i64,
+    workno: &str,
+) -> AppResult<GameMetadata> {
+    let client = build_client(cfg, 25)?;
+    let workno = workno.trim().to_uppercase();
+
+    // 1. product.json
+    let prod_url = format!(
+        "https://www.dlsite.com/maniax/api/=/product.json?workno={}&locale=zh_CN",
+        urlencoding::encode(&workno)
+    );
+    let prod_resp = client
+        .get(&prod_url)
+        .send()
+        .map_err(|e| AppError::Network(format!("获取 DLsite 商品 JSON 失败: {e}")))?;
+    if !prod_resp.status().is_success() {
+        return Err(AppError::Network(format!(
+            "DLsite product.json 返回状态码 {}",
+            prod_resp.status()
+        )));
+    }
+    let arr: Vec<Value> = prod_resp
+        .json()
+        .map_err(|e| AppError::Network(format!("解析 product.json 失败: {e}")))?;
+    let prod = arr
+        .into_iter()
+        .next()
+        .ok_or_else(|| AppError::InvalidInput(format!("未在 DLsite 找到作品 {workno}")))?;
+
+    // 2. product/info/ajax（精确评分 & 系列名，失败不阻断）
+    let ajax_url = format!(
+        "https://www.dlsite.com/maniax/product/info/ajax?product_id={}",
+        urlencoding::encode(&workno)
+    );
+    let ajax_node: Option<Value> = client
+        .get(&ajax_url)
+        .send()
+        .ok()
+        .and_then(|r| r.json::<Value>().ok())
+        .and_then(|j| j.get(&workno).cloned().or(Some(j)));
+
+    // 3. 详情页 HTML __NUXT_DATA__（长图文、更新说明、视频；失败时用 intro_s 兜底）
+    let detail_url = format!(
+        "https://www.dlsite.com/maniax/work/=/product_id/{}.html",
+        urlencoding::encode(&workno)
+    );
+    let (mut details, changelog, mut videos) = match client.get(&detail_url).send() {
+        Ok(r) if r.status().is_success() => match r.text() {
+            Ok(html) => extract_nuxt_rich_content(&html),
+            Err(_) => (Vec::new(), Vec::new(), Vec::new()),
+        },
+        _ => (Vec::new(), Vec::new(), Vec::new()),
+    };
+
+    if details.is_empty() {
+        if let Some(intro) = prod.get("intro_s").and_then(|v| v.as_str()) {
+            let trimmed = intro.trim();
+            if !trimmed.is_empty() {
+                details.push(MetadataDetailSection {
+                    heading: Some("作品内容".to_string()),
+                    body: trimmed.to_string(),
+                    images: Vec::new(),
+                });
+            }
+        }
+    }
+
+    if let Some(m) = prod.get("movies") {
+        let mut seen: HashSet<String> = videos.iter().map(|v| v.url.clone()).collect();
+        extract_videos_from_val(m, &mut videos, &mut seen);
+    }
+
+    let title = prod
+        .get("work_name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string());
+    let work_type = prod
+        .get("work_type_string")
+        .and_then(|v| v.as_str())
+        .or_else(|| prod.get("work_type").and_then(|v| v.as_str()))
+        .map(|s| s.trim().to_string());
+    let age_category = prod.get("age_category").and_then(|v| v.as_i64()).map(|n| {
+        match n {
+            1 => "全年龄".to_string(),
+            2 => "R15".to_string(),
+            3 => "R18".to_string(),
+            _ => n.to_string(),
+        }
+    });
+    let series_name = ajax_node
+        .as_ref()
+        .and_then(|n| n.get("title_name"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let maker_name = prod
+        .get("maker_name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string());
+    let maker_id = prod
+        .get("maker_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string());
+    let release_date = prod
+        .get("regist_date")
+        .and_then(|v| v.as_str())
+        .map(|s| s.split(' ').next().unwrap_or(s).to_string());
+
+    let rating = ajax_node
+        .as_ref()
+        .and_then(|n| n.get("rate_average_2dp"))
+        .and_then(|v| v.as_f64())
+        .or_else(|| {
+            prod.get("rate_average_star")
+                .and_then(|v| v.as_f64())
+                .map(|x| x / 10.0)
+        });
+
+    let tags = prod
+        .get("genres")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|g| g.get("name").and_then(|n| n.as_str()))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let cover_url = prod
+        .get("image_main")
+        .and_then(|v| v.get("url").or(Some(v)))
+        .and_then(|v| v.as_str())
+        .map(fix_protocol_url);
+    let thumb_url = prod
+        .get("image_thumb")
+        .and_then(|v| v.as_str())
+        .map(fix_protocol_url);
+
+    let samples = prod
+        .get("image_samples")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| s.get("url").and_then(|u| u.as_str()))
+                .map(|u| MetadataImageAsset {
+                    url: fix_protocol_url(u),
+                    local_path: None,
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    Ok(GameMetadata {
+        game_id,
+        source: "dlsite".to_string(),
+        workno: Some(workno),
+        title,
+        work_type,
+        age_category,
+        series_name,
+        maker_name,
+        maker_id,
+        release_date,
+        rating,
+        tags,
+        creators: parse_creators(&prod),
+        details,
+        changelog,
+        cover_url,
+        cover_local: None,
+        thumb_url,
+        thumb_local: None,
+        samples,
+        videos,
+        updated_at: Db::now(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 数据库读写 & 冲突比对
+// ---------------------------------------------------------------------------
+
+pub fn load_game_metadata(conn: &Connection, game_id: i64) -> AppResult<Option<GameMetadata>> {
+    let row = conn
+        .query_row(
+            "SELECT source, workno, title, work_type, age_category, series_name, maker_name, maker_id,
+                    release_date, rating, tags_json, creators_json, details_json, changelog_json,
+                    cover_url, cover_local, thumb_url, thumb_local, samples_json, videos_json, updated_at
+             FROM game_metadata WHERE game_id=?1",
+            params![game_id],
+            |r| {
+                let tags_s: String = r.get(10)?;
+                let creators_s: String = r.get(11)?;
+                let details_s: String = r.get(12)?;
+                let changelog_s: String = r.get(13)?;
+                let samples_s: String = r.get(18)?;
+                let videos_s: String = r.get(19)?;
+                Ok(GameMetadata {
+                    game_id,
+                    source: r.get(0)?,
+                    workno: r.get(1)?,
+                    title: r.get(2)?,
+                    work_type: r.get(3)?,
+                    age_category: r.get(4)?,
+                    series_name: r.get(5)?,
+                    maker_name: r.get(6)?,
+                    maker_id: r.get(7)?,
+                    release_date: r.get(8)?,
+                    rating: r.get(9)?,
+                    tags: serde_json::from_str(&tags_s).unwrap_or_default(),
+                    creators: serde_json::from_str(&creators_s).unwrap_or_default(),
+                    details: serde_json::from_str(&details_s).unwrap_or_default(),
+                    changelog: serde_json::from_str(&changelog_s).unwrap_or_default(),
+                    cover_url: r.get(14)?,
+                    cover_local: r.get(15)?,
+                    thumb_url: r.get(16)?,
+                    thumb_local: r.get(17)?,
+                    samples: serde_json::from_str(&samples_s).unwrap_or_default(),
+                    videos: serde_json::from_str(&videos_s).unwrap_or_default(),
+                    updated_at: r.get(20)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row)
+}
+
+pub fn save_game_metadata(conn: &Connection, meta: &GameMetadata) -> AppResult<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO game_metadata(
+            game_id, source, workno, title, work_type, age_category, series_name, maker_name, maker_id,
+            release_date, rating, tags_json, creators_json, details_json, changelog_json,
+            cover_url, cover_local, thumb_url, thumb_local, samples_json, videos_json, updated_at
+         ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
+        params![
+            meta.game_id,
+            meta.source,
+            meta.workno,
+            meta.title,
+            meta.work_type,
+            meta.age_category,
+            meta.series_name,
+            meta.maker_name,
+            meta.maker_id,
+            meta.release_date,
+            meta.rating,
+            serde_json::to_string(&meta.tags).unwrap_or_else(|_| "[]".into()),
+            serde_json::to_string(&meta.creators).unwrap_or_else(|_| "{}".into()),
+            serde_json::to_string(&meta.details).unwrap_or_else(|_| "[]".into()),
+            serde_json::to_string(&meta.changelog).unwrap_or_else(|_| "[]".into()),
+            meta.cover_url,
+            meta.cover_local,
+            meta.thumb_url,
+            meta.thumb_local,
+            serde_json::to_string(&meta.samples).unwrap_or_else(|_| "[]".into()),
+            serde_json::to_string(&meta.videos).unwrap_or_else(|_| "[]".into()),
+            meta.updated_at,
+        ],
+    )?;
+    // 同步 games 表的主显示字段（封面/编号/标题），确保主页卡片与现有列表立即可用
+    conn.execute(
+        "UPDATE games SET
+            display_name = COALESCE(?1, display_name),
+            game_code    = COALESCE(?2, game_code),
+            cover_path   = COALESCE(?3, cover_path),
+            updated_at   = ?4
+         WHERE id=?5",
+        params![meta.title, meta.workno, meta.cover_local, Db::now(), meta.game_id],
+    )?;
+    Ok(())
+}
+
+fn file_intact(path: &Option<String>) -> bool {
+    path.as_ref()
+        .map(|p| fs::metadata(scanner::extend_path(Path::new(p))).map(|m| m.len() > 0).unwrap_or(false))
+        .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldCompare {
+    SkipSame,
+    AutoFill,
+    Conflict,
+}
+
+pub fn compare_opt_str(old: &Option<String>, new: &Option<String>) -> FieldCompare {
+    match (old.as_deref().map(str::trim).filter(|s| !s.is_empty()), new.as_deref().map(str::trim).filter(|s| !s.is_empty())) {
+        (_, None) => FieldCompare::SkipSame,
+        (None, Some(_)) => FieldCompare::AutoFill,
+        (Some(a), Some(b)) if a == b => FieldCompare::SkipSame,
+        (Some(_), Some(_)) => FieldCompare::Conflict,
+    }
+}
+
+pub fn compare_metadata(old: Option<&GameMetadata>, new: &GameMetadata) -> Vec<(String, FieldCompare)> {
+    let Some(old) = old else {
+        // 无本地元数据时全部自动填入
+        return vec![
+            ("workno", FieldCompare::AutoFill),
+            ("title", FieldCompare::AutoFill),
+            ("work_type", FieldCompare::AutoFill),
+            ("age_category", FieldCompare::AutoFill),
+            ("series_name", FieldCompare::AutoFill),
+            ("maker_name", FieldCompare::AutoFill),
+            ("maker_id", FieldCompare::AutoFill),
+            ("release_date", FieldCompare::AutoFill),
+            ("rating", FieldCompare::AutoFill),
+            ("tags", FieldCompare::AutoFill),
+            ("creators", FieldCompare::AutoFill),
+            ("details", FieldCompare::AutoFill),
+            ("changelog", FieldCompare::AutoFill),
+            ("cover", FieldCompare::AutoFill),
+            ("thumb", FieldCompare::AutoFill),
+            ("samples", FieldCompare::AutoFill),
+            ("videos", FieldCompare::AutoFill),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    };
+
+    let mut out = Vec::new();
+    for (k, o, n) in [
+        ("workno", &old.workno, &new.workno),
+        ("title", &old.title, &new.title),
+        ("work_type", &old.work_type, &new.work_type),
+        ("age_category", &old.age_category, &new.age_category),
+        ("series_name", &old.series_name, &new.series_name),
+        ("maker_name", &old.maker_name, &new.maker_name),
+        ("maker_id", &old.maker_id, &new.maker_id),
+        ("release_date", &old.release_date, &new.release_date),
+    ] {
+        out.push((k.to_string(), compare_opt_str(o, n)));
+    }
+
+    // rating
+    let r_cmp = match (old.rating, new.rating) {
+        (_, None) => FieldCompare::SkipSame,
+        (None, Some(_)) => FieldCompare::AutoFill,
+        (Some(a), Some(b)) if (a - b).abs() < 0.001 => FieldCompare::SkipSame,
+        _ => FieldCompare::Conflict,
+    };
+    out.push(("rating".into(), r_cmp));
+
+    // tags
+    let t_cmp = if new.tags.is_empty() {
+        FieldCompare::SkipSame
+    } else if old.tags.is_empty() {
+        FieldCompare::AutoFill
+    } else if old.tags == new.tags {
+        FieldCompare::SkipSame
+    } else {
+        FieldCompare::Conflict
+    };
+    out.push(("tags".into(), t_cmp));
+
+    // creators
+    let c_empty_old = old.creators == MetadataCreators::default();
+    let c_empty_new = new.creators == MetadataCreators::default();
+    let c_cmp = if c_empty_new {
+        FieldCompare::SkipSame
+    } else if c_empty_old {
+        FieldCompare::AutoFill
+    } else if old.creators == new.creators {
+        FieldCompare::SkipSame
+    } else {
+        FieldCompare::Conflict
+    };
+    out.push(("creators".into(), c_cmp));
+
+    // details（按正文与图片 URL 比对）
+    let d_cmp = if new.details.is_empty() {
+        FieldCompare::SkipSame
+    } else if old.details.is_empty() {
+        FieldCompare::AutoFill
+    } else if details_same(&old.details, &new.details) {
+        FieldCompare::SkipSame
+    } else {
+        FieldCompare::Conflict
+    };
+    out.push(("details".into(), d_cmp));
+
+    // changelog
+    let ch_cmp = if new.changelog.is_empty() {
+        FieldCompare::SkipSame
+    } else if old.changelog.is_empty() {
+        FieldCompare::AutoFill
+    } else if old.changelog == new.changelog {
+        FieldCompare::SkipSame
+    } else {
+        FieldCompare::Conflict
+    };
+    out.push(("changelog".into(), ch_cmp));
+
+    // cover（URL 相同且本地文件完好 → 静默跳过）
+    let cov_cmp = match (&old.cover_url, &new.cover_url) {
+        (_, None) => FieldCompare::SkipSame,
+        (None, Some(_)) => FieldCompare::AutoFill,
+        (Some(a), Some(b)) if a == b && file_intact(&old.cover_local) => FieldCompare::SkipSame,
+        (Some(a), Some(b)) if a == b => FieldCompare::AutoFill, // 丢失则静默补下
+        _ => FieldCompare::Conflict,
+    };
+    out.push(("cover".into(), cov_cmp));
+
+    // thumb
+    let th_cmp = match (&old.thumb_url, &new.thumb_url) {
+        (_, None) => FieldCompare::SkipSame,
+        (None, Some(_)) => FieldCompare::AutoFill,
+        (Some(a), Some(b)) if a == b && file_intact(&old.thumb_local) => FieldCompare::SkipSame,
+        (Some(a), Some(b)) if a == b => FieldCompare::AutoFill,
+        _ => FieldCompare::Conflict,
+    };
+    out.push(("thumb".into(), th_cmp));
+
+    // samples
+    let old_sample_urls: Vec<&str> = old.samples.iter().map(|s| s.url.as_str()).collect();
+    let new_sample_urls: Vec<&str> = new.samples.iter().map(|s| s.url.as_str()).collect();
+    let smp_cmp = if new.samples.is_empty() {
+        FieldCompare::SkipSame
+    } else if old.samples.is_empty() {
+        FieldCompare::AutoFill
+    } else if old_sample_urls == new_sample_urls && old.samples.iter().all(|s| file_intact(&s.local_path)) {
+        FieldCompare::SkipSame
+    } else if old_sample_urls == new_sample_urls {
+        FieldCompare::AutoFill
+    } else {
+        FieldCompare::Conflict
+    };
+    out.push(("samples".into(), smp_cmp));
+
+    // videos
+    let old_vid_urls: Vec<&str> = old.videos.iter().map(|v| v.url.as_str()).collect();
+    let new_vid_urls: Vec<&str> = new.videos.iter().map(|v| v.url.as_str()).collect();
+    let vid_cmp = if new.videos.is_empty() {
+        FieldCompare::SkipSame
+    } else if old.videos.is_empty() {
+        FieldCompare::AutoFill
+    } else if old_vid_urls == new_vid_urls {
+        FieldCompare::SkipSame
+    } else {
+        FieldCompare::Conflict
+    };
+    out.push(("videos".into(), vid_cmp));
+
+    out
+}
+
+fn details_same(a: &[MetadataDetailSection], b: &[MetadataDetailSection]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b.iter()).all(|(x, y)| {
+        x.heading == y.heading
+            && x.body == y.body
+            && x.images.iter().map(|i| &i.url).collect::<Vec<_>>()
+                == y.images.iter().map(|i| &i.url).collect::<Vec<_>>()
+            && x.images.iter().all(|i| file_intact(&i.local_path))
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 媒体下载（先入 .staging/<session_id>/，支持取消）
+// ---------------------------------------------------------------------------
+
+fn emit_progress(app: &AppHandle, game_id: i64, stage: &str, done: usize, total: usize) {
+    let _ = app.emit(
+        "metadata://progress",
+        MetadataProgressEvent {
+            game_id,
+            stage: stage.to_string(),
+            done,
+            total,
+        },
+    );
+}
+
+fn ext_from_url(url: &str, default_ext: &str) -> String {
+    let clean = url.split('?').next().unwrap_or(url);
+    clean
+        .rsplit('.')
+        .next()
+        .filter(|e| e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or(default_ext)
+        .to_string()
+}
+
+fn download_to_file(
+    client: &Client,
+    url: &str,
+    dest: &Path,
+    cancel: &AtomicBool,
+) -> AppResult<bool> {
+    if cancel.load(Ordering::SeqCst) {
+        return Ok(false);
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(scanner::extend_path(parent))?;
+    }
+    let resp = client
+        .get(url)
+        .send()
+        .map_err(|e| AppError::Network(format!("下载资源失败 ({url}): {e}")))?;
+    if !resp.status().is_success() {
+        return Err(AppError::Network(format!(
+            "下载资源返回 {} ({url})",
+            resp.status()
+        )));
+    }
+    let bytes = resp
+        .bytes()
+        .map_err(|e| AppError::Network(format!("读取资源流失败: {e}")))?;
+    if cancel.load(Ordering::SeqCst) {
+        return Ok(false);
+    }
+    let mut f = fs::File::create(scanner::extend_path(dest))?;
+    f.write_all(&bytes)?;
+    Ok(true)
+}
+
+pub fn fetch_and_prepare(
+    app: &AppHandle,
+    db: &Db,
+    game_id: i64,
+    workno: &str,
+    cancel: &AtomicBool,
+) -> AppResult<(MetadataFetchOutcome, Option<PendingMetaSession>)> {
+    cancel.store(false, Ordering::SeqCst);
+    emit_progress(app, game_id, "正在获取 DLsite 商品信息...", 0, 1);
+
+    let cfg = get_network_config(db)?;
+    let (repo_id, game_uuid, old_meta) = db.with(|conn| {
+        let (rid, uuid): (i64, Option<String>) = conn
+            .query_row(
+                "SELECT repository_id, game_uuid FROM games WHERE id=?1",
+                params![game_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or(AppError::GameNotFound(game_id))?;
+        let uuid = uuid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let old = load_game_metadata(conn, game_id)?;
+        Ok((rid, uuid, old))
+    })?;
+
+    if cancel.load(Ordering::SeqCst) {
+        return Ok((
+            MetadataFetchOutcome {
+                status: "cancelled".into(),
+                session_id: None,
+                conflicts: Vec::new(),
+                auto_filled_count: 0,
+                skipped_same_count: 0,
+            },
+            None,
+        ));
+    }
+
+    let mut new_meta = scrape_dlsite_work(&cfg, game_id, workno)?;
+    let cmp_list = compare_metadata(old_meta.as_ref(), &new_meta);
+    let cmp_map: HashMap<String, FieldCompare> = cmp_list.into_iter().collect();
+
+    let need_cover = matches!(
+        cmp_map.get("cover"),
+        Some(FieldCompare::AutoFill | FieldCompare::Conflict)
+    );
+    let need_thumb = matches!(
+        cmp_map.get("thumb"),
+        Some(FieldCompare::AutoFill | FieldCompare::Conflict)
+    );
+    let need_samples = matches!(
+        cmp_map.get("samples"),
+        Some(FieldCompare::AutoFill | FieldCompare::Conflict)
+    );
+    let need_details = matches!(
+        cmp_map.get("details"),
+        Some(FieldCompare::AutoFill | FieldCompare::Conflict)
+    );
+    let need_videos = cfg.download_video
+        && matches!(
+            cmp_map.get("videos"),
+            Some(FieldCompare::AutoFill | FieldCompare::Conflict)
+        );
+
+    let mut total_downloads = 0usize;
+    if need_cover && new_meta.cover_url.is_some() {
+        total_downloads += 1;
+    }
+    if need_thumb && new_meta.thumb_url.is_some() {
+        total_downloads += 1;
+    }
+    if need_samples {
+        total_downloads += new_meta.samples.len();
+    }
+    if need_details {
+        total_downloads += new_meta
+            .details
+            .iter()
+            .map(|s| s.images.len())
+            .sum::<usize>();
+    }
+    if need_videos {
+        total_downloads += new_meta.videos.len();
+    }
+
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let meta_dir = game_meta_dir(repo_id, &game_uuid)?;
+    let staging_dir = meta_dir.join(".staging").join(&session_id);
+    fs::create_dir_all(scanner::extend_path(&staging_dir))?;
+
+    let client = build_client(&cfg, 45)?;
+    let mut done = 0usize;
+
+    let abort_cleanup = |st_dir: &Path| {
+        let _ = fs::remove_dir_all(scanner::extend_path(st_dir));
+    };
+
+    // 下载封面
+    if need_cover {
+        if let Some(url) = &new_meta.cover_url {
+            done += 1;
+            emit_progress(
+                app,
+                game_id,
+                &format!("正在下载图片 {done} / {total_downloads}"),
+                done,
+                total_downloads.max(1),
+            );
+            let ext = ext_from_url(url, "jpg");
+            let dest = staging_dir.join(format!("cover.{ext}"));
+            match download_to_file(&client, url, &dest, cancel) {
+                Ok(true) => new_meta.cover_local = Some(dest.to_string_lossy().to_string()),
+                Ok(false) => {
+                    abort_cleanup(&staging_dir);
+                    return Ok((cancelled_outcome(), None));
+                }
+                Err(e) => {
+                    abort_cleanup(&staging_dir);
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    // 下载缩略图
+    if need_thumb {
+        if let Some(url) = &new_meta.thumb_url {
+            done += 1;
+            emit_progress(
+                app,
+                game_id,
+                &format!("正在下载图片 {done} / {total_downloads}"),
+                done,
+                total_downloads.max(1),
+            );
+            let ext = ext_from_url(url, "jpg");
+            let dest = staging_dir.join(format!("thumb.{ext}"));
+            match download_to_file(&client, url, &dest, cancel) {
+                Ok(true) => new_meta.thumb_local = Some(dest.to_string_lossy().to_string()),
+                Ok(false) => {
+                    abort_cleanup(&staging_dir);
+                    return Ok((cancelled_outcome(), None));
+                }
+                Err(e) => {
+                    abort_cleanup(&staging_dir);
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    // 下载样本图
+    if need_samples {
+        for (i, smp) in new_meta.samples.iter_mut().enumerate() {
+            done += 1;
+            emit_progress(
+                app,
+                game_id,
+                &format!("正在下载图片 {done} / {total_downloads}"),
+                done,
+                total_downloads.max(1),
+            );
+            let ext = ext_from_url(&smp.url, "jpg");
+            let dest = staging_dir.join("samples").join(format!("smp_{i}.{ext}"));
+            match download_to_file(&client, &smp.url, &dest, cancel) {
+                Ok(true) => smp.local_path = Some(dest.to_string_lossy().to_string()),
+                Ok(false) => {
+                    abort_cleanup(&staging_dir);
+                    return Ok((cancelled_outcome(), None));
+                }
+                Err(_) => {} // 单张样本图失败不阻断整体
+            }
+        }
+    }
+
+    // 下载详情内嵌图（全量本地化）
+    if need_details {
+        let mut img_idx = 0usize;
+        for sec in &mut new_meta.details {
+            for im in &mut sec.images {
+                done += 1;
+                img_idx += 1;
+                emit_progress(
+                    app,
+                    game_id,
+                    &format!("正在下载图片 {done} / {total_downloads}"),
+                    done,
+                    total_downloads.max(1),
+                );
+                let ext = ext_from_url(&im.url, "jpg");
+                let dest = staging_dir
+                    .join("detail_images")
+                    .join(format!("det_{img_idx}.{ext}"));
+                match download_to_file(&client, &im.url, &dest, cancel) {
+                    Ok(true) => im.local_path = Some(dest.to_string_lossy().to_string()),
+                    Ok(false) => {
+                        abort_cleanup(&staging_dir);
+                        return Ok((cancelled_outcome(), None));
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+
+    // 可选下载视频到本地
+    if need_videos {
+        for (i, vid) in new_meta.videos.iter_mut().enumerate() {
+            done += 1;
+            emit_progress(
+                app,
+                game_id,
+                &format!("正在下载视频 {done} / {total_downloads}"),
+                done,
+                total_downloads.max(1),
+            );
+            let lower = vid.url.to_lowercase();
+            if lower.contains(".mp4") || lower.contains(".webm") {
+                let ext = ext_from_url(&vid.url, "mp4");
+                let dest = staging_dir.join("videos").join(format!("pv_{i}.{ext}"));
+                match download_to_file(&client, &vid.url, &dest, cancel) {
+                    Ok(true) => vid.local_path = Some(dest.to_string_lossy().to_string()),
+                    Ok(false) => {
+                        abort_cleanup(&staging_dir);
+                        return Ok((cancelled_outcome(), None));
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+
+    // 构建自动填入后的基线 & 冲突列表
+    let mut merged_auto = old_meta.clone().unwrap_or_else(|| GameMetadata {
+        game_id,
+        source: "dlsite".into(),
+        updated_at: Db::now(),
+        ..Default::default()
+    });
+    merged_auto.source = "dlsite".into();
+    merged_auto.updated_at = Db::now();
+
+    let mut auto_filled = 0usize;
+    let mut skipped_same = 0usize;
+    let mut conflicts = Vec::new();
+    let mut conflict_keys = Vec::new();
+
+    for (key, cmp) in &cmp_map {
+        match cmp {
+            FieldCompare::SkipSame => skipped_same += 1,
+            FieldCompare::AutoFill => {
+                auto_filled += 1;
+                apply_field_from_new(&mut merged_auto, &new_meta, key, &meta_dir)?;
+            }
+            FieldCompare::Conflict => {
+                conflict_keys.push(key.clone());
+                if let Some(old_ref) = &old_meta {
+                    conflicts.push(build_conflict_field(key, old_ref, &new_meta));
+                }
+            }
+        }
+    }
+
+    if conflicts.is_empty() {
+        // 无冲突：落锚点、写 DB、清理 staging
+        write_meta_anchor(&meta_dir, &game_uuid, merged_auto.workno.as_deref())?;
+        db.with(|conn| save_game_metadata(conn, &merged_auto))?;
+        let _ = fs::remove_dir_all(scanner::extend_path(&staging_dir));
+        return Ok((
+            MetadataFetchOutcome {
+                status: "applied".into(),
+                session_id: None,
+                conflicts: Vec::new(),
+                auto_filled_count: auto_filled,
+                skipped_same_count: skipped_same,
+            },
+            None,
+        ));
+    }
+
+    let pending = PendingMetaSession {
+        game_id,
+        repository_id: repo_id,
+        game_uuid,
+        staging_dir,
+        merged_auto,
+        candidate_new: new_meta,
+        conflict_keys,
+    };
+
+    Ok((
+        MetadataFetchOutcome {
+            status: "conflict".into(),
+            session_id: Some(session_id),
+            conflicts,
+            auto_filled_count: auto_filled,
+            skipped_same_count: skipped_same,
+        },
+        Some(pending),
+    ))
+}
+
+fn cancelled_outcome() -> MetadataFetchOutcome {
+    MetadataFetchOutcome {
+        status: "cancelled".into(),
+        session_id: None,
+        conflicts: Vec::new(),
+        auto_filled_count: 0,
+        skipped_same_count: 0,
+    }
+}
+
+fn move_file_into_meta(src_opt: &Option<String>, dest: PathBuf) -> AppResult<Option<String>> {
+    let Some(src) = src_opt else {
+        return Ok(None);
+    };
+    let src_p = Path::new(src);
+    if !src_p.exists() {
+        return Ok(None);
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(scanner::extend_path(parent))?;
+    }
+    if dest.exists() {
+        let _ = fs::remove_file(scanner::extend_path(&dest));
+    }
+    if fs::rename(scanner::extend_path(src_p), scanner::extend_path(&dest)).is_err() {
+        fs::copy(scanner::extend_path(src_p), scanner::extend_path(&dest))?;
+        let _ = fs::remove_file(scanner::extend_path(src_p));
+    }
+    Ok(Some(dest.to_string_lossy().to_string()))
+}
+
+fn apply_field_from_new(
+    target: &mut GameMetadata,
+    new_meta: &GameMetadata,
+    key: &str,
+    meta_dir: &Path,
+) -> AppResult<()> {
+    match key {
+        "workno" => target.workno = new_meta.workno.clone(),
+        "title" => target.title = new_meta.title.clone(),
+        "work_type" => target.work_type = new_meta.work_type.clone(),
+        "age_category" => target.age_category = new_meta.age_category.clone(),
+        "series_name" => target.series_name = new_meta.series_name.clone(),
+        "maker_name" => target.maker_name = new_meta.maker_name.clone(),
+        "maker_id" => target.maker_id = new_meta.maker_id.clone(),
+        "release_date" => target.release_date = new_meta.release_date.clone(),
+        "rating" => target.rating = new_meta.rating,
+        "tags" => target.tags = new_meta.tags.clone(),
+        "creators" => target.creators = new_meta.creators.clone(),
+        "changelog" => target.changelog = new_meta.changelog.clone(),
+        "cover" => {
+            target.cover_url = new_meta.cover_url.clone();
+            if let Some(src) = &new_meta.cover_local {
+                let ext = ext_from_url(src, "jpg");
+                target.cover_local =
+                    move_file_into_meta(&new_meta.cover_local, meta_dir.join(format!("cover.{ext}")))?;
+            }
+        }
+        "thumb" => {
+            target.thumb_url = new_meta.thumb_url.clone();
+            if let Some(src) = &new_meta.thumb_local {
+                let ext = ext_from_url(src, "jpg");
+                target.thumb_local =
+                    move_file_into_meta(&new_meta.thumb_local, meta_dir.join(format!("thumb.{ext}")))?;
+            }
+        }
+        "samples" => {
+            let mut moved = Vec::new();
+            for (i, s) in new_meta.samples.iter().enumerate() {
+                let ext = ext_from_url(&s.url, "jpg");
+                let local = move_file_into_meta(
+                    &s.local_path,
+                    meta_dir.join("samples").join(format!("smp_{i}.{ext}")),
+                )?;
+                moved.push(MetadataImageAsset {
+                    url: s.url.clone(),
+                    local_path: local,
+                });
+            }
+            target.samples = moved;
+        }
+        "details" => {
+            let mut secs = Vec::new();
+            let mut idx = 0usize;
+            for sec in &new_meta.details {
+                let mut imgs = Vec::new();
+                for im in &sec.images {
+                    idx += 1;
+                    let ext = ext_from_url(&im.url, "jpg");
+                    let local = move_file_into_meta(
+                        &im.local_path,
+                        meta_dir.join("detail_images").join(format!("det_{idx}.{ext}")),
+                    )?;
+                    imgs.push(MetadataImageAsset {
+                        url: im.url.clone(),
+                        local_path: local,
+                    });
+                }
+                secs.push(MetadataDetailSection {
+                    heading: sec.heading.clone(),
+                    body: sec.body.clone(),
+                    images: imgs,
+                });
+            }
+            target.details = secs;
+        }
+        "videos" => {
+            let mut vids = Vec::new();
+            for (i, v) in new_meta.videos.iter().enumerate() {
+                let ext = ext_from_url(&v.url, "mp4");
+                let local = move_file_into_meta(
+                    &v.local_path,
+                    meta_dir.join("videos").join(format!("pv_{i}.{ext}")),
+                )?;
+                vids.push(MetadataVideoAsset {
+                    url: v.url.clone(),
+                    local_path: local,
+                    title: v.title.clone(),
+                });
+            }
+            target.videos = vids;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn build_conflict_field(
+    key: &str,
+    old: &GameMetadata,
+    new: &GameMetadata,
+) -> MetadataConflictField {
+    let label = match key {
+        "workno" => "作品编号",
+        "title" => "作品标题",
+        "work_type" => "作品类型",
+        "age_category" => "年龄分级",
+        "series_name" => "所属系列",
+        "maker_name" => "社团 / 品牌",
+        "maker_id" => "社团 / 品牌 ID",
+        "release_date" => "发售日期",
+        "rating" => "精确评分",
+        "tags" => "官方标签",
+        "creators" => "制作人员（画师/脚本/声优/音乐）",
+        "details" => "长图文详情报告",
+        "changelog" => "更新说明",
+        "cover" => "高清主封面",
+        "thumb" => "官方缩略图",
+        "samples" => "样本预览图",
+        "videos" => "视频资源",
+        _ => key,
+    }
+    .to_string();
+
+    match key {
+        "tags" => MetadataConflictField {
+            key: key.into(),
+            label,
+            kind: "tags".into(),
+            old_display: format!("{} 个标签", old.tags.len()),
+            new_display: format!("{} 个标签", new.tags.len()),
+            old_tags: old.tags.clone(),
+            new_tags: new.tags.clone(),
+            old_thumb: None,
+            new_thumb: None,
+        },
+        "cover" | "thumb" => {
+            let (ou, ol, nu, nl) = if key == "cover" {
+                (&old.cover_url, &old.cover_local, &new.cover_url, &new.cover_local)
+            } else {
+                (&old.thumb_url, &old.thumb_local, &new.thumb_url, &new.thumb_local)
+            };
+            MetadataConflictField {
+                key: key.into(),
+                label,
+                kind: "media".into(),
+                old_display: format!("1 张（{}）", ou.as_deref().unwrap_or("本地")),
+                new_display: format!("1 张（{}）", nu.as_deref().unwrap_or("新获取")),
+                old_tags: Vec::new(),
+                new_tags: Vec::new(),
+                old_thumb: ol.clone(),
+                new_thumb: nl.clone(),
+            }
+        }
+        "samples" => MetadataConflictField {
+            key: key.into(),
+            label,
+            kind: "media".into(),
+            old_display: format!("样本图 {} 张", old.samples.len()),
+            new_display: format!("样本图 {} 张", new.samples.len()),
+            old_tags: Vec::new(),
+            new_tags: Vec::new(),
+            old_thumb: old.samples.first().and_then(|s| s.local_path.clone()),
+            new_thumb: new.samples.first().and_then(|s| s.local_path.clone()),
+        },
+        "details" => {
+            let old_text = old
+                .details
+                .iter()
+                .map(|s| s.body.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let new_text = new
+                .details
+                .iter()
+                .map(|s| s.body.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            MetadataConflictField {
+                key: key.into(),
+                label,
+                kind: "fold".into(),
+                old_display: old_text,
+                new_display: new_text,
+                old_tags: Vec::new(),
+                new_tags: Vec::new(),
+                old_thumb: None,
+                new_thumb: None,
+            }
+        }
+        "videos" => MetadataConflictField {
+            key: key.into(),
+            label,
+            kind: "video".into(),
+            old_display: old
+                .videos
+                .iter()
+                .map(|v| v.url.as_str())
+                .collect::<Vec<_>>()
+                .join(" / "),
+            new_display: new
+                .videos
+                .iter()
+                .map(|v| v.url.as_str())
+                .collect::<Vec<_>>()
+                .join(" / "),
+            old_tags: Vec::new(),
+            new_tags: Vec::new(),
+            old_thumb: None,
+            new_thumb: None,
+        },
+        _ => {
+            let (ov, nv) = match key {
+                "workno" => (old.workno.clone().unwrap_or_default(), new.workno.clone().unwrap_or_default()),
+                "title" => (old.title.clone().unwrap_or_default(), new.title.clone().unwrap_or_default()),
+                "work_type" => (old.work_type.clone().unwrap_or_default(), new.work_type.clone().unwrap_or_default()),
+                "age_category" => (old.age_category.clone().unwrap_or_default(), new.age_category.clone().unwrap_or_default()),
+                "series_name" => (old.series_name.clone().unwrap_or_default(), new.series_name.clone().unwrap_or_default()),
+                "maker_name" => (old.maker_name.clone().unwrap_or_default(), new.maker_name.clone().unwrap_or_default()),
+                "maker_id" => (old.maker_id.clone().unwrap_or_default(), new.maker_id.clone().unwrap_or_default()),
+                "release_date" => (old.release_date.clone().unwrap_or_default(), new.release_date.clone().unwrap_or_default()),
+                "rating" => (
+                    old.rating.map(|r| format!("{r:.2}")).unwrap_or_default(),
+                    new.rating.map(|r| format!("{r:.2}")).unwrap_or_default(),
+                ),
+                "creators" => (
+                    format!("{:?}", old.creators),
+                    format!("{:?}", new.creators),
+                ),
+                "changelog" => (
+                    format!("{} 条更新记录", old.changelog.len()),
+                    format!("{} 条更新记录", new.changelog.len()),
+                ),
+                _ => (String::new(), String::new()),
+            };
+            MetadataConflictField {
+                key: key.into(),
+                label,
+                kind: "text".into(),
+                old_display: ov,
+                new_display: nv,
+                old_tags: Vec::new(),
+                new_tags: Vec::new(),
+                old_thumb: None,
+                new_thumb: None,
+            }
+        }
+    }
+}
+
+pub fn resolve_conflict(
+    db: &Db,
+    mut session: PendingMetaSession,
+    choices: &[MetadataConflictChoice],
+) -> AppResult<()> {
+    let choice_map: HashMap<&str, &str> = choices
+        .iter()
+        .map(|c| (c.key.as_str(), c.choice.as_str()))
+        .collect();
+    let meta_dir = game_meta_dir(session.repository_id, &session.game_uuid)?;
+
+    for key in &session.conflict_keys {
+        if choice_map.get(key.as_str()).copied() == Some("new") {
+            apply_field_from_new(&mut session.merged_auto, &session.candidate_new, key, &meta_dir)?;
+        }
+    }
+
+    write_meta_anchor(&meta_dir, &session.game_uuid, session.merged_auto.workno.as_deref())?;
+    db.with(|conn| save_game_metadata(conn, &session.merged_auto))?;
+    let _ = fs::remove_dir_all(scanner::extend_path(&session.staging_dir));
+    Ok(())
+}
+
+pub fn cancel_conflict(db: &Db, session: PendingMetaSession) -> AppResult<()> {
+    // 空缺字段（已合入 merged_auto）保留，冲突字段保持原本内容，新暂存文件直接丢弃
+    let meta_dir = game_meta_dir(session.repository_id, &session.game_uuid)?;
+    let has_any = session.merged_auto.workno.is_some()
+        || session.merged_auto.title.is_some()
+        || !session.merged_auto.tags.is_empty();
+    if has_any {
+        write_meta_anchor(&meta_dir, &session.game_uuid, session.merged_auto.workno.as_deref())?;
+        db.with(|conn| save_game_metadata(conn, &session.merged_auto))?;
+    }
+    let _ = fs::remove_dir_all(scanner::extend_path(&session.staging_dir));
+    Ok(())
+}
+
+/// 按需检查详情页视频本地文件是否可用（不阻塞程序启动）
+pub fn check_game_videos(db: &Db, game_id: i64) -> AppResult<Vec<VideoAvailability>> {
+    let meta = db.with(|conn| load_game_metadata(conn, game_id))?;
+    let Some(meta) = meta else {
+        return Ok(Vec::new());
+    };
+    Ok(meta
+        .videos
+        .into_iter()
+        .map(|v| {
+            let ok = file_intact(&v.local_path);
+            VideoAvailability {
+                url: v.url,
+                local_path: v.local_path,
+                local_ok: ok,
+                title: v.title,
+            }
+        })
+        .collect())
+}
+
+// ---------------------------------------------------------------------------
+// 扫描失效档案的跨库 .SakuAnchor.json 核查
+// ---------------------------------------------------------------------------
+
+pub fn reconcile_missing_games_meta(db: &Db, repository_id: i64) {
+    let missing_games: Vec<(i64, String)> = db
+        .with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, game_uuid FROM games
+                 WHERE repository_id=?1 AND status='missing' AND game_uuid IS NOT NULL",
+            )?;
+            let rows = stmt
+                .query_map(params![repository_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .filter_map(|r| r.ok())
+                .collect::<Vec<_>>();
+            Ok(rows)
+        })
+        .unwrap_or_default();
+
+    if missing_games.is_empty() {
+        return;
+    }
+
+    // 收集其他库可达根路径，用于搜索 .SakuAnchor.json
+    let other_roots: Vec<(i64, String)> = db
+        .with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT r.id, l.path_template
+                 FROM repositories r
+                 JOIN repository_locators l ON l.repository_id = r.id AND l.kind = r.active_locator
+                 WHERE r.id != ?1 AND r.is_offline = 0",
+            )?;
+            let rows = stmt
+                .query_map(params![repository_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .filter_map(|r| r.ok())
+                .collect::<Vec<_>>();
+            Ok(rows)
+        })
+        .unwrap_or_default();
+
+    for (gid, guuid) in missing_games {
+        let Ok(mdir) = game_meta_dir(repository_id, &guuid) else {
+            continue;
+        };
+        if !mdir.exists() {
+            continue;
+        }
+        // 检查 DB 或其他库 .SakuAnchor.json 是否仍有同 game_uuid
+        let exists_in_other_db: bool = db
+            .with(|conn| {
+                let cnt: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM games WHERE game_uuid=?1 AND id!=?2 AND status='ok'",
+                    params![guuid, gid],
+                    |r| r.get(0),
+                )?;
+                Ok(cnt > 0)
+            })
+            .unwrap_or(false);
+
+        if exists_in_other_db {
+            continue;
+        }
+
+        let found_in_other_disk = other_roots
+            .iter()
+            .any(|(_, root)| anchor_uuid_exists_in_root(Path::new(root), &guuid));
+
+        if !found_in_other_disk {
+            let _ = fs::remove_dir_all(scanner::extend_path(&mdir));
+        }
+    }
+}
+
+fn anchor_uuid_exists_in_root(root: &Path, target_uuid: &str) -> bool {
+    let Ok(entries) = fs::read_dir(scanner::extend_path(root)) else {
+        return false;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let direct = p.join("SakuAlter").join(".SakuAnchor.json");
+        if read_anchor_game_uuid(&direct).as_deref() == Some(target_uuid) {
+            return true;
+        }
+        if let Ok(sub) = fs::read_dir(scanner::extend_path(&p)) {
+            for se in sub.flatten() {
+                let sp = se.path().join("SakuAlter").join(".SakuAnchor.json");
+                if read_anchor_game_uuid(&sp).as_deref() == Some(target_uuid) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn read_anchor_game_uuid(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(scanner::extend_path(path)).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    v.get("game_uuid")?.as_str().map(|s| s.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// 单元测试
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_dlsite_workno() {
+        assert_eq!(is_dlsite_workno("rj01452332"), Some("RJ01452332".into()));
+        assert_eq!(is_dlsite_workno("  VJ011095 "), Some("VJ011095".into()));
+        assert_eq!(is_dlsite_workno("TinkerBell"), None);
+    }
+
+    #[test]
+    fn test_unpack_nuxt_devalue() {
+        let raw = r#"[["ShallowReactive",1],{"data":2},["ShallowReactive",3],{"title":4,"introductions":5},"测试标题",[6],{"title":7,"description":8},"世界观","第一行<br />第二行"]"#;
+        let v = unpack_nuxt_devalue(raw).expect("devalue should unpack");
+        let (details, _, _) = extract_nuxt_rich_content(&format!(
+            r#"<html><script id="__NUXT_DATA__">{raw}</script></html>"#
+        ));
+        assert!(v.is_object());
+        assert_eq!(details.len(), 1);
+        assert_eq!(details[0].heading.as_deref(), Some("世界观"));
+        assert_eq!(details[0].body, "第一行\n第二行");
+    }
+
+    #[test]
+    fn test_compare_metadata_rules() {
+        let old = GameMetadata {
+            game_id: 1,
+            source: "dlsite".into(),
+            workno: Some("RJ01452332".into()),
+            title: Some("旧标题".into()),
+            maker_name: None,
+            tags: vec!["RPG".into()],
+            ..Default::default()
+        };
+        let new = GameMetadata {
+            game_id: 1,
+            source: "dlsite".into(),
+            workno: Some("RJ01452332".into()), // 相同 -> SkipSame
+            title: Some("新标题".into()),       // 不同 -> Conflict
+            maker_name: Some("月夜鸦".into()),  // 空缺 -> AutoFill
+            tags: vec!["RPG".into()],           // 相同 -> SkipSame
+            ..Default::default()
+        };
+        let res: HashMap<String, FieldCompare> =
+            compare_metadata(Some(&old), &new).into_iter().collect();
+        assert_eq!(res.get("workno"), Some(&FieldCompare::SkipSame));
+        assert_eq!(res.get("title"), Some(&FieldCompare::Conflict));
+        assert_eq!(res.get("maker_name"), Some(&FieldCompare::AutoFill));
+        assert_eq!(res.get("tags"), Some(&FieldCompare::SkipSame));
+    }
+
+    #[test]
+    fn test_parse_fsr_search_html() {
+        let html = r##"
+        <table class="n_worklist">
+          <tr>
+            <td><div data-product_id="RJ01452332"></div><img :src="is_show ? '//img.dlsite.jp/a.jpg' : ''" /></td>
+            <td><div class="work_name"><a href="#">星穹边境</a></div><div class="maker_name"><a href="#">月夜鸦</a></div><div class="work_text">简介文本</div></td>
+          </tr>
+        </table>"##;
+        let items = parse_fsr_search_html(html);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].workno, "RJ01452332");
+        assert_eq!(items[0].title, "星穹边境");
+        assert_eq!(items[0].thumb_url.as_deref(), Some("https://img.dlsite.jp/a.jpg"));
+    }
+}
