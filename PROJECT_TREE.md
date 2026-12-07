@@ -1,7 +1,7 @@
 # SakuGame 项目结构（PROJECT_TREE）
 
 > 维护者：AI（`DSPlans/` 体系）。目录结构或文件职责发生变化时同步更新本文件（发布流程 §5）。
-> 最近更新：2026-11-21（v0.2.0 发版）
+> 最近更新：2026-12-07（v0.3.0 发版）
 
 ## 一、根目录
 
@@ -18,6 +18,7 @@ SakuGame/
 ├── tsconfig.node.json   # Node 侧 TypeScript 配置
 ├── LICENSE              # 许可证
 ├── public/              # 静态资源
+├── build-release.bat    # Windows 一键打包脚本（输出 release\SakuGame.exe）
 ├── src/                 # Vue 3 前端源码
 ├── src-tauri/           # Rust 后端源码（Tauri v2）
 ├── YeonPlans/           # 珱垣手写区：规划、笔记、协作方案（AI 只读）
@@ -35,18 +36,24 @@ SakuGame/
 | 文件 | 职责 |
 | --- | --- |
 | `main.ts` | 应用入口：创建 Vue 应用并挂载 |
-| `App.vue` | 根组件：页面切换（主页 / 搬运 / 详情 / 设置）、全局 toast |
-| `api.ts` | Tauri IPC 封装：仓库、档案、版本、可执行文件、黑名单、扫描、缓存池、搬运、启动命令 + 事件（`scan://*` / `transfer://*` / `cache://usage`） |
+| `App.vue` | 根组件：自定义标题栏、页面切换（主页 / 搬运 / 详情 / 设置）、全局确认框与 toast |
+| `confirm.ts` | 全局二次确认弹窗服务 |
+| `api.ts` | Tauri IPC 封装：仓库、档案、版本、可执行文件、黑名单、扫描、缓存池、搬运、启动、DLsite 在线元数据与本地编辑、失效记录命令 + 事件（`scan://*` / `transfer://*` / `cache://usage`） |
 | `types.ts` | 与 Rust `models.rs` 对应的 TS 类型（snake_case 字段，与 serde 输出一致） |
-| `styles.css` | 全局样式（含 v2 进度条、容量环、任务卡片；v2.1 并发池条 / 微步骤流水线 / 勾选弹窗 / 形态胶囊） |
+| `styles.css` | 全局样式（含无边框暗色标题栏、全局暗色滚动条、进度条、容量环、任务卡片、详情页三区 Hero、编辑档案与元数据弹窗） |
 | `vite-env.d.ts` | Vite 类型声明 |
+| `components/TitleBar.vue` | 无边框暗色自定义标题栏（拖动、最小化、最大化/还原、关闭） |
 | `components/Sidebar.vue` | 左侧导航（主页 / 搬运 / 设置） |
-| `components/GameCard.vue` | 游戏卡片：封面、编号角标、缺失标记、版本数角标、长标题自适应缩字号 |
+| `components/GameCard.vue` | 游戏卡片：封面、编号角标、多版本角标、长标题自适应缩字号 |
+| `components/EditArchiveDialog.vue` | v0.3.0 「编辑档案」弹窗：基础信息、封面与图集、详情与日志、版本与启动项（含手动指定与删除版本），带脏标记与放弃确认 |
+| `components/MetadataDialog.vue` | v0.3.0 DLsite 在线元数据弹窗：按编号/关键词检索、字段级冲突对比与覆写 |
+| `components/MissingGamesDialog.vue` | v0.3.0 仓库失效记录管理弹窗：查看缺失档案与「已找回」划线标记 |
+| `components/ConfirmDialog.vue` | 全局二次确认弹窗组件 |
 | `components/WritebackDialog.vue` | v2.1 变更组勾选弹窗：按「游戏本体 / 用户路径」分组的树形勾选、`required` 文件锁定、删除项展示、确认回写 / 中止 |
-| `views/HomeView.vue` | 主页卡片墙：列出档案（1 游戏 1 卡），监听扫描完成事件刷新 |
-| `views/GameDetailView.vue` | 详情页：版本管理（版本名 / 备注 / 启动项 / 用户路径）、形态胶囊、变更组摘要、按钮态机（搬运 / 排队 / 进度 / 暂停 / 取消 / 恢复 / 重试 / 回写中 / 待确认 / 启动 / 配置启动项 / 压缩包未就绪）、移出缓存（先检测再勾选回写）、单档案重扫、删除档案与版本、名称 / 编号内联编辑、封面更换 |
+| `views/HomeView.vue` | 主页卡片墙：列出有效档案（1 游戏 1 卡，隐藏路径缺失档案），监听扫描完成事件刷新 |
+| `views/GameDetailView.vue` | 详情页：三区 Hero 布局（标题与两梯队 / 制作人与分级 / 启动与搬运双层卡片）、DLsite 循环灯箱、版本切换与移出缓存、入口弹窗（「编辑档案」「获取元数据」）、单档案重扫 |
 | `views/TransferView.vue` | 搬运页：按状态分组（搬运中含待确认 / 排队中 / 暂停中 / 出错 / 完成），方向徽章、四步流水线、全局并发池条、进度 / 速率 / ETA，暂停 / 恢复 / 取消 / 重试 / 勾选回写 |
-| `views/SettingsView.vue` | 设置页：缓存池（路径 / 容量 / 单位 / 环形容量图 / 路径锁定）、仓库管理（盘符 / IP / 主机名三定位）、扫描控制、扫描告警明细、黑名单、关于 |
+| `views/SettingsView.vue` | 设置页：缓存池（路径 / 容量 / 单位 / 环形容量图 / 路径锁定）、仓库管理（盘符 / IP / 主机名三定位 + 失效记录管理）、网络代理（系统 / 自定义 / 直连）、扫描控制、扫描告警明细、黑名单、关于 |
 | `assets/vue.svg` | Vite 模板图标（可清理） |
 
 ## 三、后端 `src-tauri/`
@@ -60,10 +67,11 @@ SakuGame/
 | `icons/` | 应用图标（打包用） |
 | `src/main.rs` | 程序入口 |
 | `src/lib.rs` | 模块声明 + Tauri Builder 装配、命令注册 |
-| `src/commands.rs` | Tauri 命令层：仓库 CRUD（含删除预览）、档案 / 版本读写、可执行文件配置、黑名单、扫描控制、缓存池配置、预检、搬运控制、从缓存池移除、启动、版本运行时状态 |
+| `src/commands.rs` | Tauri 命令层：仓库 CRUD（含删除预览）、档案 / 版本读写、可执行文件配置（含 `.exe`/`.bat`/`.cmd` 与手动指定）、黑名单、扫描控制、缓存池配置、预检、搬运控制、从缓存池移除、启动、版本运行时状态、DLsite 在线元数据与手动编辑/图片导入、失效档案管理 |
+| `src/metadata.rs` | v0.3.0 元数据模块：DLsite 作品页/检索/`fetchRevision` 更新情報抓取、代理客户端、封面/样本/详情图落盘与清理 |
 | `src/scanner.rs` | 扫描器：两层枚举（游戏标识层 → 版本标识层）、版本大小递归统计（含子目录）、压缩白名单与分卷聚合、排除名单、根级目录排除、可见性告警 |
 | `src/store.rs` | 两层结构幂等落库：游戏 + 版本 + 可执行文件，重扫保护矩阵，黑名单跳过 |
-| `src/db.rs` | SQLite 持久化层（WAL、外键、schema v5：v2 各表 + `games.game_uuid`、`game_versions.{version_uuid,last_known_path,anchor_hash,user_path}`、`alter_files` / `mtime_baseline` / `writeback_packages`；v1 旧库清空重建、v4 任务表重建并保留历史行） |
+| `src/db.rs` | SQLite 持久化层（WAL、外键、schema v7：v2–v5 各表 + v6 `game_metadata` 与网络代理默认配置 + v7 `games.missing_resolved`） |
 | `src/cache.rs` | 缓存池：配置读写与校验（路径不得在仓库根内、有缓存时锁路径）、槽位号分配（最小可用号）、容量记账（已用 / 预留 / 安全线）、预检、池内路径约定（`R{槽位}`）、对账（`missing` 标记）、从缓存池移除 |
 | `src/transfer.rs` | 搬运机：任务创建与预留、调度线程（全局 32 通道 + 按文件数定档 4/8/16/32，v2.1 回写优先 + 可抢占搬运）、staging 复制与进度、L1 校验、原子 rename、注入与基线阶段、暂停 / 恢复 / 取消、失败重试、崩溃恢复、回写任务执行 |
 | `src/anchor.rs` | v2.1 锚点：`.SakuAnchor.json` 读写与原子写、锚点校验 / 重建、扫描后整仓同步、版本层根定位（`last_known_path` → 全库锚点兜底 → 仓库定位项） |
@@ -85,8 +93,10 @@ SakuGame/
 | 单档案重扫 | `GameDetailView.vue` | `commands.rs`（`scan_single_game`）、`scanner.rs`（`scan_one_game`） |
 | 扫描可见性告警 | `SettingsView.vue` | `scanner.rs`（`ScanWarnings`）、`commands.rs`（`ScanSummary`） |
 | 卡片墙 | `HomeView.vue`、`GameCard.vue` | `commands.rs`（`list_games`，1 游戏 1 行） |
-| 档案编辑（名称 / 编号 / 封面） | `GameDetailView.vue` | `commands.rs`（`get_game` / `update_game`） |
-| 版本管理（版本名 / 备注 / 启动项 / 手动新建版本） | `GameDetailView.vue` | `commands.rs`、`store.rs` |
+| 档案编辑（基础信息 / 封面图集 / 详情日志） | `GameDetailView.vue`、`EditArchiveDialog.vue` | `commands.rs`（`get_game` / `update_game_metadata` / `import_game_meta_image`）、`metadata.rs` |
+| DLsite 在线元数据与代理 | `GameDetailView.vue`、`MetadataDialog.vue`、`SettingsView.vue` | `metadata.rs`、`commands.rs` |
+| 版本与启动项（`.exe`/`.bat`/`.cmd` 及手动指定） | `EditArchiveDialog.vue` | `commands.rs`、`store.rs` |
+| 失效档案管理 | `SettingsView.vue`、`MissingGamesDialog.vue` | `commands.rs`、`db.rs`（`games.missing_resolved`） |
 | 档案 / 版本删除与黑名单 | `GameDetailView.vue`、`SettingsView.vue` | `commands.rs`、`db.rs`（`blocklist` 表） |
 | 缓存池配置（路径 / 容量 / 单位 / 容量图） | `SettingsView.vue` | `commands.rs`（`get_cache_config` / `set_cache_config`）、`cache.rs` |
 | 容量预检与记账 | `GameDetailView.vue` | `commands.rs`（`preflight_transfer` / `get_cache_usage`）、`cache.rs` |
@@ -95,7 +105,8 @@ SakuGame/
 | 变更组注入与 mtime 基线 | —（搬运阶段自动） | `alter.rs`、`transfer.rs`、事件 `transfer://state` |
 | 用户路径配置 | `GameDetailView.vue` | `commands.rs`（`set_version_user_path`）、`anchor.rs` |
 | 锚点与移动后重定位 | —（搬运时自动） | `anchor.rs`、`commands.rs`（`preflight_transfer` / `start_transfer`） |
-| 启动游戏 | `GameDetailView.vue` | `commands.rs`（`launch_game`）：池内路径映射，不依赖仓库可达 |
+| 启动游戏（按扩展名分派） | `GameDetailView.vue` | `commands.rs`（`launch_game`）：池内路径映射，不依赖仓库可达 |
+| 无边框自定义标题栏 | `App.vue`、`TitleBar.vue` | `tauri.conf.json`（`decorations: false`） |
 | 仓库删除（连带清理池内文件） | `SettingsView.vue` | `commands.rs`（`get_repository_delete_preview` / `delete_repository`）、`cache.rs` |
 | 应用配置（窗口 / 权限 / 图标 / 打包） | — | `tauri.conf.json`、`capabilities/`、`icons/` |
 
@@ -105,11 +116,12 @@ SakuGame/
 
 设置页配置缓存池 → 详情页点「搬运」→ `preflight_transfer`（池配置 / 配额 / 安全线 / 压缩包 / 已缓存）→ `start_transfer` 递归求和 + 预留 + 入队 → 调度线程按 32 通道与文件数档位调入 → 工作线程池写入 `.staging/<task_id>/` → L1 校验 → 原子 rename 到 `池根/R{槽位号}/游戏标识层[/版本标识层 | /SakuCompact]` → 写 `cache_entries` → 事件 `transfer://progress`（200ms 节流）/ `transfer://state` → 详情页与搬运页同步；「启动」从池内路径拉起，全程不探测仓库；「从缓存池移除」删副本并归还容量。
 
-## 六、数据模型（v2.1）
+## 六、数据模型（v0.3.0 / schema v7）
 
 | 表 | 含义 |
 | --- | --- |
-| `games` | 游戏档案（= 仓库根的直接子目录），含形态、名称、编号、封面、当前选中版本、`game_uuid` 锚点身份 |
+| `games` | 游戏档案（= 仓库根的直接子目录），含形态、名称、编号、封面、当前选中版本、`game_uuid` 锚点身份、`missing_resolved` |
+| `game_metadata` | v0.3.0 元数据表：在线/手动档案基础信息、制作人、标签、详情段落、更新日志、样本图集与来源标记 |
 | `game_versions` | 版本（= 游戏目录的直接子目录；紧凑型为游戏目录自身），含目录原名、显示名、备注、来源（scan / manual）、状态、`version_uuid` / `last_known_path` / `anchor_hash` / `user_path` |
 | `game_version_executables` | 版本内的候选 / 手填可执行文件，`is_selected` 为启动项，`invalid` 表示重扫后已找不到 |
 | `game_version_files` | 版本内的压缩包文件（分卷按 `group_key` 聚合）；v2 不支持压缩包搬运，仅保留识别信息 |
