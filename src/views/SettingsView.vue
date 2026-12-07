@@ -594,7 +594,7 @@ onUnmounted(() => {
           · 仓库根目录下有 {{ lastWarnings.root_loose_files }} 个散落文件未被识别（请放入子目录）
         </div>
         <div v-if="lastWarnings.truncated_with_version_dirs" class="warn-line">
-          · {{ lastWarnings.truncated_with_version_dirs }} 个目录因自身含可执行文件被截断，其子目录未参与版本识别
+          · {{ lastWarnings.truncated_with_version_dirs }} 个目录因自身含直属 .exe 或压缩包被截断，其子目录未参与版本识别
         </div>
         <div v-if="lastWarnings.enum_failed" class="warn-line">
           · {{ lastWarnings.enum_failed }} 个目录枚举失败（权限 / 长路径 / 网络）

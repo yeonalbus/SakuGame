@@ -6,6 +6,7 @@ import { api, errorText, formatBytes } from "../api";
 import { askConfirm } from "../confirm";
 import type {
   AlterSummary,
+  ExecutableRow,
   ExeCandidate,
   GameDetail,
   GameMetadataPatch,
@@ -109,6 +110,16 @@ const deepOpen = ref(false);
 const deepCandidates = ref<ExeCandidate[]>([]);
 const deepBusy = ref(false);
 
+/** 手动指定抽屉（0.3.0：启动项可以是任意扩展名的版本目录内文件） */
+const manualOpen = ref(false);
+const manualPath = ref("");
+const manualError = ref("");
+const manualOk = ref("");
+const exeBusy = ref(false);
+
+/** 草稿态的手动指定输入 */
+const draftManualPath = ref("");
+
 const metaDraft = ref<MetaForm>(emptyMetaForm());
 const metaSnapshot = ref("");
 
@@ -151,6 +162,32 @@ const versionDirty = computed(() => {
 
 const metaDirty = computed(() => serializeMeta(metaDraft.value) !== metaSnapshot.value);
 const dirty = computed(() => versionDirty.value || metaDirty.value);
+
+// ---------------------------------------------------------------------------
+// 启动项（0.3.0）
+// ---------------------------------------------------------------------------
+
+/** 当前是否停在「新建版本」草稿上（删除 / 放弃按钮与校验都以它为准） */
+const isDraftActive = computed(() => activeKey.value === "new" && Boolean(newDraft.value));
+
+const launchItems = computed(() => activeVersion.value?.executables ?? []);
+
+/** 压缩包型版本：仓库里只有压缩包，搬运解压前没有可指定的启动项 */
+const launchLocked = computed(() => activeVersion.value?.game_type === "archive");
+
+/** 手动新建、目录内没有直属 .exe 的版本（自动扫描不会识别它） */
+const launchNoExe = computed(() => {
+  const v = activeVersion.value;
+  if (!v || v.source !== "manual") return false;
+  return !v.executables.some((e) => extOf(e.file_name) === "exe");
+});
+
+/** 编辑态下"当前启动项"（draft 里的选中，保存后才落库） */
+const launchSelItem = computed(() => {
+  const d = activeDraft.value;
+  if (!d) return null;
+  return launchItems.value.find((e) => e.id === d.exeId) ?? null;
+});
 
 // ---------------------------------------------------------------------------
 // 元数据表单
@@ -468,6 +505,207 @@ function exeSubPath(e: { relative_path: string }): string {
 }
 
 // ---------------------------------------------------------------------------
+// 启动项辅助（0.3.0）
+// ---------------------------------------------------------------------------
+
+const KIND_LABELS: Record<string, string> = {
+  exe: "EXE",
+  bat: "BAT",
+  cmd: "CMD",
+  lnk: "LNK",
+  html: "HTML",
+  htm: "HTML",
+  jar: "JAR",
+  swf: "SWF",
+  url: "URL",
+  ps1: "PS1",
+  vbs: "VBS",
+  py: "PY",
+  com: "COM",
+  msi: "MSI",
+};
+
+/** 扩展名（小写，不含点） */
+function extOf(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot < 0 ? "" : name.slice(dot + 1).toLowerCase();
+}
+
+function extLabel(name: string): string {
+  return KIND_LABELS[extOf(name)] ?? "FILE";
+}
+
+function isExeName(name: string): boolean {
+  return extOf(name) === "exe";
+}
+
+/** 相对版本目录的目录部分（直属文件返回空串） */
+function exeDir(e: { relative_path: string }): string {
+  const sub = exeSubPath(e);
+  const idx = sub.lastIndexOf("/");
+  return idx < 0 ? "" : sub.slice(0, idx + 1);
+}
+
+/** 启动方式口径：.exe 不额外提示 */
+function launchModeHint(name: string): string {
+  const ext = extOf(name);
+  if (ext === "bat" || ext === "cmd") return "脚本启动项 · 运行时会弹出控制台窗口";
+  if (ext === "") return "";
+  if (ext === "exe") return "";
+  return "非常规启动项 · 将交由系统默认程序打开";
+}
+
+function toggleManual() {
+  manualOpen.value = !manualOpen.value;
+  if (manualOpen.value) deepOpen.value = false;
+  manualError.value = "";
+  manualOk.value = "";
+}
+
+/**
+ * 把输入框内容规范化为「相对版本目录」的路径。
+ * - 相对路径：按版本目录拼接
+ * - 版本目录内的绝对路径：自动裁掉前缀
+ * - 越界（含 .. 或不在版本目录下）：报错
+ */
+function normalizeLaunchPath(raw: string, versionRel: string): { path?: string; error?: string } {
+  let s = raw.trim().replace(/\\/g, "/");
+  if (!s) return { error: "请输入文件路径" };
+  if (s.includes("..")) return { error: "不能指向版本目录之外（路径里含 ..）" };
+
+  const rel = versionRel.replace(/\/+$/, "");
+  const relLower = rel.toLowerCase();
+  const lower = s.toLowerCase();
+
+  const hasDrive = /^[a-z]:\//i.test(s);
+  const withRelPrefix = lower.startsWith(`${relLower}/`);
+  const embedsRel = lower.includes(`/${relLower}/`);
+  if (hasDrive || withRelPrefix || embedsRel) {
+    const marker = `/${relLower}/`;
+    const at = lower.indexOf(marker);
+    if (at >= 0) {
+      s = s.slice(at + marker.length);
+    } else if (withRelPrefix) {
+      s = s.slice(rel.length + 1);
+    } else {
+      return { error: "该路径不在当前版本目录内，无法作为启动项" };
+    }
+  }
+
+  s = s.replace(/^\/+/, "");
+  if (!s) return { error: "请输入版本目录内的文件路径" };
+  return { path: `${rel}/${s}` };
+}
+
+/** 添加（或复用）手动指定的启动项，并设为当前启动项 */
+async function addManualLaunch() {
+  const v = activeVersion.value;
+  const d = activeDraft.value;
+  if (!v || !d || exeBusy.value) return;
+  manualError.value = "";
+  manualOk.value = "";
+
+  const result = normalizeLaunchPath(manualPath.value, v.relative_path);
+  if (!result.path) {
+    manualError.value = result.error ?? "路径无效";
+    return;
+  }
+
+  exeBusy.value = true;
+  try {
+    const exist = launchItems.value.find(
+      (e) => e.relative_path.toLowerCase() === result.path!.toLowerCase(),
+    );
+    if (exist) {
+      await api.setSelectedExecutable(v.id, exist.id);
+      d.exeId = exist.id;
+      manualOk.value = `该文件已在候选列表，已切换为当前启动项：${exist.file_name}`;
+    } else {
+      const id = await api.addManualExecutable(v.id, result.path);
+      await api.setSelectedExecutable(v.id, id);
+      d.exeId = id;
+      const name = result.path.split("/").pop() ?? result.path;
+      manualOk.value = `已添加并选中：${name}`;
+      manualPath.value = "";
+    }
+    emit("refresh");
+  } catch (e) {
+    manualError.value = errorText(e);
+  } finally {
+    exeBusy.value = false;
+  }
+}
+
+/** 浏览…：用系统文件对话框选一个版本目录内的文件，填成相对路径 */
+async function browseLaunchFile() {
+  const v = activeVersion.value;
+  if (!v) return;
+  try {
+    const picked = await openDialog({ multiple: false, title: "选择启动项文件" });
+    if (typeof picked !== "string") return;
+    const rel = normalizeLaunchPath(picked, v.relative_path);
+    if (!rel.path) {
+      manualError.value = rel.error ?? "路径无效";
+      return;
+    }
+    manualPath.value = rel.path;
+    manualError.value = "";
+    manualOk.value = "已填入相对路径，点「添加」完成指定";
+  } catch (e) {
+    manualError.value = errorText(e);
+  }
+}
+
+/** 移除手动指定的启动项（扫描候选由重扫维护，不提供删除） */
+async function removeManualExe(e: ExecutableRow) {
+  const v = activeVersion.value;
+  const d = activeDraft.value;
+  if (!v || !d || exeBusy.value) return;
+  exeBusy.value = true;
+  try {
+    await api.deleteManualExecutable(v.id, e.id);
+    if (d.exeId === e.id) d.exeId = null;
+    manualOk.value = `已移除手动启动项：${e.file_name}`;
+    manualError.value = "";
+    emit("refresh");
+    emit("toast", `已移除 ${e.file_name}`);
+  } catch (err) {
+    emit("toast", errorText(err), true);
+  } finally {
+    exeBusy.value = false;
+  }
+}
+
+/** 草稿态：候选相对草稿目录的路径 */
+function draftSubPath(c: { relative_path: string }): string {
+  const nd = newDraft.value;
+  const rel = nd?.relPath.trim().replace(/\/+$/, "") ?? "";
+  if (!rel) return c.relative_path;
+  const prefix = `${rel}/`;
+  return c.relative_path.startsWith(prefix) ? c.relative_path.slice(prefix.length) : c.relative_path;
+}
+
+function draftDir(c: { relative_path: string }): string {
+  const sub = draftSubPath(c);
+  const idx = sub.lastIndexOf("/");
+  return idx < 0 ? "" : sub.slice(0, idx + 1);
+}
+
+/** 草稿态：手动指定启动项（保存时由 create_manual_version 校验存在性） */
+function addDraftManual() {
+  const nd = newDraft.value;
+  if (!nd) return;
+  const result = normalizeLaunchPath(draftManualPath.value, nd.relPath);
+  if (!result.path) {
+    emit("toast", result.error ?? "路径无效", true);
+    return;
+  }
+  nd.selected = result.path;
+  draftManualPath.value = "";
+  emit("toast", "已指定为启动项（保存更改后入库）");
+}
+
+// ---------------------------------------------------------------------------
 // 初始化 / 同步
 // ---------------------------------------------------------------------------
 
@@ -499,6 +737,11 @@ function resetFromDetail() {
   activeKey.value = initialKey();
   alters.value = {};
   deepOpen.value = false;
+  manualOpen.value = false;
+  manualPath.value = "";
+  manualError.value = "";
+  manualOk.value = "";
+  draftManualPath.value = "";
   resetMetaForm();
   void reloadStates();
   if (activeVersion.value) void loadAlter(activeVersion.value.id);
@@ -599,8 +842,14 @@ async function scanNewDraft() {
   try {
     const list = await api.listExecutableCandidates(props.detail.repository_id, rel, 3);
     nd.exes = list;
-    nd.selected = list[0]?.relative_path ?? null;
-    if (list.length === 0) emit("toast", "该目录下没有找到可执行文件", true);
+    // 0.3.0：脚本与本体同时存在时默认选中 .exe，避免辅助脚本抢掉游戏本体
+    const firstExe = list.find((c) => isExeName(c.file_name));
+    nd.selected = (firstExe ?? list[0])?.relative_path ?? null;
+    if (list.length === 0) {
+      emit("toast", "该目录下没有找到可启动的文件（.exe / .bat / .cmd）", true);
+    } else if (firstExe) {
+      emit("toast", `扫描完成：${list.length} 个候选，已默认选中 ${firstExe.file_name}`);
+    }
   } catch (e) {
     emit("toast", errorText(e), true);
   } finally {
@@ -614,11 +863,15 @@ function cancelNewDraft() {
 }
 
 async function deleteActiveVersion() {
+  if (isDraftActive.value) {
+    cancelNewDraft();
+    return;
+  }
   const v = activeVersion.value;
   if (!v) return;
   const ok = await askConfirm(
     "删除版本",
-    `将删除版本「${v.display_name}」并加入黑名单。\n\n这会丢弃该版本的可执行文件配置与备注，且重新扫描不会恢复（取消拉黑也不会）。`,
+    `将删除版本「${v.display_name}」并加入黑名单。\n\n这会丢弃该版本的启动项配置与备注，且重新扫描不会恢复（取消拉黑也不会）。`,
     { confirmText: "删除", danger: true },
   );
   if (!ok) return;
@@ -639,6 +892,7 @@ async function toggleDeepPanel() {
     deepOpen.value = false;
     return;
   }
+  manualOpen.value = false;
   deepBusy.value = true;
   try {
     const list = await api.listExecutableCandidates(props.detail.repository_id, v.relative_path, 4);
@@ -646,7 +900,7 @@ async function toggleDeepPanel() {
     deepCandidates.value = list.filter((c) => !known.has(c.relative_path));
     deepOpen.value = true;
     if (deepCandidates.value.length === 0) {
-      emit("toast", "没有更深层的可执行文件可指定", true);
+      emit("toast", "没有更深层的可启动文件可指定", true);
     }
   } catch (e) {
     emit("toast", errorText(e), true);
@@ -665,7 +919,7 @@ async function chooseDeepExe(c: ExeCandidate) {
     await api.setSelectedExecutable(v.id, exeId);
     d.exeId = exeId;
     deepOpen.value = false;
-    emit("toast", "已添加并选中该可执行文件");
+    emit("toast", `已添加并选中 ${c.file_name}`);
     emit("refresh");
   } catch (e) {
     emit("toast", errorText(e), true);
@@ -876,8 +1130,12 @@ async function requestClose() {
             <span class="earc-sec-title">版本管理</span>
             <div class="earc-sec-actions">
               <button class="sm" @click="startNewDraft">＋ 新建版本</button>
-              <button class="sm danger" :disabled="!activeVersion" @click="deleteActiveVersion">
-                🗑 删除版本
+              <button
+                class="sm danger"
+                :disabled="!activeVersion && !isDraftActive"
+                @click="deleteActiveVersion"
+              >
+                {{ isDraftActive ? "放弃新建" : "🗑 删除版本" }}
               </button>
             </div>
           </div>
@@ -890,7 +1148,7 @@ async function requestClose() {
             </select>
           </div>
 
-          <template v-if="activeVersion && activeDraft">
+          <div v-if="activeVersion && activeDraft" class="earc-form-stack">
             <div class="earc-grid2">
               <div>
                 <label class="earc-label">版本名称</label>
@@ -900,102 +1158,170 @@ async function requestClose() {
                 <label class="earc-label">备注</label>
                 <input v-model="activeDraft.note" placeholder="例如：已打 1.20 汉化补丁" />
               </div>
+            </div>
 
-              <div>
-                <div class="earc-label-row">
-                  <span class="earc-label">启动项</span>
-                  <button class="xs" :disabled="deepBusy" @click="toggleDeepPanel">
-                    ＋ 指定可执行文件
-                  </button>
-                </div>
-                <div class="earc-exe-box">
-                  <label
-                    v-for="e in activeVersion.executables"
-                    :key="e.id"
-                    class="earc-exe-item"
-                    :class="{ selected: activeDraft.exeId === e.id, disabled: e.invalid }"
+            <!-- 启动项（通栏） -->
+            <div class="earc-launch-sec">
+              <div class="earc-launch-head">
+                <span class="earc-launch-title">
+                  <span>启动项</span>
+                  <span class="earc-launch-count">
+                    {{ launchItems.length ? `（${launchItems.length} 个候选 · 单选）` : "" }}
+                  </span>
+                  <span class="earc-help" tabindex="0">
+                    ?
+                    <span class="earc-help-pop">
+                      版本判定只认版本目录直属的 <code>.exe</code>（过排除名单）或压缩包；
+                      <code>.bat</code> / <code>.cmd</code> 与非常规文件只作启动项，不参与版本识别。
+                    </span>
+                  </span>
+                </span>
+                <div class="earc-launch-actions">
+                  <button
+                    class="xs"
+                    :class="{ 'is-open': deepOpen }"
+                    :disabled="launchLocked"
+                    @click="toggleDeepPanel"
                   >
-                    <input
-                      v-model="activeDraft.exeId"
-                      type="radio"
-                      :value="e.id"
-                      :disabled="e.invalid"
-                    />
-                    <span class="earc-exe-name mono">{{ e.file_name }}</span>
-                    <span class="earc-exe-path" :title="exeSubPath(e)">{{ exeSubPath(e) }}</span>
-                    <span v-if="e.source === 'manual'" class="tag">手动</span>
-                    <span v-if="e.invalid" class="tag off">失效</span>
-                  </label>
-                  <div v-if="activeVersion.executables.length === 0" class="earc-empty-guide">
-                    未识别到可执行文件。<br />
-                    可点击右上角「＋ 指定可执行文件」手工指定。
-                  </div>
-
-                  <div v-if="deepOpen" class="earc-deep-box">
-                    <div class="earc-deep-head">
-                      <span>更深层可执行文件候选（{{ deepCandidates.length }}）</span>
-                      <button class="xs" @click="deepOpen = false">收起</button>
-                    </div>
-                    <button
-                      v-for="c in deepCandidates"
-                      :key="c.relative_path"
-                      class="earc-deep-item"
-                      :disabled="deepBusy"
-                      @click="chooseDeepExe(c)"
-                    >
-                      <span class="mono">{{ c.file_name }}</span>
-                      <span class="earc-deep-path" :title="c.relative_path">{{ c.relative_path }}</span>
-                    </button>
-                    <div v-if="deepCandidates.length === 0" class="faint">没有可指定的候选</div>
-                  </div>
+                    ＋ 深层文件
+                  </button>
+                  <button
+                    class="xs"
+                    :class="{ 'is-open': manualOpen }"
+                    :disabled="launchLocked"
+                    @click="toggleManual"
+                  >
+                    ＋ 手动指定
+                  </button>
                 </div>
               </div>
 
-              <div>
-                <label class="earc-label">版本状态与路径（只读）</label>
-                <div class="earc-info-card">
-                  <div class="earc-info-row">
-                    <span class="k">所在位置</span>
-                    <span class="v">
-                      <span class="tag" :class="isCached(activeVersion) ? 'ok' : 'off'">
-                        {{ positionLabel(activeVersion) }}
-                      </span>
-                    </span>
-                  </div>
-                  <div class="earc-info-row">
-                    <span class="k">占用体积</span>
-                    <span class="v mono">{{ formatBytes(activeVersion.size_bytes) }}</span>
-                  </div>
-                  <div class="earc-info-row">
-                    <span class="k">相对路径</span>
-                    <span class="v mono" :title="activeVersion.relative_path">
-                      {{ activeVersion.relative_path }}
-                    </span>
-                  </div>
-                  <div class="earc-info-row">
-                    <span class="k">变更组锚点</span>
-                    <span class="v">{{ anchorStateText(activeAlter) }}</span>
-                  </div>
-                  <div class="earc-info-row">
-                    <span class="k">基线</span>
-                    <span class="v">{{ activeAlter?.baseline_ready ? "已建立" : "未建立" }}</span>
-                  </div>
-                  <div class="earc-info-row">
-                    <span class="k">变更组</span>
-                    <span class="v">
-                      BG {{ activeAlter?.bg_count ?? 0 }} · UD {{ activeAlter?.ud_count ?? 0 }} ·
-                      {{ formatBytes(activeAlter?.bytes ?? 0) }}
-                    </span>
-                  </div>
-                  <div v-if="activeVersion.status === 'missing'" class="earc-info-row">
-                    <span class="k">目录状态</span>
-                    <span class="v">仓库中已缺失</span>
-                  </div>
+              <div v-if="launchLocked" class="earc-inline-note">
+                该版本为压缩包型，搬运解压后再指定启动项。
+              </div>
+              <div v-else-if="launchNoExe" class="earc-inline-note">
+                该版本目录内没有直属 .exe —— 自动扫描不会把它识别为版本，此版本仅以手动新建形式存在。
+              </div>
+
+              <div class="earc-exe-box">
+                <label
+                  v-for="e in launchItems"
+                  :key="e.id"
+                  class="earc-exe-item"
+                  :class="{ selected: activeDraft.exeId === e.id, disabled: e.invalid }"
+                >
+                  <input
+                    v-model="activeDraft.exeId"
+                    type="radio"
+                    :value="e.id"
+                    :disabled="e.invalid"
+                  />
+                  <span class="earc-type-tag" :class="extOf(e.file_name)">
+                    {{ extLabel(e.file_name) }}
+                  </span>
+                  <span
+                    class="earc-exe-name mono"
+                    :title="`${exeSubPath(e)}（${formatBytes(e.size_bytes)}）`"
+                  >
+                    {{ e.file_name }}
+                  </span>
+                  <span class="earc-exe-path" :title="e.relative_path">
+                    {{ exeDir(e) || "直属" }}
+                  </span>
+                  <span v-if="e.source === 'manual'" class="earc-src-tag">手动</span>
+                  <span v-if="activeDraft.exeId === e.id" class="earc-cur-tag">当前</span>
+                  <span v-if="e.invalid" class="earc-off-tag">失效</span>
+                  <button
+                    v-if="e.source === 'manual' && !e.invalid"
+                    class="earc-exe-del"
+                    title="移除该手动启动项"
+                    :disabled="exeBusy"
+                    @click.prevent.stop="removeManualExe(e)"
+                  >
+                    ×
+                  </button>
+                </label>
+                <div v-if="launchItems.length === 0" class="earc-empty-guide">
+                  还没有可用候选。<br />
+                  可点右上角「＋ 手动指定」直接指定，或用「＋ 深层文件」递归扫描。
+                </div>
+              </div>
+
+              <div v-if="launchSelItem && launchSelItem.invalid" class="earc-sel-note warn">
+                当前启动项「{{ launchSelItem.file_name }}」已不在版本目录内，启动会失败，请重新指定。
+              </div>
+              <div
+                v-else-if="launchSelItem && launchModeHint(launchSelItem.file_name)"
+                class="earc-sel-note"
+              >
+                {{ launchModeHint(launchSelItem.file_name) }}
+              </div>
+              <div v-else-if="!launchSelItem && launchItems.length" class="earc-sel-note warn">
+                尚未选择启动项：详情页启动按钮将不可用。
+              </div>
+
+              <!-- 手动指定抽屉 -->
+              <div v-if="manualOpen" class="earc-manual-drawer">
+                <div class="earc-manual-head">
+                  <span class="earc-manual-title">
+                    <span class="earc-manual-dot"></span>手动指定启动项
+                    <span class="earc-label-sub">（不限扩展名）</span>
+                  </span>
+                  <button class="xs" @click="toggleManual">收起</button>
+                </div>
+                <div class="earc-path-row">
+                  <input
+                    v-model="manualPath"
+                    class="mono"
+                    placeholder="相对版本目录，如 tools\launcher.bat；粘贴版本目录内的绝对路径会自动裁剪"
+                    @keydown.enter.prevent="addManualLaunch"
+                  />
+                  <button :disabled="exeBusy" @click="browseLaunchFile">浏览…</button>
+                  <button class="primary" :disabled="exeBusy" @click="addManualLaunch">
+                    添加
+                  </button>
+                </div>
+                <div class="earc-manual-hint">
+                  文件必须真实存在于该版本目录内；越界或拼错会被拦下，不会静默落库。
+                </div>
+                <div v-if="manualError" class="earc-manual-error">
+                  <span>✕</span><span>{{ manualError }}</span>
+                </div>
+                <div v-else-if="manualOk" class="earc-manual-ok">
+                  <span>✓</span><span>{{ manualOk }}</span>
+                </div>
+              </div>
+
+              <!-- 深层候选抽屉 -->
+              <div v-if="deepOpen" class="earc-deep-box">
+                <div class="earc-deep-head">
+                  <span>深层候选（{{ deepCandidates.length }}）· {{ activeVersion.relative_path }}</span>
+                  <button class="xs" @click="deepOpen = false">收起</button>
+                </div>
+                <button
+                  v-for="c in deepCandidates"
+                  :key="c.relative_path"
+                  class="earc-deep-item"
+                  :disabled="deepBusy"
+                  @click="chooseDeepExe(c)"
+                >
+                  <span class="earc-type-tag" :class="extOf(c.file_name)">
+                    {{ extLabel(c.file_name) }}
+                  </span>
+                  <span class="mono">{{ c.file_name }}</span>
+                  <span class="earc-deep-path" :title="c.relative_path">{{ exeSubPath(c) }}</span>
+                </button>
+                <div v-if="deepCandidates.length === 0" class="earc-deep-empty">
+                  没有更深层的候选（递归 4 层内未找到 .exe / .bat / .cmd）
+                </div>
+                <div class="earc-deep-foot">
+                  扫描 .exe / .bat / .cmd，递归 ≤4 层，不过排除名单（兜底用，安装器 / 卸载器会一并列出）。
                 </div>
               </div>
             </div>
 
-            <div class="earc-full">
+            <!-- 用户路径 -->
+            <div>
               <div class="earc-label-row">
                 <span class="earc-label">
                   用户路径（存档 / 配置文件目录，用于跨版本注入与回写）
@@ -1017,7 +1343,57 @@ async function requestClose() {
                 搬运时注入变更组、移出缓存时回写存档都需要它
               </div>
             </div>
-          </template>
+
+            <!-- 版本状态（只读网格） -->
+            <div>
+              <label class="earc-label">版本状态（只读）</label>
+              <div class="earc-meta-grid">
+                <div class="earc-meta-cell">
+                  <span class="k">版本来源</span>
+                  <span class="v">
+                    <span class="tag" :class="activeVersion.source === 'manual' ? 'ok' : 'off'">
+                      {{ activeVersion.source === "manual" ? "手动新建" : "扫描" }}
+                    </span>
+                  </span>
+                </div>
+                <div class="earc-meta-cell">
+                  <span class="k">所在位置</span>
+                  <span class="v">
+                    <span class="tag" :class="isCached(activeVersion) ? 'ok' : 'off'">
+                      {{ positionLabel(activeVersion) }}
+                    </span>
+                  </span>
+                </div>
+                <div class="earc-meta-cell">
+                  <span class="k">占用体积</span>
+                  <span class="v mono">{{ formatBytes(activeVersion.size_bytes) }}</span>
+                </div>
+                <div class="earc-meta-cell">
+                  <span class="k">相对路径</span>
+                  <span class="v mono" :title="activeVersion.relative_path">
+                    {{ activeVersion.relative_path }}
+                  </span>
+                </div>
+                <div class="earc-meta-cell">
+                  <span class="k">锚点 / 基线</span>
+                  <span class="v">
+                    {{ anchorStateText(activeAlter) }} ·
+                    {{ activeAlter?.baseline_ready ? "已建立" : "未建立" }}
+                  </span>
+                </div>
+                <div class="earc-meta-cell">
+                  <span class="k">变更组</span>
+                  <span class="v mono">
+                    BG {{ activeAlter?.bg_count ?? 0 }} · UD {{ activeAlter?.ud_count ?? 0 }} ·
+                    {{ formatBytes(activeAlter?.bytes ?? 0) }}
+                  </span>
+                </div>
+              </div>
+              <div v-if="activeVersion.status === 'missing'" class="faint earc-tip">
+                该版本目录在仓库中已缺失。
+              </div>
+            </div>
+          </div>
 
           <template v-else-if="newDraft">
             <div class="earc-draft-card">
@@ -1035,13 +1411,20 @@ async function requestClose() {
                       placeholder="例如 RJ01522194/ExtraPatch"
                     />
                     <button :disabled="newDraft.scanning" @click="scanNewDraft">
-                      {{ newDraft.scanning ? "扫描中…" : "扫描可执行文件" }}
+                      {{ newDraft.scanning ? "扫描中…" : "扫描启动项" }}
                     </button>
                   </div>
                 </div>
               </div>
 
-              <div class="earc-label">启动项（扫描后在下方选择）</div>
+              <div class="earc-launch-head">
+                <span class="earc-launch-title">
+                  <span>启动项</span>
+                  <span class="earc-launch-count">
+                    {{ newDraft.exes.length ? `（${newDraft.exes.length} 个候选 · 单选）` : "" }}
+                  </span>
+                </span>
+              </div>
               <div class="earc-exe-box">
                 <label
                   v-for="c in newDraft.exes"
@@ -1050,13 +1433,40 @@ async function requestClose() {
                   :class="{ selected: newDraft.selected === c.relative_path }"
                 >
                   <input v-model="newDraft.selected" type="radio" :value="c.relative_path" />
-                  <span class="earc-exe-name mono">{{ c.file_name }}</span>
-                  <span class="earc-exe-path" :title="c.relative_path">{{ c.relative_path }}</span>
+                  <span class="earc-type-tag" :class="extOf(c.file_name)">
+                    {{ extLabel(c.file_name) }}
+                  </span>
+                  <span
+                    class="earc-exe-name mono"
+                    :title="`${draftSubPath(c)}（${formatBytes(c.size_bytes)}）`"
+                  >
+                    {{ c.file_name }}
+                  </span>
+                  <span class="earc-exe-path">{{ draftDir(c) || "直属" }}</span>
+                  <span v-if="newDraft.selected === c.relative_path" class="earc-cur-tag">
+                    当前
+                  </span>
                 </label>
                 <div v-if="newDraft.exes.length === 0" class="earc-empty-guide">
-                  先填写版本目录并点击「扫描可执行文件」，再于此处选择启动项；
-                  点右下角「保存更改」正式入库。
+                  先填写版本目录并点击「扫描启动项」，候选（.exe / .bat / .cmd）会出现在这里；<br />
+                  也可在下方手动指定。点右下角「保存更改」正式入库。
                 </div>
+              </div>
+
+              <div class="earc-manual-head">
+                <span class="earc-manual-title">
+                  <span class="earc-manual-dot"></span>手动指定启动项
+                  <span class="earc-label-sub">（不限扩展名，保存时校验存在）</span>
+                </span>
+              </div>
+              <div class="earc-path-row">
+                <input
+                  v-model="draftManualPath"
+                  class="mono"
+                  placeholder="相对版本目录，如 tools\launcher.bat"
+                  @keydown.enter.prevent="addDraftManual"
+                />
+                <button :disabled="!newDraft.relPath.trim()" @click="addDraftManual">指定</button>
               </div>
 
               <div class="earc-draft-foot">
