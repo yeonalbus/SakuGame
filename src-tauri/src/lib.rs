@@ -94,6 +94,8 @@ pub fn run() {
             commands::resolve_metadata_conflict,
             commands::cancel_metadata_conflict,
             commands::check_game_videos,
+            commands::update_game_metadata,
+            commands::import_game_meta_image,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

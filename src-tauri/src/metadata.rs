@@ -18,10 +18,10 @@ use tauri::{AppHandle, Emitter};
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    GameMetadata, MetadataChangelogItem, MetadataConflictChoice, MetadataConflictField,
-    MetadataCreators, MetadataDetailSection, MetadataFetchOutcome, MetadataImageAsset,
-    MetadataProgressEvent, MetadataSearchItem, MetadataVideoAsset, NetworkConfig,
-    VideoAvailability,
+    GameMetadata, GameMetadataPatch, MetadataChangelogItem, MetadataConflictChoice,
+    MetadataConflictField, MetadataCreators, MetadataDetailSection, MetadataFetchOutcome,
+    MetadataImageAsset, MetadataProgressEvent, MetadataSearchItem, MetadataVideoAsset,
+    NetworkConfig, VideoAvailability,
 };
 use crate::scanner;
 
@@ -1186,6 +1186,155 @@ pub fn save_game_metadata(conn: &Connection, meta: &GameMetadata) -> AppResult<(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// v0.3.0_2：编辑档案弹窗的手动元数据写入
+// ---------------------------------------------------------------------------
+
+/// 详情段落配图的本地子目录（相对 game_meta_dir）
+const DETAIL_IMAGE_DIR: &str = "detail_images";
+
+/// 允许导入的图片扩展名
+const DETAIL_IMAGE_EXTS: [&str; 6] = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
+
+fn trim_opt(value: &Option<String>) -> Option<String> {
+    value
+        .as_ref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn trim_list(items: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let text = item.trim();
+        if text.is_empty() || out.iter().any(|x| x == text) {
+            continue;
+        }
+        out.push(text.to_string());
+    }
+    out
+}
+
+/// 用编辑档案弹窗的补丁覆盖元数据；元数据不存在时按手动来源新建。
+/// 保存后同步 games 表的 display_name / game_code，返回写入后的完整元数据。
+pub fn apply_manual_patch(
+    conn: &Connection,
+    game_id: i64,
+    patch: &GameMetadataPatch,
+) -> AppResult<GameMetadata> {
+    let Some(title) = trim_opt(&patch.title) else {
+        return Err(AppError::InvalidInput("作品标题不能为空".into()));
+    };
+
+    let existing = load_game_metadata(conn, game_id)?;
+    let is_new = existing.is_none();
+    let mut meta = existing.unwrap_or(GameMetadata {
+        game_id,
+        updated_at: Db::now(),
+        ..Default::default()
+    });
+    if is_new {
+        meta.source = "manual".into();
+    }
+
+    meta.game_id = game_id;
+    meta.title = Some(title.clone());
+    meta.workno = trim_opt(&patch.workno);
+    meta.work_type = trim_opt(&patch.work_type);
+    meta.age_category = trim_opt(&patch.age_category);
+    meta.series_name = trim_opt(&patch.series_name);
+    meta.maker_name = trim_opt(&patch.maker_name);
+    meta.maker_id = trim_opt(&patch.maker_id);
+    meta.release_date = trim_opt(&patch.release_date);
+    meta.rating = patch.rating;
+    meta.tags = trim_list(&patch.tags);
+    meta.creators = MetadataCreators {
+        illust_by: trim_list(&patch.creators.illust_by),
+        scenario_by: trim_list(&patch.creators.scenario_by),
+        voice_by: trim_list(&patch.creators.voice_by),
+        music_by: trim_list(&patch.creators.music_by),
+    };
+    meta.details = patch
+        .details
+        .iter()
+        .map(|sec| MetadataDetailSection {
+            heading: trim_opt(&sec.heading),
+            body: sec.body.clone(),
+            images: sec.images.clone(),
+        })
+        .collect();
+    meta.changelog = patch
+        .changelog
+        .iter()
+        .map(|item| MetadataChangelogItem {
+            version: trim_opt(&item.version),
+            date: trim_opt(&item.date),
+            body: item.body.clone(),
+        })
+        .collect();
+    meta.updated_at = Db::now();
+
+    save_game_metadata(conn, &meta)?;
+
+    // save_game_metadata 用 COALESCE 同步 games，这里显式覆盖以支持清空编号
+    conn.execute(
+        "UPDATE games SET display_name=?1, game_code=?2, updated_at=?3 WHERE id=?4",
+        params![title, meta.workno, meta.updated_at, game_id],
+    )?;
+
+    Ok(meta)
+}
+
+/// 把用户选到的本地图片复制进 SakuMeta 详情配图目录，返回落盘后的绝对路径
+pub fn import_detail_image(repo_id: i64, game_uuid: &str, source: &Path) -> AppResult<String> {
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !DETAIL_IMAGE_EXTS.contains(&ext.as_str()) {
+        return Err(AppError::InvalidInput(format!(
+            "不支持的图片格式：{ext}（仅支持 jpg / png / webp / gif / bmp）"
+        )));
+    }
+    if !source.is_file() {
+        return Err(AppError::InvalidInput(format!(
+            "图片不存在：{}",
+            source.to_string_lossy()
+        )));
+    }
+    let dir = game_meta_dir(repo_id, game_uuid)?.join(DETAIL_IMAGE_DIR);
+    fs::create_dir_all(scanner::extend_path(&dir))?;
+    let dest = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
+    fs::copy(scanner::extend_path(source), scanner::extend_path(&dest))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+/// 清理详情配图目录里不再被引用的文件；目录外的文件绝不动
+pub fn cleanup_unused_detail_images(repo_id: i64, game_uuid: &str, keep: &HashSet<String>) -> usize {
+    let Ok(base) = game_meta_dir(repo_id, game_uuid) else {
+        return 0;
+    };
+    let dir = base.join(DETAIL_IMAGE_DIR);
+    if !dir.exists() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(scanner::extend_path(&dir)) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if keep.contains(&path.to_string_lossy().to_string()) {
+            continue;
+        }
+        if fs::remove_file(scanner::extend_path(&path)).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 fn file_intact(path: &Option<String>) -> bool {
     path.as_ref()
         .map(|p| fs::metadata(scanner::extend_path(Path::new(p))).map(|m| m.len() > 0).unwrap_or(false))
@@ -2267,5 +2416,145 @@ mod tests {
         assert_eq!(items[0].body, "Ver1.10:シーン追加(+9シーン)");
         assert_eq!(items[1].version.as_deref(), Some("誤字脱字修正 / 不具合修正"));
         assert_eq!(items[1].body, "誤字修正\n進行不能修正");
+    }
+
+    fn temp_db(tag: &str) -> (Db, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "sakugame_meta_{}_{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.db");
+        (Db::open(&path).expect("open db"), dir)
+    }
+
+    fn seed_game(db: &Db) -> i64 {
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO repositories(name, relative_root, created_at) VALUES('r', 'Game', 'now')",
+                [],
+            )?;
+            let repo_id = c.last_insert_rowid();
+            c.execute(
+                "INSERT INTO games(repository_id, relative_path, layout, display_name, game_code,
+                    size_bytes, status, created_at, updated_at)
+                 VALUES(?1, 'RJ00000001', 'standard', '扫描名', 'RJ00000001', 0, 'ok', 'now', 'now')",
+                params![repo_id],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn test_apply_manual_patch_creates_and_syncs() {
+        let (db, dir) = temp_db("patch_create");
+        let game_id = seed_game(&db);
+
+        let patch = GameMetadataPatch {
+            title: Some("  手动标题  ".into()),
+            workno: Some("RJ00000002".into()),
+            work_type: Some("冒险".into()),
+            age_category: Some("全年龄".into()),
+            tags: vec!["RPG".into(), " RPG ".into(), "".into()],
+            details: vec![MetadataDetailSection {
+                heading: Some("■あらすじ".into()),
+                body: "正文".into(),
+                images: vec![MetadataImageAsset {
+                    url: String::new(),
+                    local_path: Some("C:/meta/x.png".into()),
+                }],
+            }],
+            changelog: vec![MetadataChangelogItem {
+                version: Some("Ver1.1".into()),
+                date: Some("2026-01-31".into()),
+                body: "追加".into(),
+            }],
+            ..Default::default()
+        };
+
+        let meta = db
+            .with(|c| {
+                let tx = c.unchecked_transaction()?;
+                let meta = apply_manual_patch(&tx, game_id, &patch)?;
+                tx.commit()?;
+                Ok(meta)
+            })
+            .unwrap();
+
+        assert_eq!(meta.source, "manual");
+        assert_eq!(meta.title.as_deref(), Some("手动标题"));
+        assert_eq!(meta.workno.as_deref(), Some("RJ00000002"));
+        // 空白与重复标签被规整
+        assert_eq!(meta.tags, vec!["RPG".to_string()]);
+        assert_eq!(meta.details.len(), 1);
+        assert_eq!(meta.details[0].images.len(), 1);
+
+        // games 表同步：标题 / 编号
+        let (name, code): (String, Option<String>) = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT display_name, game_code FROM games WHERE id=?1",
+                    params![game_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(name, "手动标题");
+        assert_eq!(code.as_deref(), Some("RJ00000002"));
+
+        // 再次读取与写入内容一致
+        let loaded = db
+            .with(|c| load_game_metadata(c, game_id))
+            .unwrap()
+            .expect("metadata persisted");
+        assert_eq!(loaded.details[0].body, "正文");
+        assert_eq!(loaded.changelog.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_apply_manual_patch_clears_code_and_rejects_empty_title() {
+        let (db, dir) = temp_db("patch_clear");
+        let game_id = seed_game(&db);
+
+        let patch = GameMetadataPatch {
+            title: Some("新名".into()),
+            workno: None,
+            ..Default::default()
+        };
+        db.with_mut(|c| {
+            let tx = c.transaction()?;
+            apply_manual_patch(&tx, game_id, &patch)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 清空编号会写到 NULL（不走 COALESCE 保留旧值）
+        let code: Option<String> = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT game_code FROM games WHERE id=?1",
+                    params![game_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert!(code.is_none());
+
+        let bad = GameMetadataPatch {
+            title: Some("   ".into()),
+            ..Default::default()
+        };
+        let err = db
+            .with(|c| apply_manual_patch(c, game_id, &bad))
+            .unwrap_err();
+        assert!(matches!(err, AppError::InvalidInput(_)));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

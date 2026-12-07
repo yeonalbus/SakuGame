@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, errorText, formatBytes } from "../api";
 import { askConfirm } from "../confirm";
@@ -7,6 +8,7 @@ import type {
   AlterSummary,
   ExeCandidate,
   GameDetail,
+  GameMetadataPatch,
   GameVersionRow,
   VersionState,
 } from "../types";
@@ -25,6 +27,10 @@ const emit = defineEmits<{
   toast: [text: string, error?: boolean];
 }>();
 
+// ---------------------------------------------------------------------------
+// 类型
+// ---------------------------------------------------------------------------
+
 interface VerDraft {
   name: string;
   note: string;
@@ -40,8 +46,54 @@ interface NewVersionDraft {
   scanning: boolean;
 }
 
-const titleDraft = ref("");
-const codeDraft = ref("");
+interface DetailImageDraft {
+  url: string;
+  localPath: string | null;
+}
+
+interface DetailSectionDraft {
+  heading: string;
+  body: string;
+  images: DetailImageDraft[];
+  open: boolean;
+}
+
+interface ChangelogDraft {
+  version: string;
+  date: string;
+  body: string;
+}
+
+interface MetaForm {
+  workno: string;
+  title: string;
+  workType: string;
+  ageCategory: string;
+  seriesName: string;
+  makerName: string;
+  makerId: string;
+  releaseDate: string;
+  rating: string;
+  tags: string[];
+  illust: string;
+  scenario: string;
+  voice: string;
+  music: string;
+  details: DetailSectionDraft[];
+  changelog: ChangelogDraft[];
+}
+
+type MetaTab = "version" | "basic" | "details";
+
+const IMAGE_EXTS = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
+
+// ---------------------------------------------------------------------------
+// 状态
+// ---------------------------------------------------------------------------
+
+const activeMtab = ref<MetaTab>("version");
+const detailSub = ref<"detail" | "changelog">("detail");
+
 const drafts = ref<Record<number, VerDraft>>({});
 const activeKey = ref("");
 const newDraft = ref<NewVersionDraft | null>(null);
@@ -53,6 +105,9 @@ const alters = ref<Record<number, AlterSummary>>({});
 const deepOpen = ref(false);
 const deepCandidates = ref<ExeCandidate[]>([]);
 const deepBusy = ref(false);
+
+const metaDraft = ref<MetaForm>(emptyMetaForm());
+const metaSnapshot = ref("");
 
 const versions = computed(() => props.detail.versions);
 
@@ -77,10 +132,8 @@ const selectOptions = computed(() =>
   })),
 );
 
-const dirty = computed(() => {
+const versionDirty = computed(() => {
   if (newDraft.value) return true;
-  if (titleDraft.value.trim() !== props.detail.display_name) return true;
-  if ((codeDraft.value.trim() || null) !== (props.detail.game_code ?? null)) return true;
   for (const v of versions.value) {
     const d = drafts.value[v.id];
     if (!d) continue;
@@ -93,8 +146,172 @@ const dirty = computed(() => {
   return false;
 });
 
+const metaDirty = computed(() => serializeMeta(metaDraft.value) !== metaSnapshot.value);
+const dirty = computed(() => versionDirty.value || metaDirty.value);
+
 // ---------------------------------------------------------------------------
-// 状态文案
+// 元数据表单
+// ---------------------------------------------------------------------------
+
+function emptyMetaForm(): MetaForm {
+  return {
+    workno: "",
+    title: "",
+    workType: "",
+    ageCategory: "",
+    seriesName: "",
+    makerName: "",
+    makerId: "",
+    releaseDate: "",
+    rating: "",
+    tags: [],
+    illust: "",
+    scenario: "",
+    voice: "",
+    music: "",
+    details: [],
+    changelog: [],
+  };
+}
+
+function buildMetaForm(): MetaForm {
+  const m = props.detail.metadata;
+  const base = emptyMetaForm();
+  if (!m) {
+    base.title = props.detail.display_name;
+    base.workno = props.detail.game_code ?? "";
+    return base;
+  }
+  base.workno = m.workno ?? props.detail.game_code ?? "";
+  base.title = m.title ?? props.detail.display_name;
+  base.workType = m.work_type ?? "";
+  base.ageCategory = m.age_category ?? "";
+  base.seriesName = m.series_name ?? "";
+  base.makerName = m.maker_name ?? "";
+  base.makerId = m.maker_id ?? "";
+  base.releaseDate = m.release_date ?? "";
+  base.rating = m.rating === null || m.rating === undefined ? "" : String(m.rating);
+  base.tags = [...m.tags];
+  base.illust = m.creators.illust_by.join(" / ");
+  base.scenario = m.creators.scenario_by.join(" / ");
+  base.voice = m.creators.voice_by.join(" / ");
+  base.music = m.creators.music_by.join(" / ");
+  base.details = m.details.map((sec, idx) => ({
+    heading: sec.heading ?? "",
+    body: sec.body,
+    images: sec.images.map((im) => ({ url: im.url, localPath: im.local_path })),
+    open: idx === 0,
+  }));
+  base.changelog = m.changelog.map((c) => ({
+    version: c.version ?? "",
+    date: c.date ?? "",
+    body: c.body,
+  }));
+  return base;
+}
+
+/** 参与脏比较的序列化（排除手风琴展开态） */
+function serializeMeta(form: MetaForm): string {
+  return JSON.stringify({
+    ...form,
+    details: form.details.map((d) => ({ heading: d.heading, body: d.body, images: d.images })),
+  });
+}
+
+function resetMetaForm() {
+  metaDraft.value = buildMetaForm();
+  metaSnapshot.value = serializeMeta(metaDraft.value);
+}
+
+function splitList(text: string): string[] {
+  return text
+    .split("/")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function onTagEnter(e: KeyboardEvent) {
+  const el = e.target as HTMLInputElement;
+  const value = el.value.trim();
+  if (value && !metaDraft.value.tags.includes(value)) {
+    metaDraft.value.tags.push(value);
+  }
+  el.value = "";
+}
+
+function removeTag(index: number) {
+  metaDraft.value.tags.splice(index, 1);
+}
+
+// ---------------------------------------------------------------------------
+// 详情段落 / 更新日志
+// ---------------------------------------------------------------------------
+
+function preview(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat || "（暂无正文）";
+}
+
+function toggleAllDetails(open: boolean) {
+  metaDraft.value.details.forEach((d) => {
+    d.open = open;
+  });
+}
+
+function moveDetail(index: number, delta: number) {
+  const list = metaDraft.value.details;
+  const target = index + delta;
+  if (target < 0 || target >= list.length) return;
+  const [item] = list.splice(index, 1);
+  list.splice(target, 0, item);
+}
+
+function removeDetail(index: number) {
+  metaDraft.value.details.splice(index, 1);
+}
+
+function addDetailBlock() {
+  metaDraft.value.details.push({ heading: "", body: "", images: [], open: true });
+  detailSub.value = "detail";
+}
+
+function addChangelogBlock() {
+  metaDraft.value.changelog.unshift({ version: "", date: "", body: "" });
+  detailSub.value = "changelog";
+}
+
+function imgSrc(im: DetailImageDraft): string {
+  if (im.localPath) return convertFileSrc(im.localPath);
+  return im.url;
+}
+
+async function addDetailImg(index: number) {
+  const sec = metaDraft.value.details[index];
+  if (!sec) return;
+  try {
+    const picked = await openDialog({
+      multiple: false,
+      title: "选择段落配图",
+      filters: [{ name: "图片", extensions: IMAGE_EXTS }],
+    });
+    if (typeof picked !== "string") return;
+    const localPath = await api.importGameMetaImage(props.detail.id, picked);
+    sec.images.push({ url: "", localPath });
+    sec.open = true;
+    emit("toast", "配图已导入（保存更改后生效）");
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
+function removeDetailImg(sectionIndex: number, imageIndex: number) {
+  const sec = metaDraft.value.details[sectionIndex];
+  if (!sec) return;
+  sec.images.splice(imageIndex, 1);
+}
+
+// ---------------------------------------------------------------------------
+// 版本状态文案
 // ---------------------------------------------------------------------------
 
 function taskOf(v: GameVersionRow) {
@@ -172,13 +389,14 @@ function initialKey(): string {
 }
 
 function resetFromDetail() {
-  titleDraft.value = props.detail.display_name;
-  codeDraft.value = props.detail.game_code ?? "";
+  activeMtab.value = "version";
+  detailSub.value = "detail";
   drafts.value = buildDrafts();
   newDraft.value = null;
   activeKey.value = initialKey();
   alters.value = {};
   deepOpen.value = false;
+  resetMetaForm();
   void reloadStates();
   if (activeVersion.value) void loadAlter(activeVersion.value.id);
 }
@@ -372,14 +590,55 @@ async function browseUserPath() {
 // 保存 / 关闭
 // ---------------------------------------------------------------------------
 
-async function saveAll() {
-  if (saving.value) return;
-  const title = titleDraft.value.trim();
+async function saveMeta() {
+  const form = metaDraft.value;
+  const title = form.title.trim();
   if (!title) {
     emit("toast", "作品标题不能为空", true);
-    return;
+    throw new Error("invalid");
   }
-  const code = codeDraft.value.trim() || null;
+  let rating: number | null = null;
+  if (form.rating.trim()) {
+    const parsed = Number(form.rating.trim());
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 5) {
+      emit("toast", "精确评分需在 0 ~ 5 之间", true);
+      throw new Error("invalid");
+    }
+    rating = parsed;
+  }
+  const patch: GameMetadataPatch = {
+    title,
+    workno: form.workno.trim() || null,
+    work_type: form.workType.trim() || null,
+    age_category: form.ageCategory.trim() || null,
+    series_name: form.seriesName.trim() || null,
+    maker_name: form.makerName.trim() || null,
+    maker_id: form.makerId.trim() || null,
+    release_date: form.releaseDate.trim() || null,
+    rating,
+    tags: form.tags,
+    creators: {
+      illust_by: splitList(form.illust),
+      scenario_by: splitList(form.scenario),
+      voice_by: splitList(form.voice),
+      music_by: splitList(form.music),
+    },
+    details: form.details.map((sec) => ({
+      heading: sec.heading.trim() || null,
+      body: sec.body,
+      images: sec.images.map((im) => ({ url: im.url, local_path: im.localPath })),
+    })),
+    changelog: form.changelog.map((c) => ({
+      version: c.version.trim() || null,
+      date: c.date.trim() || null,
+      body: c.body,
+    })),
+  };
+  await api.updateGameMetadata(props.detail.id, patch);
+}
+
+async function saveAll() {
+  if (saving.value) return;
   const nd = newDraft.value;
   if (nd) {
     if (!nd.relPath.trim()) {
@@ -394,8 +653,8 @@ async function saveAll() {
 
   saving.value = true;
   try {
-    if (title !== props.detail.display_name || code !== (props.detail.game_code ?? null)) {
-      await api.updateGame(props.detail.id, title, code, props.detail.cover_path);
+    if (metaDirty.value) {
+      await saveMeta();
     }
 
     if (nd && nd.selected) {
@@ -425,8 +684,13 @@ async function saveAll() {
     }
 
     newDraft.value = null;
-    emit("saved", nd ? "新建版本与档案配置已保存" : "档案与版本配置已保存");
+    const parts: string[] = [];
+    if (metaDirty.value) parts.push("档案元数据");
+    if (nd) parts.push("新建版本");
+    if (versionDirty.value) parts.push("版本配置");
+    emit("saved", parts.length ? `已保存：${parts.join(" / ")}` : "没有需要保存的更改");
   } catch (e) {
+    if (e instanceof Error && e.message === "invalid") return;
     emit("toast", errorText(e), true);
   } finally {
     saving.value = false;
@@ -454,234 +718,459 @@ async function requestClose() {
         <div class="earc-head-text">
           <h2 class="earc-title">编辑档案</h2>
           <div class="earc-sub">
-            <span class="earc-code-chip" :class="{ 'is-empty': !(codeDraft || detail.game_code) }">
-              {{ codeDraft || detail.game_code || "未知/暂无" }}
+            <span class="earc-code-chip" :class="{ 'is-empty': !metaDraft.workno }">
+              {{ metaDraft.workno || "未知/暂无" }}
             </span>
-            <span class="earc-sub-title">{{ titleDraft || detail.display_name }}</span>
+            <span class="earc-sub-title">{{ metaDraft.title || detail.display_name }}</span>
+            <span v-if="metaDirty" class="earc-edit-dot" title="基础信息有未保存的更改">●</span>
           </div>
         </div>
         <button class="earc-close" title="关闭" @click="requestClose">×</button>
       </div>
 
+      <!-- 顶层 3 个页签 -->
+      <div class="earc-tabs">
+        <button
+          class="earc-mtab"
+          :class="{ active: activeMtab === 'version' }"
+          @click="activeMtab = 'version'"
+        >
+          版本管理（{{ versions.length }}）
+        </button>
+        <button
+          class="earc-mtab"
+          :class="{ active: activeMtab === 'basic' }"
+          @click="activeMtab = 'basic'"
+        >
+          基础信息
+        </button>
+        <button
+          class="earc-mtab"
+          :class="{ active: activeMtab === 'details' }"
+          @click="activeMtab = 'details'"
+        >
+          详情与日志
+        </button>
+        <span class="earc-mtab-hint">
+          {{ detail.metadata ? `元数据来源：${detail.metadata.source}` : "尚未下载元数据（可手动填写）" }}
+        </span>
+      </div>
+
       <div class="earc-body">
-        <!-- 档案基本信息（本批仅编号 / 标题；基础信息页签随下一批补全） -->
-        <div class="earc-grid2">
-          <div>
-            <label class="earc-label">作品编号</label>
-            <input v-model="codeDraft" class="mono" placeholder="例如 RJ01522194" />
-          </div>
-          <div>
-            <label class="earc-label">作品标题</label>
-            <input v-model="titleDraft" placeholder="作品显示名（详情页与列表同步）" />
-            <div
-              v-if="detail.metadata?.title && detail.metadata.title !== titleDraft.trim()"
-              class="faint earc-tip"
-            >
-              详情页当前显示 DLsite 原标题「{{ detail.metadata.title }}」；
-              该字段与元数据标题的双向同步随「基础信息」页签接入
-            </div>
-          </div>
-        </div>
-
-        <div class="earc-sec-head">
-          <span class="earc-sec-title">版本管理（{{ versions.length }}）</span>
-          <div class="earc-sec-actions">
-            <button class="sm" @click="startNewDraft">＋ 新建版本</button>
-            <button class="sm danger" :disabled="!activeVersion" @click="deleteActiveVersion">
-              🗑 删除版本
-            </button>
-          </div>
-        </div>
-
-        <div class="earc-ver-switch">
-          <span class="faint">当前版本：</span>
-          <select v-model="activeKey">
-            <option v-for="o in selectOptions" :key="o.key" :value="o.key">{{ o.label }}</option>
-            <option v-if="newDraft" value="new">新建版本（草稿 · 未保存）</option>
-          </select>
-        </div>
-
-        <!-- 已有版本表单 -->
-        <template v-if="activeVersion && activeDraft">
-          <div class="earc-grid2">
-            <div>
-              <label class="earc-label">版本名称</label>
-              <input v-model="activeDraft.name" placeholder="版本显示名" />
-            </div>
-            <div>
-              <label class="earc-label">备注</label>
-              <input v-model="activeDraft.note" placeholder="例如：已打 1.20 汉化补丁" />
-            </div>
-
-            <div>
-              <div class="earc-label-row">
-                <span class="earc-label">启动项</span>
-                <button class="xs" :disabled="deepBusy" @click="toggleDeepPanel">
-                  ＋ 指定可执行文件
-                </button>
-              </div>
-              <div class="earc-exe-box">
-                <label
-                  v-for="e in activeVersion.executables"
-                  :key="e.id"
-                  class="earc-exe-item"
-                  :class="{ selected: activeDraft.exeId === e.id, disabled: e.invalid }"
-                >
-                  <input
-                    v-model="activeDraft.exeId"
-                    type="radio"
-                    :value="e.id"
-                    :disabled="e.invalid"
-                  />
-                  <span class="earc-exe-name mono">{{ e.file_name }}</span>
-                  <span class="earc-exe-path" :title="exeSubPath(e)">{{ exeSubPath(e) }}</span>
-                  <span v-if="e.source === 'manual'" class="tag">手动</span>
-                  <span v-if="e.invalid" class="tag off">失效</span>
-                </label>
-                <div v-if="activeVersion.executables.length === 0" class="earc-empty-guide">
-                  未识别到可执行文件。<br />
-                  可点击右上角「＋ 指定可执行文件」手工指定。
-                </div>
-
-                <div v-if="deepOpen" class="earc-deep-box">
-                  <div class="earc-deep-head">
-                    <span>更深层可执行文件候选（{{ deepCandidates.length }}）</span>
-                    <button class="xs" @click="deepOpen = false">收起</button>
-                  </div>
-                  <button
-                    v-for="c in deepCandidates"
-                    :key="c.relative_path"
-                    class="earc-deep-item"
-                    :disabled="deepBusy"
-                    @click="chooseDeepExe(c)"
-                  >
-                    <span class="mono">{{ c.file_name }}</span>
-                    <span class="earc-deep-path" :title="c.relative_path">{{ c.relative_path }}</span>
-                  </button>
-                  <div v-if="deepCandidates.length === 0" class="faint">没有可指定的候选</div>
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <label class="earc-label">版本状态与路径（只读）</label>
-              <div class="earc-info-card">
-                <div class="earc-info-row">
-                  <span class="k">所在位置</span>
-                  <span class="v">
-                    <span class="tag" :class="isCached(activeVersion) ? 'ok' : 'off'">
-                      {{ positionLabel(activeVersion) }}
-                    </span>
-                  </span>
-                </div>
-                <div class="earc-info-row">
-                  <span class="k">占用体积</span>
-                  <span class="v mono">{{ formatBytes(activeVersion.size_bytes) }}</span>
-                </div>
-                <div class="earc-info-row">
-                  <span class="k">相对路径</span>
-                  <span class="v mono" :title="activeVersion.relative_path">
-                    {{ activeVersion.relative_path }}
-                  </span>
-                </div>
-                <div class="earc-info-row">
-                  <span class="k">变更组锚点</span>
-                  <span class="v">{{ anchorStateText(activeAlter) }}</span>
-                </div>
-                <div class="earc-info-row">
-                  <span class="k">基线</span>
-                  <span class="v">{{ activeAlter?.baseline_ready ? "已建立" : "未建立" }}</span>
-                </div>
-                <div class="earc-info-row">
-                  <span class="k">变更组</span>
-                  <span class="v">
-                    BG {{ activeAlter?.bg_count ?? 0 }} · UD {{ activeAlter?.ud_count ?? 0 }} ·
-                    {{ formatBytes(activeAlter?.bytes ?? 0) }}
-                  </span>
-                </div>
-                <div v-if="activeVersion.status === 'missing'" class="earc-info-row">
-                  <span class="k">目录状态</span>
-                  <span class="v">仓库中已缺失</span>
-                </div>
-              </div>
+        <!-- ==================== 页签 1：版本管理 ==================== -->
+        <template v-if="activeMtab === 'version'">
+          <div class="earc-sec-head">
+            <span class="earc-sec-title">版本管理</span>
+            <div class="earc-sec-actions">
+              <button class="sm" @click="startNewDraft">＋ 新建版本</button>
+              <button class="sm danger" :disabled="!activeVersion" @click="deleteActiveVersion">
+                🗑 删除版本
+              </button>
             </div>
           </div>
 
-          <div class="earc-full">
-            <div class="earc-label-row">
-              <span class="earc-label">
-                用户路径（存档 / 配置文件目录，用于跨版本注入与回写）
-              </span>
-              <span class="tag" :class="activeDraft.userPath.trim() ? 'ok' : 'off'">
-                {{ activeDraft.userPath.trim() ? "已配置" : "未配置" }}
-              </span>
-            </div>
-            <div class="earc-path-row">
-              <input
-                v-model="activeDraft.userPath"
-                class="mono"
-                placeholder="未配置用户路径（例如 C:\Users\...\Saved Games\GameName）"
-              />
-              <button @click="browseUserPath">浏览…</button>
-            </div>
-            <div class="faint earc-tip">
-              用户目录状态：{{ userPathStateText(activeAlter) }} ·
-              搬运时注入变更组、移出缓存时回写存档都需要它
-            </div>
+          <div class="earc-ver-switch">
+            <span class="faint">当前版本：</span>
+            <select v-model="activeKey">
+              <option v-for="o in selectOptions" :key="o.key" :value="o.key">{{ o.label }}</option>
+              <option v-if="newDraft" value="new">新建版本（草稿 · 未保存）</option>
+            </select>
           </div>
-        </template>
 
-        <!-- 新建版本草稿 -->
-        <template v-else-if="newDraft">
-          <div class="earc-draft-card">
+          <template v-if="activeVersion && activeDraft">
             <div class="earc-grid2">
               <div>
                 <label class="earc-label">版本名称</label>
-                <input v-model="newDraft.name" placeholder="留空则用目录名" />
+                <input v-model="activeDraft.name" placeholder="版本显示名" />
               </div>
               <div>
-                <label class="earc-label">版本目录（相对仓库根，新建必填）</label>
-                <div class="earc-path-row">
-                  <input
-                    v-model="newDraft.relPath"
-                    class="mono"
-                    placeholder="例如 RJ01522194/ExtraPatch"
-                  />
-                  <button :disabled="newDraft.scanning" @click="scanNewDraft">
-                    {{ newDraft.scanning ? "扫描中…" : "扫描可执行文件" }}
+                <label class="earc-label">备注</label>
+                <input v-model="activeDraft.note" placeholder="例如：已打 1.20 汉化补丁" />
+              </div>
+
+              <div>
+                <div class="earc-label-row">
+                  <span class="earc-label">启动项</span>
+                  <button class="xs" :disabled="deepBusy" @click="toggleDeepPanel">
+                    ＋ 指定可执行文件
                   </button>
+                </div>
+                <div class="earc-exe-box">
+                  <label
+                    v-for="e in activeVersion.executables"
+                    :key="e.id"
+                    class="earc-exe-item"
+                    :class="{ selected: activeDraft.exeId === e.id, disabled: e.invalid }"
+                  >
+                    <input
+                      v-model="activeDraft.exeId"
+                      type="radio"
+                      :value="e.id"
+                      :disabled="e.invalid"
+                    />
+                    <span class="earc-exe-name mono">{{ e.file_name }}</span>
+                    <span class="earc-exe-path" :title="exeSubPath(e)">{{ exeSubPath(e) }}</span>
+                    <span v-if="e.source === 'manual'" class="tag">手动</span>
+                    <span v-if="e.invalid" class="tag off">失效</span>
+                  </label>
+                  <div v-if="activeVersion.executables.length === 0" class="earc-empty-guide">
+                    未识别到可执行文件。<br />
+                    可点击右上角「＋ 指定可执行文件」手工指定。
+                  </div>
+
+                  <div v-if="deepOpen" class="earc-deep-box">
+                    <div class="earc-deep-head">
+                      <span>更深层可执行文件候选（{{ deepCandidates.length }}）</span>
+                      <button class="xs" @click="deepOpen = false">收起</button>
+                    </div>
+                    <button
+                      v-for="c in deepCandidates"
+                      :key="c.relative_path"
+                      class="earc-deep-item"
+                      :disabled="deepBusy"
+                      @click="chooseDeepExe(c)"
+                    >
+                      <span class="mono">{{ c.file_name }}</span>
+                      <span class="earc-deep-path" :title="c.relative_path">{{ c.relative_path }}</span>
+                    </button>
+                    <div v-if="deepCandidates.length === 0" class="faint">没有可指定的候选</div>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label class="earc-label">版本状态与路径（只读）</label>
+                <div class="earc-info-card">
+                  <div class="earc-info-row">
+                    <span class="k">所在位置</span>
+                    <span class="v">
+                      <span class="tag" :class="isCached(activeVersion) ? 'ok' : 'off'">
+                        {{ positionLabel(activeVersion) }}
+                      </span>
+                    </span>
+                  </div>
+                  <div class="earc-info-row">
+                    <span class="k">占用体积</span>
+                    <span class="v mono">{{ formatBytes(activeVersion.size_bytes) }}</span>
+                  </div>
+                  <div class="earc-info-row">
+                    <span class="k">相对路径</span>
+                    <span class="v mono" :title="activeVersion.relative_path">
+                      {{ activeVersion.relative_path }}
+                    </span>
+                  </div>
+                  <div class="earc-info-row">
+                    <span class="k">变更组锚点</span>
+                    <span class="v">{{ anchorStateText(activeAlter) }}</span>
+                  </div>
+                  <div class="earc-info-row">
+                    <span class="k">基线</span>
+                    <span class="v">{{ activeAlter?.baseline_ready ? "已建立" : "未建立" }}</span>
+                  </div>
+                  <div class="earc-info-row">
+                    <span class="k">变更组</span>
+                    <span class="v">
+                      BG {{ activeAlter?.bg_count ?? 0 }} · UD {{ activeAlter?.ud_count ?? 0 }} ·
+                      {{ formatBytes(activeAlter?.bytes ?? 0) }}
+                    </span>
+                  </div>
+                  <div v-if="activeVersion.status === 'missing'" class="earc-info-row">
+                    <span class="k">目录状态</span>
+                    <span class="v">仓库中已缺失</span>
+                  </div>
                 </div>
               </div>
             </div>
 
-            <div class="earc-label">启动项（扫描后在下方选择）</div>
-            <div class="earc-exe-box">
-              <label
-                v-for="c in newDraft.exes"
-                :key="c.relative_path"
-                class="earc-exe-item"
-                :class="{ selected: newDraft.selected === c.relative_path }"
-              >
-                <input v-model="newDraft.selected" type="radio" :value="c.relative_path" />
-                <span class="earc-exe-name mono">{{ c.file_name }}</span>
-                <span class="earc-exe-path" :title="c.relative_path">{{ c.relative_path }}</span>
+            <div class="earc-full">
+              <div class="earc-label-row">
+                <span class="earc-label">
+                  用户路径（存档 / 配置文件目录，用于跨版本注入与回写）
+                </span>
+                <span class="tag" :class="activeDraft.userPath.trim() ? 'ok' : 'off'">
+                  {{ activeDraft.userPath.trim() ? "已配置" : "未配置" }}
+                </span>
+              </div>
+              <div class="earc-path-row">
+                <input
+                  v-model="activeDraft.userPath"
+                  class="mono"
+                  placeholder="未配置用户路径（例如 C:\Users\...\Saved Games\GameName）"
+                />
+                <button @click="browseUserPath">浏览…</button>
+              </div>
+              <div class="faint earc-tip">
+                用户目录状态：{{ userPathStateText(activeAlter) }} ·
+                搬运时注入变更组、移出缓存时回写存档都需要它
+              </div>
+            </div>
+          </template>
+
+          <template v-else-if="newDraft">
+            <div class="earc-draft-card">
+              <div class="earc-grid2">
+                <div>
+                  <label class="earc-label">版本名称</label>
+                  <input v-model="newDraft.name" placeholder="留空则用目录名" />
+                </div>
+                <div>
+                  <label class="earc-label">版本目录（相对仓库根，新建必填）</label>
+                  <div class="earc-path-row">
+                    <input
+                      v-model="newDraft.relPath"
+                      class="mono"
+                      placeholder="例如 RJ01522194/ExtraPatch"
+                    />
+                    <button :disabled="newDraft.scanning" @click="scanNewDraft">
+                      {{ newDraft.scanning ? "扫描中…" : "扫描可执行文件" }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="earc-label">启动项（扫描后在下方选择）</div>
+              <div class="earc-exe-box">
+                <label
+                  v-for="c in newDraft.exes"
+                  :key="c.relative_path"
+                  class="earc-exe-item"
+                  :class="{ selected: newDraft.selected === c.relative_path }"
+                >
+                  <input v-model="newDraft.selected" type="radio" :value="c.relative_path" />
+                  <span class="earc-exe-name mono">{{ c.file_name }}</span>
+                  <span class="earc-exe-path" :title="c.relative_path">{{ c.relative_path }}</span>
+                </label>
+                <div v-if="newDraft.exes.length === 0" class="earc-empty-guide">
+                  先填写版本目录并点击「扫描可执行文件」，再于此处选择启动项；
+                  点右下角「保存更改」正式入库。
+                </div>
+              </div>
+
+              <div class="earc-draft-foot">
+                <span class="faint">草稿态：点「保存更改」才会写入数据库</span>
+                <button class="sm" @click="cancelNewDraft">放弃新建</button>
+              </div>
+            </div>
+          </template>
+
+          <div v-else class="earc-empty-guide">
+            未识别到版本。可点击上方「＋ 新建版本」手工指定版本目录与启动项。
+          </div>
+        </template>
+
+        <!-- ==================== 页签 2：基础信息 ==================== -->
+        <template v-else-if="activeMtab === 'basic'">
+          <div class="earc-grid2">
+            <div>
+              <label class="earc-label">作品编号</label>
+              <input v-model="metaDraft.workno" class="mono" placeholder="例如 RJ01522194" />
+            </div>
+            <div>
+              <label class="earc-label">作品标题</label>
+              <input v-model="metaDraft.title" placeholder="详情页与列表同步显示" />
+            </div>
+
+            <div>
+              <label class="earc-label">作品类型</label>
+              <input v-model="metaDraft.workType" placeholder="例如 角色扮演 / 冒险 ADV" />
+            </div>
+            <div>
+              <label class="earc-label">
+                <span>官方标签</span>
+                <span class="earc-label-sub">回车添加</span>
               </label>
-              <div v-if="newDraft.exes.length === 0" class="earc-empty-guide">
-                先填写版本目录并点击「扫描可执行文件」，再于此处选择启动项；
-                点右下角「保存更改」正式入库。
+              <div class="earc-tag-editor">
+                <span v-for="(t, i) in metaDraft.tags" :key="t" class="earc-tag-pill">
+                  {{ t }}
+                  <button title="移除" @click="removeTag(i)">×</button>
+                </span>
+                <input
+                  class="earc-tag-input"
+                  placeholder="+ 输入标签回车"
+                  @keydown.enter.prevent="onTagEnter"
+                />
               </div>
             </div>
 
-            <div class="earc-draft-foot">
-              <span class="faint">草稿态：点「保存更改」才会写入数据库</span>
-              <button class="sm" @click="cancelNewDraft">放弃新建</button>
+            <div>
+              <label class="earc-label">年龄分级</label>
+              <input
+                v-model="metaDraft.ageCategory"
+                list="earc-age-options"
+                placeholder="如 R18 / 全年龄（可直接输入）"
+              />
+              <datalist id="earc-age-options">
+                <option value="R18" />
+                <option value="R15" />
+                <option value="全年龄" />
+                <option value="未分级" />
+              </datalist>
+            </div>
+            <div>
+              <label class="earc-label">所属系列名</label>
+              <input v-model="metaDraft.seriesName" placeholder="没有可留空" />
+            </div>
+
+            <div>
+              <label class="earc-label">社团 / 品牌名</label>
+              <input v-model="metaDraft.makerName" />
+            </div>
+            <div>
+              <label class="earc-label">社团 / 品牌 ID</label>
+              <input v-model="metaDraft.makerId" class="mono" />
+            </div>
+
+            <div>
+              <label class="earc-label">画师 / 原画</label>
+              <input v-model="metaDraft.illust" placeholder="多个用 / 分隔" />
+            </div>
+            <div>
+              <label class="earc-label">脚本</label>
+              <input v-model="metaDraft.scenario" placeholder="多个用 / 分隔" />
+            </div>
+
+            <div>
+              <label class="earc-label">声优</label>
+              <input v-model="metaDraft.voice" placeholder="多个用 / 分隔" />
+            </div>
+            <div>
+              <label class="earc-label">音乐</label>
+              <input v-model="metaDraft.music" placeholder="多个用 / 分隔" />
+            </div>
+
+            <div>
+              <label class="earc-label">发售日</label>
+              <input v-model="metaDraft.releaseDate" class="mono" placeholder="YYYY-MM-DD" />
+            </div>
+            <div>
+              <label class="earc-label">
+                <span>精确评分</span>
+                <span class="earc-label-sub">0.00 ~ 5.00</span>
+              </label>
+              <input v-model="metaDraft.rating" class="mono" placeholder="例如 4.51" />
             </div>
           </div>
         </template>
 
-        <div v-else class="earc-empty-guide">
-          未识别到版本。可点击上方「＋ 新建版本」手工指定版本目录与启动项。
-        </div>
+        <!-- ==================== 页签 3：详情与日志 ==================== -->
+        <template v-else>
+          <div class="earc-sub-bar">
+            <div class="earc-sub-tabs">
+              <button
+                class="earc-stab"
+                :class="{ active: detailSub === 'detail' }"
+                @click="detailSub = 'detail'"
+              >
+                详情介绍（{{ metaDraft.details.length }} 段）
+              </button>
+              <button
+                class="earc-stab"
+                :class="{ active: detailSub === 'changelog' }"
+                @click="detailSub = 'changelog'"
+              >
+                更新日志（{{ metaDraft.changelog.length }} 条）
+              </button>
+            </div>
+            <div class="earc-sub-actions">
+              <template v-if="detailSub === 'detail'">
+                <button class="sm" @click="toggleAllDetails(true)">全部展开</button>
+                <button class="sm" @click="toggleAllDetails(false)">全部收起</button>
+                <button class="sm primary" @click="addDetailBlock">＋ 添加段落</button>
+              </template>
+              <template v-else>
+                <button class="sm primary" @click="addChangelogBlock">＋ 添加更新记录</button>
+              </template>
+            </div>
+          </div>
+
+          <!-- 详情介绍：可折叠段落卡片 + 段落配图 -->
+          <div v-if="detailSub === 'detail'" class="earc-acc-list">
+            <div
+              v-for="(sec, i) in metaDraft.details"
+              :key="i"
+              class="earc-acc-card"
+              :class="{ 'is-open': sec.open }"
+            >
+              <div class="earc-acc-head" @click="sec.open = !sec.open">
+                <span class="earc-acc-caret">{{ sec.open ? "▾" : "▸" }}</span>
+                <span class="earc-acc-idx">#{{ i + 1 }}</span>
+                <span class="earc-acc-title" :class="{ 'is-empty': !sec.heading.trim() }">
+                  {{ sec.heading.trim() || "（无标题段落）" }}
+                </span>
+                <span class="earc-acc-preview">{{ preview(sec.body) }}</span>
+                <span v-if="sec.images.length > 0" class="earc-acc-img-badge">
+                  🖼 {{ sec.images.length }}图
+                </span>
+                <div class="earc-acc-ops" @click.stop>
+                  <button class="xs" :disabled="i === 0" @click="moveDetail(i, -1)">↑</button>
+                  <button
+                    class="xs"
+                    :disabled="i === metaDraft.details.length - 1"
+                    @click="moveDetail(i, 1)"
+                  >
+                    ↓
+                  </button>
+                  <button class="xs danger" @click="removeDetail(i)">删除</button>
+                </div>
+              </div>
+
+              <div v-if="sec.open" class="earc-acc-body">
+                <div>
+                  <label class="earc-label">段落小标题（可留空）</label>
+                  <input
+                    v-model="sec.heading"
+                    placeholder="例如：■あらすじ（留空表示无标题续接段落）"
+                  />
+                </div>
+                <div>
+                  <label class="earc-label">正文内容</label>
+                  <textarea v-model="sec.body" rows="4" placeholder="输入段落正文…" />
+                </div>
+                <div>
+                  <label class="earc-label">段落配图（随本段一起展示在详情介绍中）</label>
+                  <div class="earc-img-strip">
+                    <div
+                      v-for="(im, j) in sec.images"
+                      :key="j"
+                      class="earc-img-wrap"
+                      :title="im.localPath || im.url"
+                    >
+                      <img v-if="imgSrc(im)" :src="imgSrc(im)" alt="" />
+                      <div v-else class="earc-img-empty">无图</div>
+                      <button class="earc-img-del" title="移除配图" @click="removeDetailImg(i, j)">
+                        ×
+                      </button>
+                    </div>
+                    <button class="earc-img-add" @click="addDetailImg(i)">
+                      <span class="earc-img-add-plus">＋</span>
+                      <span>添加本地配图</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="metaDraft.details.length === 0" class="earc-empty-guide">
+              还没有详情段落。点右上角「＋ 添加段落」开始录入，或先到「下载元数据」抓取。
+            </div>
+          </div>
+
+          <!-- 更新日志 -->
+          <div v-else class="earc-clog-list">
+            <div v-for="(c, i) in metaDraft.changelog" :key="i" class="earc-clog-card">
+              <div class="earc-clog-head">
+                <input v-model="c.version" placeholder="版本或更新分类（如 Ver1.10 / 内容追加）" />
+                <input v-model="c.date" class="mono" placeholder="日期（如 2026-01-31）" />
+                <button class="sm danger" @click="metaDraft.changelog.splice(i, 1)">删除</button>
+              </div>
+              <textarea v-model="c.body" rows="2" placeholder="更新说明内容…" />
+            </div>
+
+            <div v-if="metaDraft.changelog.length === 0" class="earc-empty-guide">
+              还没有更新记录。点右上角「＋ 添加更新记录」开始录入。
+            </div>
+          </div>
+        </template>
       </div>
 
       <div class="earc-foot">

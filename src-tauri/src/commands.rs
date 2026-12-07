@@ -1,6 +1,7 @@
 //! Tauri 命令层：仓库配置、档案 / 版本读写、扫描控制、黑名单。
 //! 依据：DSPlans/MVPv1.1技术规格.md §7（行为细则）、§8（IPC 协议）
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,11 +18,11 @@ use crate::locator;
 use crate::metadata;
 use crate::models::{
     AlterRef, AlterSummary, BlocklistRow, CacheConfig, CacheUsage, ExecutableRow, ExeCandidate,
-    GameDetail, GameRow, GameVersionRow, LocatorKind, MetadataConflictChoice,
-    MetadataFetchOutcome, MetadataSearchItem, MissingGameRow, NetworkConfig, NewRepository,
-    RepositoryDeletePreview, RepositoryLocator, RepositoryRow, ScanPhase, ScanProgress, ScanScope,
-    ScanSummary, TransferPreflight, TransferTaskView, UnblockOutcome, VersionState,
-    VideoAvailability, WritebackCandidates,
+    GameDetail, GameMetadataPatch, GameRow, GameVersionRow, LocatorKind,
+    MetadataConflictChoice, MetadataFetchOutcome, MetadataSearchItem, MissingGameRow, NetworkConfig,
+    NewRepository, RepositoryDeletePreview, RepositoryLocator, RepositoryRow, ScanPhase,
+    ScanProgress, ScanScope, ScanSummary, TransferPreflight, TransferTaskView, UnblockOutcome,
+    VersionState, VideoAvailability, WritebackCandidates,
 };
 use crate::scanner::{self, ScanConfig, ScanControl};
 use crate::state::{ActiveScan, AppState, ScanSlot};
@@ -2121,4 +2122,70 @@ pub fn check_game_videos(
     game_id: i64,
 ) -> AppResult<Vec<VideoAvailability>> {
     metadata::check_game_videos(&state.db, game_id)
+}
+
+// ---------------------------------------------------------------------------
+// v0.3.0_2：编辑档案弹窗（手动元数据写入 / 详情配图导入）
+// ---------------------------------------------------------------------------
+
+/// 读取游戏所在的仓库与 game_uuid（缺失时补一个并写回）
+fn game_meta_identity(state: &State<'_, AppState>, game_id: i64) -> AppResult<(i64, String)> {
+    state.db.with(|conn| {
+        let (repository_id, uuid): (i64, Option<String>) = conn
+            .query_row(
+                "SELECT repository_id, game_uuid FROM games WHERE id=?1",
+                params![game_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or(AppError::GameNotFound(game_id))?;
+        let uuid = match uuid.filter(|u| !u.trim().is_empty()) {
+            Some(u) => u,
+            None => {
+                let created = uuid::Uuid::new_v4().to_string();
+                conn.execute(
+                    "UPDATE games SET game_uuid=?1 WHERE id=?2",
+                    params![created, game_id],
+                )?;
+                created
+            }
+        };
+        Ok((repository_id, uuid))
+    })
+}
+
+#[tauri::command]
+pub fn update_game_metadata(
+    state: State<'_, AppState>,
+    game_id: i64,
+    patch: GameMetadataPatch,
+) -> AppResult<()> {
+    let meta = state.db.with_mut(|conn| {
+        let tx = conn.transaction()?;
+        let meta = metadata::apply_manual_patch(&tx, game_id, &patch)?;
+        tx.commit()?;
+        Ok(meta)
+    })?;
+
+    // 详情配图：删除不再被引用的本地文件（限 detail_images 目录内）
+    let keep: HashSet<String> = meta
+        .details
+        .iter()
+        .flat_map(|sec| sec.images.iter())
+        .filter_map(|img| img.local_path.clone())
+        .collect();
+    if let Ok((repository_id, game_uuid)) = game_meta_identity(&state, game_id) {
+        let _ = metadata::cleanup_unused_detail_images(repository_id, &game_uuid, &keep);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn import_game_meta_image(
+    state: State<'_, AppState>,
+    game_id: i64,
+    source_path: String,
+) -> AppResult<String> {
+    let (repository_id, game_uuid) = game_meta_identity(&state, game_id)?;
+    metadata::import_detail_image(repository_id, &game_uuid, Path::new(&source_path))
 }

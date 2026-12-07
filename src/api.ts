@@ -8,6 +8,7 @@ import type {
   CacheUsage,
   ExeCandidate,
   GameDetail,
+  GameMetadataPatch,
   GameRow,
   MetadataConflictChoice,
   MetadataFetchOutcome,
@@ -150,6 +151,12 @@ export const api = {
     invoke<void>("cancel_metadata_conflict", { sessionId }),
   checkGameVideos: (gameId: number) =>
     invoke<VideoAvailability[]>("check_game_videos", { gameId }),
+
+  // ---- 编辑档案弹窗（v0.3.0_2）----
+  updateGameMetadata: (gameId: number, patch: GameMetadataPatch) =>
+    invoke<void>("update_game_metadata", { gameId, patch }),
+  importGameMetaImage: (gameId: number, sourcePath: string) =>
+    invoke<string>("import_game_meta_image", { gameId, sourcePath }),
 };
 
 export function onScanProgress(cb: (p: ScanProgress) => void): Promise<UnlistenFn> {

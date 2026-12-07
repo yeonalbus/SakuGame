@@ -380,6 +380,23 @@ export interface GameMetadata {
   updated_at: string;
 }
 
+/** 编辑档案弹窗提交的元数据补丁（v0.3.0_2）：只覆盖文字字段与段落，不含媒体资产 */
+export interface GameMetadataPatch {
+  title: string | null;
+  workno: string | null;
+  work_type: string | null;
+  age_category: string | null;
+  series_name: string | null;
+  maker_name: string | null;
+  maker_id: string | null;
+  release_date: string | null;
+  rating: number | null;
+  tags: string[];
+  creators: MetadataCreators;
+  details: MetadataDetailSection[];
+  changelog: MetadataChangelogItem[];
+}
+
 export interface MetadataConflictField {
   key: string;
   label: string;

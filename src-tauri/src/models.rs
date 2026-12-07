@@ -791,6 +791,31 @@ pub struct GameMetadata {
     pub updated_at: String,
 }
 
+/// 编辑档案弹窗提交的元数据补丁（v0.3.0_2）
+///
+/// 只覆盖用户可编辑的文字字段与段落；封面 / 缩略图 / 样本图 / 视频等媒体资产
+/// 不在补丁内，保存时沿用库中现有值，避免误清。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GameMetadataPatch {
+    pub title: Option<String>,
+    pub workno: Option<String>,
+    pub work_type: Option<String>,
+    pub age_category: Option<String>,
+    pub series_name: Option<String>,
+    pub maker_name: Option<String>,
+    pub maker_id: Option<String>,
+    pub release_date: Option<String>,
+    pub rating: Option<f64>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub creators: MetadataCreators,
+    #[serde(default)]
+    pub details: Vec<MetadataDetailSection>,
+    #[serde(default)]
+    pub changelog: Vec<MetadataChangelogItem>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MetadataConflictField {
     /// 字段键：workno / title / work_type / age_category / series_name / maker_name / maker_id /
