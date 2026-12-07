@@ -898,6 +898,184 @@ fn fetch_dlsite_revisions(client: &Client, site_id: &str, workno: &str) -> Vec<M
     all
 }
 
+// ---------------------------------------------------------------------------
+// Chobit 试看视频（DLsite 详情页 #chobit_trial_box 的动态嵌入源）
+// ---------------------------------------------------------------------------
+
+/// 规范化 Chobit 侧返回的媒体地址：补全协议相对（`//`）与站内相对路径（`/`）。
+fn normalize_chobit_media_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('\'').trim_matches('"');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let fixed = if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+        format!("https://chobit.cc{trimmed}")
+    } else {
+        fix_protocol_url(trimmed)
+    };
+    if fixed.starts_with("http://") || fixed.starts_with("https://") {
+        Some(fixed)
+    } else {
+        None
+    }
+}
+
+/// 校验 embed_url：必须为 https 且 host 为 `chobit.cc` 或其子域。
+fn is_chobit_embed_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    host == "chobit.cc" || host.ends_with(".chobit.cc")
+}
+
+/// 从 Chobit embed 页 HTML 解析最高画质的视频直链。
+///
+/// 选择顺序：`data-height` 最大 → 同高时带 `data-default` → 第一条有效 `<source>`
+/// → `meta[itemprop="contentUrl"]` 兜底。
+fn parse_chobit_embed_html(html: &str) -> Option<String> {
+    let doc = Html::parse_document(html);
+
+    let src_sel = Selector::parse("source[src]").ok()?;
+    let mut best: Option<((i64, bool), String)> = None;
+    for node in doc.select(&src_sel) {
+        let Some(raw) = node.value().attr("src") else {
+            continue;
+        };
+        let Some(url) = normalize_chobit_media_url(raw) else {
+            continue;
+        };
+        let type_is_video = node
+            .value()
+            .attr("type")
+            .map(|t| t.trim().to_ascii_lowercase().starts_with("video/"))
+            .unwrap_or(false);
+        let lower = url.to_ascii_lowercase();
+        let ext_is_video = lower.contains(".mp4") || lower.contains(".webm");
+        if !type_is_video && !ext_is_video {
+            continue;
+        }
+        let height = node
+            .value()
+            .attr("data-height")
+            .and_then(|h| h.trim().parse::<i64>().ok())
+            .unwrap_or(-1);
+        let has_default = node.value().attr("data-default").is_some();
+        let score = (height, has_default);
+        // 严格大于才替换：同分保留先出现的 <source>
+        best = match best {
+            None => Some((score, url)),
+            Some((cur, _)) if score > cur => Some((score, url)),
+            cur => cur,
+        };
+    }
+    if let Some((_, url)) = best {
+        return Some(url);
+    }
+
+    let meta_sel = Selector::parse("meta[itemprop=\"contentUrl\"]").ok()?;
+    doc.select(&meta_sel)
+        .find_map(|n| n.value().attr("content"))
+        .and_then(normalize_chobit_media_url)
+}
+
+/// 从 Chobit 官方试看服务抓取该作品的视频直链。
+///
+/// 仅接受 `file_type == "video"`（音声作品的 audio 试听必须排除）。
+/// 任何网络错误、非 200、解析失败均不报错、不阻断主元数据抓取。
+fn fetch_chobit_videos(client: &Client, workno: &str) -> Vec<MetadataVideoAsset> {
+    let api_url = format!(
+        "https://chobit.cc/api/v1/dlsite/embed?workno={}",
+        urlencoding::encode(workno)
+    );
+    let resp = match client.get(&api_url).send() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[chobit] 请求 embed API 失败 ({workno}): {e}");
+            return Vec::new();
+        }
+    };
+    if !resp.status().is_success() {
+        eprintln!("[chobit] embed API 返回状态码 {} ({workno})", resp.status());
+        return Vec::new();
+    }
+    let val: Value = match resp.json() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("[chobit] 解析 embed API JSON 失败 ({workno}): {e}");
+            return Vec::new();
+        }
+    };
+    let Some(works) = val.get("works").and_then(|w| w.as_array()) else {
+        return Vec::new();
+    };
+
+    let mut out: Vec<MetadataVideoAsset> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for work in works {
+        let file_type = work
+            .get("file_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !file_type.eq_ignore_ascii_case("video") {
+            continue;
+        }
+        let Some(raw_embed) = work.get("embed_url").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(embed_url) = normalize_chobit_media_url(raw_embed) else {
+            continue;
+        };
+        if !is_chobit_embed_url(&embed_url) {
+            eprintln!("[chobit] 跳过非 chobit.cc 域名的 embed_url: {embed_url}");
+            continue;
+        }
+        let html = match client.get(&embed_url).send() {
+            Ok(r) if r.status().is_success() => match r.text() {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("[chobit] 读取 embed 页失败 ({embed_url}): {e}");
+                    continue;
+                }
+            },
+            Ok(r) => {
+                eprintln!("[chobit] embed 页返回状态码 {} ({embed_url})", r.status());
+                continue;
+            }
+            Err(e) => {
+                eprintln!("[chobit] 请求 embed 页失败 ({embed_url}): {e}");
+                continue;
+            }
+        };
+        let Some(url) = parse_chobit_embed_html(&html) else {
+            continue;
+        };
+        if !seen.insert(url.clone()) {
+            continue;
+        }
+        let title = work
+            .get("work_name")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        out.push(MetadataVideoAsset {
+            url,
+            local_path: None,
+            title,
+        });
+    }
+    out
+}
+
 fn scrape_dlsite_work(
     cfg: &NetworkConfig,
     game_id: i64,
@@ -979,9 +1157,15 @@ fn scrape_dlsite_work(
         }
     }
 
+    let mut seen: HashSet<String> = videos.iter().map(|v| v.url.clone()).collect();
     if let Some(m) = prod.get("movies") {
-        let mut seen: HashSet<String> = videos.iter().map(|v| v.url.clone()).collect();
         extract_videos_from_val(m, &mut videos, &mut seen);
+    }
+    // Chobit 试看视频作为独立来源追加（DLsite 的 __NUXT_DATA__ / movies 常为空）
+    for v in fetch_chobit_videos(&client, &workno) {
+        if seen.insert(v.url.clone()) {
+            videos.push(v);
+        }
     }
 
     let title = prod
@@ -1414,7 +1598,11 @@ pub fn compare_opt_str(old: &Option<String>, new: &Option<String>) -> FieldCompa
     }
 }
 
-pub fn compare_metadata(old: Option<&GameMetadata>, new: &GameMetadata) -> Vec<(String, FieldCompare)> {
+pub fn compare_metadata(
+    old: Option<&GameMetadata>,
+    new: &GameMetadata,
+    download_video: bool,
+) -> Vec<(String, FieldCompare)> {
     let Some(old) = old else {
         // 无本地元数据时全部自动填入
         return vec![
@@ -1551,14 +1739,20 @@ pub fn compare_metadata(old: Option<&GameMetadata>, new: &GameMetadata) -> Vec<(
     out.push(("samples".into(), smp_cmp));
 
     // videos
+    // 关闭「下载视频到本地」时只看 URL 是否一致，避免每次抓取都误报 auto_filled +1；
+    // 打开开关时还要求本地文件完好，否则静默补下（先关后开、文件被删都能恢复）。
     let old_vid_urls: Vec<&str> = old.videos.iter().map(|v| v.url.as_str()).collect();
     let new_vid_urls: Vec<&str> = new.videos.iter().map(|v| v.url.as_str()).collect();
     let vid_cmp = if new.videos.is_empty() {
         FieldCompare::SkipSame
     } else if old.videos.is_empty() {
         FieldCompare::AutoFill
-    } else if old_vid_urls == new_vid_urls {
+    } else if old_vid_urls == new_vid_urls
+        && (!download_video || old.videos.iter().all(|v| file_intact(&v.local_path)))
+    {
         FieldCompare::SkipSame
+    } else if old_vid_urls == new_vid_urls {
+        FieldCompare::AutoFill
     } else {
         FieldCompare::Conflict
     };
@@ -1678,7 +1872,7 @@ pub fn fetch_and_prepare(
     }
 
     let mut new_meta = scrape_dlsite_work(&cfg, game_id, workno)?;
-    let cmp_list = compare_metadata(old_meta.as_ref(), &new_meta);
+    let cmp_list = compare_metadata(old_meta.as_ref(), &new_meta, cfg.download_video);
     let cmp_map: HashMap<String, FieldCompare> = cmp_list.into_iter().collect();
 
     let need_cover = matches!(
@@ -1844,8 +2038,9 @@ pub fn fetch_and_prepare(
         }
     }
 
-    // 可选下载视频到本地
-    if need_videos {
+    // 可选下载视频到本地（视频体积可达数十 MB，单独用长超时 client，避免 45s 总超时被掐断）
+    if need_videos && !new_meta.videos.is_empty() {
+        let video_client = build_client(&cfg, 300)?;
         for (i, vid) in new_meta.videos.iter_mut().enumerate() {
             done += 1;
             emit_progress(
@@ -1859,7 +2054,7 @@ pub fn fetch_and_prepare(
             if lower.contains(".mp4") || lower.contains(".webm") {
                 let ext = ext_from_url(&vid.url, "mp4");
                 let dest = staging_dir.join("videos").join(format!("pv_{i}.{ext}"));
-                match download_to_file(&client, &vid.url, &dest, cancel) {
+                match download_to_file(&video_client, &vid.url, &dest, cancel) {
                     Ok(true) => vid.local_path = Some(dest.to_string_lossy().to_string()),
                     Ok(false) => {
                         abort_cleanup(&staging_dir);
@@ -2437,11 +2632,129 @@ mod tests {
             ..Default::default()
         };
         let res: HashMap<String, FieldCompare> =
-            compare_metadata(Some(&old), &new).into_iter().collect();
+            compare_metadata(Some(&old), &new, true).into_iter().collect();
         assert_eq!(res.get("workno"), Some(&FieldCompare::SkipSame));
         assert_eq!(res.get("title"), Some(&FieldCompare::Conflict));
         assert_eq!(res.get("maker_name"), Some(&FieldCompare::AutoFill));
         assert_eq!(res.get("tags"), Some(&FieldCompare::SkipSame));
+    }
+
+    #[test]
+    fn test_compare_videos_download_toggle() {
+        let vid = |url: &str| MetadataVideoAsset {
+            url: url.into(),
+            local_path: None,
+            title: None,
+        };
+        let old = GameMetadata {
+            game_id: 1,
+            source: "dlsite".into(),
+            videos: vec![vid("https://file.chobit.cc/a/x.mp4")],
+            ..Default::default()
+        };
+        let new = GameMetadata {
+            game_id: 1,
+            source: "dlsite".into(),
+            videos: vec![vid("https://file.chobit.cc/a/x.mp4")],
+            ..Default::default()
+        };
+        let cmp = |download_video: bool| {
+            compare_metadata(Some(&old), &new, download_video)
+                .into_iter()
+                .collect::<HashMap<String, FieldCompare>>()
+        };
+        // 关闭下载开关：URL 一致即视为已就绪，不重复报 auto_filled +1
+        assert_eq!(cmp(false).get("videos"), Some(&FieldCompare::SkipSame));
+        // 打开开关但本地没有文件：必须 AutoFill 触发补下
+        assert_eq!(cmp(true).get("videos"), Some(&FieldCompare::AutoFill));
+    }
+
+    #[test]
+    fn test_parse_chobit_embed_html_picks_highest_height() {
+        // 真实形态：低画質 360p / 中画質 480p（data-default 为 HTML 实体编码）/ 720p
+        let html = r#"<html><body><video id="v">
+<source src="https://file.chobit.cc/contents/a/x_360.mp4" type="video/mp4" data-res="低画質 (360p)" data-width="254" data-height="360">
+<source src="https://file.chobit.cc/contents/a/x_480.mp4" type="video/mp4" data-width="340" data-height="480" data-default=&quot;true&quot;>
+<source src="https://file.chobit.cc/contents/a/x_720.mp4" type="video/mp4" data-width="1280" data-height="720">
+</video></body></html>"#;
+        assert_eq!(
+            parse_chobit_embed_html(html).as_deref(),
+            Some("https://file.chobit.cc/contents/a/x_720.mp4")
+        );
+    }
+
+    #[test]
+    fn test_parse_chobit_embed_html_prefers_default_on_tie() {
+        // 同画质：带 data-default 的优先（实体编码的 &quot;true&quot; 也要被识别）
+        let html = r#"<video>
+<source src="https://file.chobit.cc/a/plain.mp4" type="video/mp4" data-height="480">
+<source src="https://file.chobit.cc/a/default.mp4" type="video/mp4" data-height="480" data-default=&quot;true&quot;>
+</video>"#;
+        assert_eq!(
+            parse_chobit_embed_html(html).as_deref(),
+            Some("https://file.chobit.cc/a/default.mp4")
+        );
+        // 均无 data-height 时同样优先 data-default
+        let html = r#"<video>
+<source src="https://file.chobit.cc/a/first.mp4" type="video/mp4">
+<source src="https://file.chobit.cc/a/second.mp4" type="video/mp4" data-default="true">
+</video>"#;
+        assert_eq!(
+            parse_chobit_embed_html(html).as_deref(),
+            Some("https://file.chobit.cc/a/second.mp4")
+        );
+    }
+
+    #[test]
+    fn test_parse_chobit_embed_html_fallbacks() {
+        // 无 data-height 且无 data-default → 取第一条有效 source
+        let html = r#"<video><source src="https://file.chobit.cc/a/first.mp4" type="video/mp4"><source src="https://file.chobit.cc/a/second.mp4" type="video/mp4"></video>"#;
+        assert_eq!(
+            parse_chobit_embed_html(html).as_deref(),
+            Some("https://file.chobit.cc/a/first.mp4")
+        );
+        // 站内相对路径补全为 https://chobit.cc/...
+        let html = r#"<video><source src="/contents/a/rel.mp4" type="video/mp4"></video>"#;
+        assert_eq!(
+            parse_chobit_embed_html(html).as_deref(),
+            Some("https://chobit.cc/contents/a/rel.mp4")
+        );
+        // 协议相对 // → 补 https:
+        let html = r#"<video><source src="//file.chobit.cc/a/p.mp4" type="video/mp4"></video>"#;
+        assert_eq!(
+            parse_chobit_embed_html(html).as_deref(),
+            Some("https://file.chobit.cc/a/p.mp4")
+        );
+    }
+
+    #[test]
+    fn test_parse_chobit_embed_html_meta_fallback() {
+        let html = r#"<html><head><meta itemprop="contentUrl" content="https://file.chobit.cc/a/meta.mp4"></head><body></body></html>"#;
+        assert_eq!(
+            parse_chobit_embed_html(html).as_deref(),
+            Some("https://file.chobit.cc/a/meta.mp4")
+        );
+    }
+
+    #[test]
+    fn test_parse_chobit_embed_html_no_video() {
+        // 音声作品只有音频 source：不得被当作视频
+        let html = r#"<video><source src="https://file.chobit.cc/a/x.mp3" type="audio/mpeg"></video>"#;
+        assert_eq!(parse_chobit_embed_html(html), None);
+        let html = r#"<html><body><p>没有试看内容</p><video></video></body></html>"#;
+        assert_eq!(parse_chobit_embed_html(html), None);
+    }
+
+    #[test]
+    fn test_is_chobit_embed_url() {
+        assert!(is_chobit_embed_url(
+            "https://chobit.cc/embed/3fbm9/7002hop1?dlsite=1"
+        ));
+        assert!(is_chobit_embed_url("https://www.chobit.cc/embed/abc"));
+        assert!(is_chobit_embed_url("https://chobit.cc:443/embed/abc"));
+        assert!(!is_chobit_embed_url("http://chobit.cc/embed/abc")); // 必须 https
+        assert!(!is_chobit_embed_url("https://chobit.cc.evil.com/embed/abc"));
+        assert!(!is_chobit_embed_url("https://notchobit.cc/embed/abc"));
     }
 
     #[test]
