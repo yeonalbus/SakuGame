@@ -732,6 +732,22 @@ fn collect_from_nuxt_value(
     }
 }
 
+/// 从视频候选对象里取封面字段（`thumb` / `thumbnail` / `poster`，含 `*_url` 变体）。
+///
+/// 仅接受合法 http(s) 地址，为未来 Steam / NUXT 数据源复用。
+fn extract_video_thumb_url(obj: &serde_json::Map<String, Value>) -> Option<String> {
+    for key in ["thumb_url", "thumbnail_url", "thumb", "thumbnail", "poster"] {
+        let Some(raw) = obj.get(key).and_then(|x| x.as_str()) else {
+            continue;
+        };
+        let fixed = fix_protocol_url(raw);
+        if fixed.starts_with("http://") || fixed.starts_with("https://") {
+            return Some(fixed);
+        }
+    }
+    None
+}
+
 fn extract_videos_from_val(
     v: &Value,
     videos: &mut Vec<MetadataVideoAsset>,
@@ -751,7 +767,11 @@ fn extract_videos_from_val(
                 .and_then(|x| x.as_str())
                 .map(fix_protocol_url);
             if let Some(u) = url {
-                if !u.is_empty() && seen.insert(u.clone()) {
+                if u.is_empty() {
+                    return;
+                }
+                let thumb_url = extract_video_thumb_url(obj);
+                if seen.insert(u.clone()) {
                     let title = obj
                         .get("title")
                         .and_then(|x| x.as_str())
@@ -760,7 +780,16 @@ fn extract_videos_from_val(
                         url: u,
                         local_path: None,
                         title,
+                        thumb_url,
+                        thumb_local: None,
                     });
+                } else if thumb_url.is_some() {
+                    // 同一视频被多处命中（NUXT 递归遍历）：给已有条目补填封面
+                    if let Some(existing) = videos.iter_mut().find(|x| x.url == u) {
+                        if existing.thumb_url.is_none() {
+                            existing.thumb_url = thumb_url;
+                        }
+                    }
                 }
             }
         }
@@ -771,6 +800,8 @@ fn extract_videos_from_val(
                     url: fixed,
                     local_path: None,
                     title: None,
+                    thumb_url: None,
+                    thumb_local: None,
                 });
             }
         }
@@ -938,13 +969,54 @@ fn is_chobit_embed_url(url: &str) -> bool {
     host == "chobit.cc" || host.ends_with(".chobit.cc")
 }
 
-/// 从 Chobit embed 页 HTML 解析最高画质的视频直链。
+/// 从 Chobit embed 页 HTML 解析最高画质的视频直链（保留旧签名，内部复用 [`parse_chobit_embed_media`]）。
 ///
-/// 选择顺序：`data-height` 最大 → 同高时带 `data-default` → 第一条有效 `<source>`
-/// → `meta[itemprop="contentUrl"]` 兜底。
+/// 生产路径统一走 [`parse_chobit_embed_media`]（同时拿封面），此函数仅保留给既有单测。
+#[allow(dead_code)]
 fn parse_chobit_embed_html(html: &str) -> Option<String> {
-    let doc = Html::parse_document(html);
+    parse_chobit_embed_media(html).map(|(url, _)| url)
+}
 
+/// 解析 Chobit embed 页的「视频直链 + 视频封面缩略图」。
+///
+/// 视频直链：`data-height` 最大 → 同高时带 `data-default` → 第一条有效 `<source>`
+/// → `meta[itemprop="contentUrl"]` 兜底。
+/// 缩略图：`meta[itemprop="thumbnailUrl"]`（无裁切原图）→ `div.video-js[data-poster]`
+/// → `video[data-poster]`；均规范化后仍不可用则为 `None`。
+fn parse_chobit_embed_media(html: &str) -> Option<(String, Option<String>)> {
+    let doc = Html::parse_document(html);
+    let url = parse_chobit_video_url(&doc)?;
+    Some((url, parse_chobit_embed_thumb(&doc)))
+}
+
+/// 视频封面缩略图：优先无裁切原图 `meta[itemprop="thumbnailUrl"]`，
+/// 其次播放器封面 `data-poster`（video.js 皮肤 / 原生 video 两处）。
+fn parse_chobit_embed_thumb(doc: &Html) -> Option<String> {
+    let meta_sel = Selector::parse("meta[itemprop=\"thumbnailUrl\"]").ok()?;
+    if let Some(thumb) = doc
+        .select(&meta_sel)
+        .find_map(|n| n.value().attr("content"))
+        .and_then(normalize_chobit_media_url)
+    {
+        return Some(thumb);
+    }
+    for sel in ["div.video-js[data-poster]", "video[data-poster]"] {
+        let Ok(sel) = Selector::parse(sel) else {
+            continue;
+        };
+        if let Some(thumb) = doc
+            .select(&sel)
+            .find_map(|n| n.value().attr("data-poster"))
+            .and_then(normalize_chobit_media_url)
+        {
+            return Some(thumb);
+        }
+    }
+    None
+}
+
+/// 从已解析的文档中挑出最高画质视频直链。
+fn parse_chobit_video_url(doc: &Html) -> Option<String> {
     let src_sel = Selector::parse("source[src]").ok()?;
     let mut best: Option<((i64, bool), String)> = None;
     for node in doc.select(&src_sel) {
@@ -1056,7 +1128,7 @@ fn fetch_chobit_videos(client: &Client, workno: &str) -> Vec<MetadataVideoAsset>
                 continue;
             }
         };
-        let Some(url) = parse_chobit_embed_html(&html) else {
+        let Some((url, embed_thumb)) = parse_chobit_embed_media(&html) else {
             continue;
         };
         if !seen.insert(url.clone()) {
@@ -1067,10 +1139,19 @@ fn fetch_chobit_videos(client: &Client, workno: &str) -> Vec<MetadataVideoAsset>
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        // embed 页没给封面时，退到 API JSON 的 thumb 字段
+        let thumb_url = embed_thumb.or_else(|| {
+            work.get("thumb")
+                .or_else(|| work.get("thumbnail"))
+                .and_then(|v| v.as_str())
+                .and_then(normalize_chobit_media_url)
+        });
         out.push(MetadataVideoAsset {
             url,
             local_path: None,
             title,
+            thumb_url,
+            thumb_local: None,
         });
     }
     out
@@ -1739,17 +1820,25 @@ pub fn compare_metadata(
     out.push(("samples".into(), smp_cmp));
 
     // videos
-    // 关闭「下载视频到本地」时只看 URL 是否一致，避免每次抓取都误报 auto_filled +1；
-    // 打开开关时还要求本地文件完好，否则静默补下（先关后开、文件被删都能恢复）。
+    // 视频本体：关闭「下载视频到本地」时只看 URL 是否一致，避免每次抓取都误报 auto_filled +1；
+    //          打开开关时还要求本地文件完好，否则静默补下（先关后开、文件被删都能恢复）。
+    // 视频封面：不受下载开关控制——只要新数据带 thumb_url，就必须有完好的本地缩略图，
+    //          否则 AutoFill 触发补下。
     let old_vid_urls: Vec<&str> = old.videos.iter().map(|v| v.url.as_str()).collect();
     let new_vid_urls: Vec<&str> = new.videos.iter().map(|v| v.url.as_str()).collect();
+    let video_files_ok = !download_video || old.videos.iter().all(|v| file_intact(&v.local_path));
+    let video_thumbs_ok = old.videos.len() == new.videos.len()
+        && old.videos.iter().zip(new.videos.iter()).all(|(o, n)| {
+            match n.thumb_url.as_deref() {
+                None => true,
+                Some(nu) => o.thumb_url.as_deref() == Some(nu) && file_intact(&o.thumb_local),
+            }
+        });
     let vid_cmp = if new.videos.is_empty() {
         FieldCompare::SkipSame
     } else if old.videos.is_empty() {
         FieldCompare::AutoFill
-    } else if old_vid_urls == new_vid_urls
-        && (!download_video || old.videos.iter().all(|v| file_intact(&v.local_path)))
-    {
+    } else if old_vid_urls == new_vid_urls && video_files_ok && video_thumbs_ok {
         FieldCompare::SkipSame
     } else if old_vid_urls == new_vid_urls {
         FieldCompare::AutoFill
@@ -1891,11 +1980,11 @@ pub fn fetch_and_prepare(
         cmp_map.get("details"),
         Some(FieldCompare::AutoFill | FieldCompare::Conflict)
     );
-    let need_videos = cfg.download_video
-        && matches!(
-            cmp_map.get("videos"),
-            Some(FieldCompare::AutoFill | FieldCompare::Conflict)
-        );
+    let need_video_thumbs = matches!(
+        cmp_map.get("videos"),
+        Some(FieldCompare::AutoFill | FieldCompare::Conflict)
+    );
+    let need_videos = cfg.download_video && need_video_thumbs;
 
     let mut total_downloads = 0usize;
     if need_cover && new_meta.cover_url.is_some() {
@@ -1913,6 +2002,13 @@ pub fn fetch_and_prepare(
             .iter()
             .map(|s| s.images.len())
             .sum::<usize>();
+    }
+    if need_video_thumbs {
+        total_downloads += new_meta
+            .videos
+            .iter()
+            .filter(|v| v.thumb_url.is_some())
+            .count();
     }
     if need_videos {
         total_downloads += new_meta.videos.len();
@@ -2034,6 +2130,36 @@ pub fn fetch_and_prepare(
                     }
                     Err(_) => {}
                 }
+            }
+        }
+    }
+
+    // 视频封面缩略图（几十 KB 小图）：不受「下载视频到本地」开关控制，
+    // 离线 / 未下视频本体时也能秒出封面；单张失败不阻断整体。
+    if need_video_thumbs {
+        for (i, vid) in new_meta.videos.iter_mut().enumerate() {
+            let Some(thumb_url) = vid.thumb_url.clone() else {
+                continue;
+            };
+            done += 1;
+            emit_progress(
+                app,
+                game_id,
+                &format!("正在下载视频封面 {done} / {total_downloads}"),
+                done,
+                total_downloads.max(1),
+            );
+            let ext = ext_from_url(&thumb_url, "jpg");
+            let dest = staging_dir
+                .join("videos")
+                .join(format!("pv_{i}_thumb.{ext}"));
+            match download_to_file(&client, &thumb_url, &dest, cancel) {
+                Ok(true) => vid.thumb_local = Some(dest.to_string_lossy().to_string()),
+                Ok(false) => {
+                    abort_cleanup(&staging_dir);
+                    return Ok((cancelled_outcome(), None));
+                }
+                Err(_) => {} // 缩略图下载失败不阻断整体
             }
         }
     }
@@ -2243,17 +2369,50 @@ fn apply_field_from_new(
             target.details = secs;
         }
         "videos" => {
+            // 保护：补下缩略图触发 AutoFill 时，新数据里同 URL 的 local_path 往往为 None
+            //（此前关掉了「下载视频」），不能把旧的完好本地视频覆盖成 None。
+            let old_local: HashMap<String, String> = target
+                .videos
+                .iter()
+                .filter(|v| file_intact(&v.local_path))
+                .filter_map(|v| v.local_path.clone().map(|p| (v.url.clone(), p)))
+                .collect();
+            let old_thumbs: HashMap<String, String> = target
+                .videos
+                .iter()
+                .filter(|v| file_intact(&v.thumb_local))
+                .filter_map(|v| match (&v.thumb_url, &v.thumb_local) {
+                    (Some(url), Some(p)) => Some((url.clone(), p.clone())),
+                    _ => None,
+                })
+                .collect();
+
             let mut vids = Vec::new();
             for (i, v) in new_meta.videos.iter().enumerate() {
                 let ext = ext_from_url(&v.url, "mp4");
                 let local = move_file_into_meta(
                     &v.local_path,
                     meta_dir.join("videos").join(format!("pv_{i}.{ext}")),
-                )?;
+                )?
+                .or_else(|| old_local.get(&v.url).cloned());
+                let thumb_ext = ext_from_url(v.thumb_url.as_deref().unwrap_or("jpg"), "jpg");
+                let thumb_local = move_file_into_meta(
+                    &v.thumb_local,
+                    meta_dir
+                        .join("videos")
+                        .join(format!("pv_{i}_thumb.{thumb_ext}")),
+                )?
+                .or_else(|| {
+                    v.thumb_url
+                        .as_deref()
+                        .and_then(|u| old_thumbs.get(u).cloned())
+                });
                 vids.push(MetadataVideoAsset {
                     url: v.url.clone(),
                     local_path: local,
                     title: v.title.clone(),
+                    thumb_url: v.thumb_url.clone(),
+                    thumb_local,
                 });
             }
             target.videos = vids;
@@ -2645,6 +2804,8 @@ mod tests {
             url: url.into(),
             local_path: None,
             title: None,
+            thumb_url: None,
+            thumb_local: None,
         };
         let old = GameMetadata {
             game_id: 1,
@@ -2667,6 +2828,207 @@ mod tests {
         assert_eq!(cmp(false).get("videos"), Some(&FieldCompare::SkipSame));
         // 打开开关但本地没有文件：必须 AutoFill 触发补下
         assert_eq!(cmp(true).get("videos"), Some(&FieldCompare::AutoFill));
+    }
+
+    #[test]
+    fn test_metadata_video_asset_deserialize_without_thumb() {
+        // 老数据（无 thumb_url / thumb_local）必须无缝反序列化，不触发 SQLite 迁移
+        let legacy = r#"[{"url":"https://file.chobit.cc/a/x.mp4","local_path":null,"title":"PV"}]"#;
+        let vids: Vec<MetadataVideoAsset> = serde_json::from_str(legacy).unwrap();
+        assert_eq!(vids.len(), 1);
+        assert_eq!(vids[0].title.as_deref(), Some("PV"));
+        assert!(vids[0].thumb_url.is_none());
+        assert!(vids[0].thumb_local.is_none());
+
+        // 回写后新记录带字段，再读依旧一致
+        let round: Vec<MetadataVideoAsset> =
+            serde_json::from_str(&serde_json::to_string(&vids).unwrap()).unwrap();
+        assert_eq!(round, vids);
+    }
+
+    #[test]
+    fn test_compare_videos_thumb_requires_local_copy() {
+        let vid = |url: &str, thumb: Option<&str>, thumb_local: Option<&str>| MetadataVideoAsset {
+            url: url.into(),
+            local_path: None,
+            title: None,
+            thumb_url: thumb.map(str::to_string),
+            thumb_local: thumb_local.map(str::to_string),
+        };
+        let mk = |videos: Vec<MetadataVideoAsset>| GameMetadata {
+            game_id: 1,
+            source: "dlsite".into(),
+            videos,
+            ..Default::default()
+        };
+        let url = "https://file.chobit.cc/a/x.mp4";
+        let thumb = "https://file.chobit.cc/a/x_thumb.jpg";
+        let cmp = |old: &GameMetadata, new: &GameMetadata, download_video: bool| {
+            compare_metadata(Some(old), new, download_video)
+                .into_iter()
+                .collect::<HashMap<String, FieldCompare>>()
+        };
+
+        // 新数据提供了封面但本地没有 → 关闭「下载视频」也要 AutoFill 补下
+        let old = mk(vec![vid(url, Some(thumb), None)]);
+        let new = mk(vec![vid(url, Some(thumb), None)]);
+        assert_eq!(
+            cmp(&old, &new, false).get("videos"),
+            Some(&FieldCompare::AutoFill)
+        );
+
+        // 双方都没有封面 → URL 一致即 SkipSame
+        let old = mk(vec![vid(url, None, None)]);
+        let new = mk(vec![vid(url, None, None)]);
+        assert_eq!(
+            cmp(&old, &new, false).get("videos"),
+            Some(&FieldCompare::SkipSame)
+        );
+
+        // 封面本地文件完好 → SkipSame
+        let dir = std::env::temp_dir().join(format!("sakugame_meta_thumb_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let local_thumb = dir.join("pv_0_thumb.jpg");
+        std::fs::write(&local_thumb, b"thumb-bytes").unwrap();
+        let old = mk(vec![vid(url, Some(thumb), Some(&local_thumb.to_string_lossy()))]);
+        let new = mk(vec![vid(url, Some(thumb), None)]);
+        assert_eq!(
+            cmp(&old, &new, false).get("videos"),
+            Some(&FieldCompare::SkipSame)
+        );
+
+        // 封面 URL 变了 → 需要更新
+        let new = mk(vec![vid(url, Some("https://file.chobit.cc/a/x_thumb2.jpg"), None)]);
+        assert_eq!(
+            cmp(&old, &new, false).get("videos"),
+            Some(&FieldCompare::AutoFill)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_apply_field_from_new_videos_keeps_old_local_path() {
+        let dir = std::env::temp_dir().join(format!("sakugame_meta_vkeep_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let meta_dir = dir.join("meta");
+        let staging = dir.join("staging");
+        std::fs::create_dir_all(meta_dir.join("videos")).unwrap();
+        std::fs::create_dir_all(staging.join("videos")).unwrap();
+
+        // 旧的本地视频（此前开着「下载视频」下过）
+        let old_video = meta_dir.join("videos").join("pv_0.mp4");
+        std::fs::write(&old_video, b"old-video").unwrap();
+        // 本次只补下封面
+        let new_thumb = staging.join("videos").join("pv_0_thumb.jpg");
+        std::fs::write(&new_thumb, b"new-thumb").unwrap();
+
+        let mut target = GameMetadata {
+            game_id: 1,
+            source: "dlsite".into(),
+            videos: vec![MetadataVideoAsset {
+                url: "https://file.chobit.cc/a/x.mp4".into(),
+                local_path: Some(old_video.to_string_lossy().to_string()),
+                title: None,
+                thumb_url: None,
+                thumb_local: None,
+            }],
+            ..Default::default()
+        };
+        let new_meta = GameMetadata {
+            game_id: 1,
+            source: "dlsite".into(),
+            videos: vec![MetadataVideoAsset {
+                url: "https://file.chobit.cc/a/x.mp4".into(),
+                local_path: None, // 关闭开关后新数据没有本地视频
+                title: Some("PV".into()),
+                thumb_url: Some("https://file.chobit.cc/a/x_thumb.jpg".into()),
+                thumb_local: Some(new_thumb.to_string_lossy().to_string()),
+            }],
+            ..Default::default()
+        };
+
+        apply_field_from_new(&mut target, &new_meta, "videos", &meta_dir).unwrap();
+
+        assert_eq!(target.videos.len(), 1);
+        let v = &target.videos[0];
+        // 关键：旧本地视频路径不能被 None 覆盖
+        let kept = v.local_path.clone().expect("old local_path kept");
+        assert_eq!(kept, old_video.to_string_lossy());
+        assert!(Path::new(&kept).exists());
+        // 封面落盘到 meta_dir/videos/pv_0_thumb.jpg
+        let thumb = v.thumb_local.clone().expect("thumb moved");
+        assert_eq!(
+            Path::new(&thumb),
+            meta_dir.join("videos").join("pv_0_thumb.jpg")
+        );
+        assert!(Path::new(&thumb).exists());
+        assert!(!new_thumb.exists(), "staging 文件应被移走");
+        assert_eq!(v.title.as_deref(), Some("PV"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_parse_chobit_embed_media_thumb_sources() {
+        // 1) meta[itemprop="thumbnailUrl"] 优先（无裁切原图），胜过 data-poster
+        let html = r#"<html><head><meta itemprop="thumbnailUrl" content="https://file.chobit.cc/a/thumb_meta.jpg"></head><body>
+        <div class="video-js" data-poster="https://file.chobit.cc/a/thumb_poster.jpg">
+        <video><source src="https://file.chobit.cc/a/x.mp4" type="video/mp4"></video></div>
+        </body></html>"#;
+        let (url, thumb) = parse_chobit_embed_media(html).expect("video + thumb");
+        assert_eq!(url, "https://file.chobit.cc/a/x.mp4");
+        assert_eq!(thumb.as_deref(), Some("https://file.chobit.cc/a/thumb_meta.jpg"));
+
+        // 2) 无 meta 时取 video.js 容器 data-poster
+        let html = r#"<div class="video-js" data-poster="https://file.chobit.cc/a/p.jpg">
+        <video><source src="//file.chobit.cc/a/x.mp4" type="video/mp4"></video></div>"#;
+        let (_, thumb) = parse_chobit_embed_media(html).unwrap();
+        assert_eq!(thumb.as_deref(), Some("https://file.chobit.cc/a/p.jpg"));
+
+        // 3) 再退到原生 video 的 data-poster，站内相对路径补全 chobit.cc
+        let html = r#"<video data-poster="/contents/a/p2.jpg"><source src="https://file.chobit.cc/a/x.mp4" type="video/mp4"></video>"#;
+        let (_, thumb) = parse_chobit_embed_media(html).unwrap();
+        assert_eq!(thumb.as_deref(), Some("https://chobit.cc/contents/a/p2.jpg"));
+
+        // 4) 无任何封面：视频直链仍可用，thumb 为 None（前端走首帧兜底）
+        let html = r#"<video><source src="https://file.chobit.cc/a/x.mp4" type="video/mp4"></video>"#;
+        let (url, thumb) = parse_chobit_embed_media(html).unwrap();
+        assert_eq!(url, "https://file.chobit.cc/a/x.mp4");
+        assert!(thumb.is_none());
+
+        // 5) 没有视频 → 整体 None
+        assert!(parse_chobit_embed_media("<div>没有试看内容</div>").is_none());
+    }
+
+    #[test]
+    fn test_extract_videos_from_val_reads_thumb_fields() {
+        let raw: Value = serde_json::from_str(
+            r#"{"movies":[
+                {"url":"https://cdn.example.com/a.mp4","title":"PV1","thumbnail":"//cdn.example.com/a.jpg"},
+                {"url":"https://cdn.example.com/b.mp4","poster":"https://cdn.example.com/b.jpg"},
+                {"url":"https://cdn.example.com/c.mp4"},
+                {"url":"https://cdn.example.com/a.mp4","thumb":"https://cdn.example.com/a2.jpg"}
+            ]}"#,
+        )
+        .unwrap();
+        let mut videos: Vec<MetadataVideoAsset> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        extract_videos_from_val(&raw["movies"], &mut videos, &mut seen);
+
+        assert_eq!(videos.len(), 3);
+        assert_eq!(
+            videos[0].thumb_url.as_deref(),
+            Some("https://cdn.example.com/a.jpg")
+        );
+        assert_eq!(
+            videos[1].thumb_url.as_deref(),
+            Some("https://cdn.example.com/b.jpg")
+        );
+        assert_eq!(videos[2].thumb_url, None);
+        // 重复命中的同 URL 不新增条目，但会补填缺失封面
+        assert_eq!(videos.len(), 3);
     }
 
     #[test]

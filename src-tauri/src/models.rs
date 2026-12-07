@@ -757,6 +757,15 @@ pub struct MetadataVideoAsset {
     pub url: String,
     pub local_path: Option<String>,
     pub title: Option<String>,
+    /// 视频封面缩略图（Chobit 官方缩略图；为未来 Steam / DMM 铺路）
+    ///
+    /// `videos_json` 以整段 JSON 存储，老数据缺该字段时反序列化为 `None`，
+    /// 无需 SQLite 迁移。
+    #[serde(default)]
+    pub thumb_url: Option<String>,
+    /// 视频封面缩略图本地缓存（随元数据默认下载，不受「下载视频」开关控制）
+    #[serde(default)]
+    pub thumb_local: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
