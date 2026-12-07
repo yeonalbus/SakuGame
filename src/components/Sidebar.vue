@@ -5,7 +5,7 @@ const emit = defineEmits<{ navigate: [key: string] }>();
 
 <template>
   <aside class="sidebar">
-    <div class="brand">SakuGame</div>
+    <div class="brand" data-tauri-drag-region>SakuGame</div>
     <button
       class="nav-item"
       :class="{ active: active === 'home' }"

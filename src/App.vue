@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import Sidebar from "./components/Sidebar.vue";
+import TitleBar from "./components/TitleBar.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
 import HomeView from "./views/HomeView.vue";
 import GameDetailView from "./views/GameDetailView.vue";
@@ -39,8 +40,8 @@ function openGame(id: number) {
       @navigate="navigate"
     />
 
-    <!-- 上边栏：仅占位（DUI-01，v1 不做搜索） -->
-    <header class="topbar" />
+    <!-- 自定义无边框标题栏 -->
+    <TitleBar />
 
     <main class="main">
       <HomeView v-if="view === 'home'" @open="openGame" @toast="showToast" />

@@ -17,7 +17,9 @@
         "height": 800,
         "minWidth": 960,
         "minHeight": 600,
-        "resizable": true
+        "resizable": true,
+        "decorations": false,
+        "theme": "Dark"
       }
     ],
     "security": {
