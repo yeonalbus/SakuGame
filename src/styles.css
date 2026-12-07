@@ -3983,3 +3983,167 @@ button.xs {
     grid-template-columns: 1fr;
   }
 }
+/* ---- 编辑档案弹窗：封面与图集 ---- */
+
+.earc-media-cover-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.earc-media-cover-preview {
+  width: 220px;
+  aspect-ratio: 4 / 3;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #0e1014;
+  overflow: hidden;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.earc-media-cover-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.earc-media-cover-preview.is-empty {
+  border-style: dashed;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.earc-media-cover-side {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.earc-media-cover-desc {
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.7;
+}
+
+.earc-media-cover-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.earc-sample-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+
+@media (max-width: 720px) {
+  .earc-sample-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.earc-sample-card {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #0e1014;
+  overflow: hidden;
+}
+
+.earc-sample-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.earc-sample-empty {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--text-faint);
+  padding: 8px;
+  text-align: center;
+}
+
+.earc-sample-idx {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(14, 16, 20, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text);
+}
+
+.earc-sample-hover {
+  position: absolute;
+  inset: 0;
+  background: rgba(14, 16, 20, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.earc-sample-card:hover .earc-sample-hover {
+  opacity: 1;
+}
+
+.earc-sample-add {
+  aspect-ratio: 4 / 3;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+}
+
+.earc-sample-add:hover {
+  border-color: var(--accent-dim);
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.earc-sample-add-plus {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.earc-media-foot-note {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-faint);
+  line-height: 1.6;
+}

@@ -793,8 +793,8 @@ pub struct GameMetadata {
 
 /// 编辑档案弹窗提交的元数据补丁（v0.3.0_2）
 ///
-/// 只覆盖用户可编辑的文字字段与段落；封面 / 缩略图 / 样本图 / 视频等媒体资产
-/// 不在补丁内，保存时沿用库中现有值，避免误清。
+/// 只覆盖用户可编辑的文字字段、段落与图集；缩略图 / 视频等资产不在补丁内，
+/// 保存时沿用库中现有值，避免误清。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GameMetadataPatch {
     pub title: Option<String>,
@@ -814,6 +814,22 @@ pub struct GameMetadataPatch {
     pub details: Vec<MetadataDetailSection>,
     #[serde(default)]
     pub changelog: Vec<MetadataChangelogItem>,
+    /// 主封面本地绝对路径；null = 无本地封面
+    pub cover_local: Option<String>,
+    /// 主封面远程 URL；使用本地封面时应传 null
+    pub cover_url: Option<String>,
+    /// 样本预览图（顺序即详情页灯箱顺序）
+    #[serde(default)]
+    pub samples: Vec<MetadataImageAsset>,
+}
+
+/// 导入图片的用途：详情段落 / 主封面 / 样本图
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MetaImageKind {
+    Detail,
+    Cover,
+    Sample,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

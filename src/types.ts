@@ -380,7 +380,7 @@ export interface GameMetadata {
   updated_at: string;
 }
 
-/** 编辑档案弹窗提交的元数据补丁（v0.3.0_2）：只覆盖文字字段与段落，不含媒体资产 */
+/** 编辑档案弹窗提交的元数据补丁（v0.3.0_2）：文字字段、段落与图集；不含缩略图 / 视频 */
 export interface GameMetadataPatch {
   title: string | null;
   workno: string | null;
@@ -395,7 +395,13 @@ export interface GameMetadataPatch {
   creators: MetadataCreators;
   details: MetadataDetailSection[];
   changelog: MetadataChangelogItem[];
+  cover_local: string | null;
+  cover_url: string | null;
+  samples: MetadataImageAsset[];
 }
+
+/** 导入图片的用途：详情段落配图 / 主封面 / 样本图 */
+export type MetaImageKind = "detail" | "cover" | "sample";
 
 export interface MetadataConflictField {
   key: string;

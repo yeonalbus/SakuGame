@@ -14,6 +14,7 @@ import type {
   MetadataFetchOutcome,
   MetadataProgressEvent,
   MetadataSearchItem,
+  MetaImageKind,
   MissingGameRow,
   NetworkConfig,
   NewRepository,
@@ -155,8 +156,8 @@ export const api = {
   // ---- 编辑档案弹窗（v0.3.0_2）----
   updateGameMetadata: (gameId: number, patch: GameMetadataPatch) =>
     invoke<void>("update_game_metadata", { gameId, patch }),
-  importGameMetaImage: (gameId: number, sourcePath: string) =>
-    invoke<string>("import_game_meta_image", { gameId, sourcePath }),
+  importGameMetaImage: (gameId: number, sourcePath: string, kind: MetaImageKind) =>
+    invoke<string>("import_game_meta_image", { gameId, sourcePath, kind }),
 };
 
 export function onScanProgress(cb: (p: ScanProgress) => void): Promise<UnlistenFn> {

@@ -81,9 +81,12 @@ interface MetaForm {
   music: string;
   details: DetailSectionDraft[];
   changelog: ChangelogDraft[];
+  coverLocal: string | null;
+  coverUrl: string | null;
+  samples: DetailImageDraft[];
 }
 
-type MetaTab = "version" | "basic" | "details";
+type MetaTab = "version" | "basic" | "details" | "media";
 
 const IMAGE_EXTS = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 
@@ -171,6 +174,9 @@ function emptyMetaForm(): MetaForm {
     music: "",
     details: [],
     changelog: [],
+    coverLocal: null,
+    coverUrl: null,
+    samples: [],
   };
 }
 
@@ -207,6 +213,9 @@ function buildMetaForm(): MetaForm {
     date: c.date ?? "",
     body: c.body,
   }));
+  base.coverLocal = m.cover_local;
+  base.coverUrl = m.cover_url;
+  base.samples = m.samples.map((s) => ({ url: s.url, localPath: s.local_path }));
   return base;
 }
 
@@ -295,7 +304,7 @@ async function addDetailImg(index: number) {
       filters: [{ name: "图片", extensions: IMAGE_EXTS }],
     });
     if (typeof picked !== "string") return;
-    const localPath = await api.importGameMetaImage(props.detail.id, picked);
+    const localPath = await api.importGameMetaImage(props.detail.id, picked, "detail");
     sec.images.push({ url: "", localPath });
     sec.open = true;
     emit("toast", "配图已导入（保存更改后生效）");
@@ -308,6 +317,100 @@ function removeDetailImg(sectionIndex: number, imageIndex: number) {
   const sec = metaDraft.value.details[sectionIndex];
   if (!sec) return;
   sec.images.splice(imageIndex, 1);
+}
+
+// ---------------------------------------------------------------------------
+// 封面与图集
+// ---------------------------------------------------------------------------
+
+const mediaBusy = ref(false);
+
+/** 样本图只显示本地已落盘的文件（远程地址在灯箱里可用，但这里不加载外链） */
+function sampleSrc(sample: DetailImageDraft): string {
+  return sample.localPath ? convertFileSrc(sample.localPath) : "";
+}
+
+const coverSrc = computed(() => {
+  const local = metaDraft.value.coverLocal;
+  if (local) return convertFileSrc(local);
+  return metaDraft.value.coverUrl ?? "";
+});
+
+const coverSourceText = computed(() => {
+  if (metaDraft.value.coverLocal) return "本地图片";
+  if (metaDraft.value.coverUrl) return "远程（下载元数据）";
+  return "无";
+});
+
+async function pickImage(title: string): Promise<string | null> {
+  const picked = await openDialog({
+    multiple: false,
+    title,
+    filters: [{ name: "图片", extensions: IMAGE_EXTS }],
+  });
+  return typeof picked === "string" ? picked : null;
+}
+
+async function pickCover() {
+  if (mediaBusy.value) return;
+  try {
+    const picked = await pickImage("选择主封面");
+    if (!picked) return;
+    mediaBusy.value = true;
+    const localPath = await api.importGameMetaImage(props.detail.id, picked, "cover");
+    metaDraft.value.coverLocal = localPath;
+    metaDraft.value.coverUrl = null;
+    emit("toast", "已更换主封面（保存更改后生效）");
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    mediaBusy.value = false;
+  }
+}
+
+function clearCover() {
+  metaDraft.value.coverLocal = null;
+  metaDraft.value.coverUrl = null;
+}
+
+async function setSampleAsCover(index: number) {
+  const sample = metaDraft.value.samples[index];
+  if (!sample || mediaBusy.value) return;
+  if (!sample.localPath) {
+    emit("toast", "该样本图未下载到本地，无法设为封面（可先下载元数据）", true);
+    return;
+  }
+  try {
+    mediaBusy.value = true;
+    const localPath = await api.importGameMetaImage(props.detail.id, sample.localPath, "cover");
+    metaDraft.value.coverLocal = localPath;
+    metaDraft.value.coverUrl = null;
+    emit("toast", `已将 #${index + 1} 设为主封面`);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    mediaBusy.value = false;
+  }
+}
+
+async function addSampleImage() {
+  if (mediaBusy.value) return;
+  try {
+    const picked = await pickImage("选择样本预览图");
+    if (!picked) return;
+    mediaBusy.value = true;
+    const localPath = await api.importGameMetaImage(props.detail.id, picked, "sample");
+    metaDraft.value.samples.push({ url: "", localPath });
+    emit("toast", "已添加样本图（保存更改后生效）");
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    mediaBusy.value = false;
+  }
+}
+
+function removeSample(index: number) {
+  metaDraft.value.samples.splice(index, 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -633,6 +736,9 @@ async function saveMeta() {
       date: c.date.trim() || null,
       body: c.body,
     })),
+    cover_local: form.coverLocal,
+    cover_url: form.coverUrl,
+    samples: form.samples.map((s) => ({ url: s.url, local_path: s.localPath })),
   };
   await api.updateGameMetadata(props.detail.id, patch);
 }
@@ -728,7 +834,7 @@ async function requestClose() {
         <button class="earc-close" title="关闭" @click="requestClose">×</button>
       </div>
 
-      <!-- 顶层 3 个页签 -->
+      <!-- 顶层 4 个页签 -->
       <div class="earc-tabs">
         <button
           class="earc-mtab"
@@ -750,6 +856,13 @@ async function requestClose() {
           @click="activeMtab = 'details'"
         >
           详情与日志
+        </button>
+        <button
+          class="earc-mtab"
+          :class="{ active: activeMtab === 'media' }"
+          @click="activeMtab = 'media'"
+        >
+          封面与图集
         </button>
         <span class="earc-mtab-hint">
           {{ detail.metadata ? `元数据来源：${detail.metadata.source}` : "尚未下载元数据（可手动填写）" }}
@@ -1053,7 +1166,7 @@ async function requestClose() {
         </template>
 
         <!-- ==================== 页签 3：详情与日志 ==================== -->
-        <template v-else>
+        <template v-else-if="activeMtab === 'details'">
           <div class="earc-sub-bar">
             <div class="earc-sub-tabs">
               <button
@@ -1169,6 +1282,70 @@ async function requestClose() {
             <div v-if="metaDraft.changelog.length === 0" class="earc-empty-guide">
               还没有更新记录。点右上角「＋ 添加更新记录」开始录入。
             </div>
+          </div>
+        </template>
+
+        <!-- ==================== 页签 4：封面与图集 ==================== -->
+        <template v-else>
+          <label class="earc-label">主封面</label>
+          <div class="earc-media-cover-box">
+            <div class="earc-media-cover-preview" :class="{ 'is-empty': !coverSrc }">
+              <img v-if="coverSrc" :src="coverSrc" alt="" />
+              <span v-else>暂无主封面</span>
+            </div>
+            <div class="earc-media-cover-side">
+              <div class="earc-media-cover-desc">
+                首页卡片与详情页灯箱首图共用同一张主封面；选择本地图片后会复制进
+                <span class="mono">SakuMeta/</span> 目录统一管理。<br />
+                当前来源：<b>{{ coverSourceText }}</b>
+              </div>
+              <div class="earc-media-cover-actions">
+                <button class="sm primary" :disabled="mediaBusy" @click="pickCover">
+                  更换本地封面
+                </button>
+                <button class="sm danger" :disabled="!coverSrc || mediaBusy" @click="clearCover">
+                  移除封面
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="earc-sub-bar">
+            <label class="earc-label" style="margin: 0;">
+              样本预览图（{{ metaDraft.samples.length }} 张）
+            </label>
+            <button class="sm primary" :disabled="mediaBusy" @click="addSampleImage">
+              ＋ 添加本地图片
+            </button>
+          </div>
+
+          <div class="earc-sample-grid">
+            <div v-for="(s, i) in metaDraft.samples" :key="i" class="earc-sample-card">
+              <img v-if="sampleSrc(s)" :src="sampleSrc(s)" alt="" />
+              <div v-else class="earc-sample-empty">
+                {{ s.url ? "远程图（未下载）" : "无图" }}
+              </div>
+              <span class="earc-sample-idx">#{{ i + 1 }}</span>
+              <div class="earc-sample-hover">
+                <button
+                  class="xs primary"
+                  :disabled="!s.localPath || mediaBusy"
+                  :title="s.localPath ? '设为主封面' : '该图未落盘，无法设为封面'"
+                  @click="setSampleAsCover(i)"
+                >
+                  设为封面
+                </button>
+                <button class="xs danger" title="移除该图" @click="removeSample(i)">×</button>
+              </div>
+            </div>
+            <button class="earc-sample-add" :disabled="mediaBusy" @click="addSampleImage">
+              <span class="earc-sample-add-plus">＋</span>
+              <span>添加图片</span>
+            </button>
+          </div>
+
+          <div class="earc-media-foot-note">
+            注：PV 宣传视频与官方缩略图暂不在此手动编辑，仍由「下载元数据」维护。
           </div>
         </template>
       </div>

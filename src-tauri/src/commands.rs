@@ -18,11 +18,11 @@ use crate::locator;
 use crate::metadata;
 use crate::models::{
     AlterRef, AlterSummary, BlocklistRow, CacheConfig, CacheUsage, ExecutableRow, ExeCandidate,
-    GameDetail, GameMetadataPatch, GameRow, GameVersionRow, LocatorKind,
-    MetadataConflictChoice, MetadataFetchOutcome, MetadataSearchItem, MissingGameRow, NetworkConfig,
-    NewRepository, RepositoryDeletePreview, RepositoryLocator, RepositoryRow, ScanPhase,
-    ScanProgress, ScanScope, ScanSummary, TransferPreflight, TransferTaskView, UnblockOutcome,
-    VersionState, VideoAvailability, WritebackCandidates,
+    GameDetail, GameMetadataPatch, GameRow, GameVersionRow, LocatorKind, MetaImageKind,
+    MetadataConflictChoice, MetadataFetchOutcome, MetadataSearchItem, MissingGameRow,
+    NetworkConfig, NewRepository, RepositoryDeletePreview, RepositoryLocator, RepositoryRow,
+    ScanPhase, ScanProgress, ScanScope, ScanSummary, TransferPreflight, TransferTaskView,
+    UnblockOutcome, VersionState, VideoAvailability, WritebackCandidates,
 };
 use crate::scanner::{self, ScanConfig, ScanControl};
 use crate::state::{ActiveScan, AppState, ScanSlot};
@@ -2167,15 +2167,19 @@ pub fn update_game_metadata(
         Ok(meta)
     })?;
 
-    // 详情配图：删除不再被引用的本地文件（限 detail_images 目录内）
-    let keep: HashSet<String> = meta
-        .details
-        .iter()
-        .flat_map(|sec| sec.images.iter())
-        .filter_map(|img| img.local_path.clone())
+    // 图集：删除不再被引用的本地文件（限 detail_images / samples 与旧 cover.*）
+    let keep: HashSet<String> = std::iter::once(meta.cover_local.clone())
+        .flatten()
+        .chain(meta.samples.iter().filter_map(|s| s.local_path.clone()))
+        .chain(
+            meta.details
+                .iter()
+                .flat_map(|sec| sec.images.iter())
+                .filter_map(|img| img.local_path.clone()),
+        )
         .collect();
     if let Ok((repository_id, game_uuid)) = game_meta_identity(&state, game_id) {
-        let _ = metadata::cleanup_unused_detail_images(repository_id, &game_uuid, &keep);
+        let _ = metadata::cleanup_unused_media(repository_id, &game_uuid, &keep);
     }
     Ok(())
 }
@@ -2185,7 +2189,8 @@ pub fn import_game_meta_image(
     state: State<'_, AppState>,
     game_id: i64,
     source_path: String,
+    kind: MetaImageKind,
 ) -> AppResult<String> {
     let (repository_id, game_uuid) = game_meta_identity(&state, game_id)?;
-    metadata::import_detail_image(repository_id, &game_uuid, Path::new(&source_path))
+    metadata::import_meta_image(repository_id, &game_uuid, Path::new(&source_path), kind)
 }

@@ -21,7 +21,7 @@ use crate::models::{
     GameMetadata, GameMetadataPatch, MetadataChangelogItem, MetadataConflictChoice,
     MetadataConflictField, MetadataCreators, MetadataDetailSection, MetadataFetchOutcome,
     MetadataImageAsset, MetadataProgressEvent, MetadataSearchItem, MetadataVideoAsset,
-    NetworkConfig, VideoAvailability,
+    MetaImageKind, NetworkConfig, VideoAvailability,
 };
 use crate::scanner;
 
@@ -1193,6 +1193,9 @@ pub fn save_game_metadata(conn: &Connection, meta: &GameMetadata) -> AppResult<(
 /// 详情段落配图的本地子目录（相对 game_meta_dir）
 const DETAIL_IMAGE_DIR: &str = "detail_images";
 
+/// 样本图的本地子目录（相对 game_meta_dir）
+const SAMPLE_IMAGE_DIR: &str = "samples";
+
 /// 允许导入的图片扩展名
 const DETAIL_IMAGE_EXTS: [&str; 6] = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 
@@ -1272,21 +1275,40 @@ pub fn apply_manual_patch(
             body: item.body.clone(),
         })
         .collect();
+    meta.cover_local = trim_opt(&patch.cover_local);
+    meta.cover_url = trim_opt(&patch.cover_url);
+    meta.samples = patch
+        .samples
+        .iter()
+        .map(|asset| MetadataImageAsset {
+            url: asset.url.trim().to_string(),
+            local_path: trim_opt(&asset.local_path),
+        })
+        .collect();
     meta.updated_at = Db::now();
 
     save_game_metadata(conn, &meta)?;
 
-    // save_game_metadata 用 COALESCE 同步 games，这里显式覆盖以支持清空编号
+    // save_game_metadata 用 COALESCE 同步 games，这里显式覆盖以支持清空编号 / 移除封面
     conn.execute(
-        "UPDATE games SET display_name=?1, game_code=?2, updated_at=?3 WHERE id=?4",
-        params![title, meta.workno, meta.updated_at, game_id],
+        "UPDATE games SET display_name=?1, game_code=?2, cover_path=?3, updated_at=?4 WHERE id=?5",
+        params![title, meta.workno, meta.cover_local, meta.updated_at, game_id],
     )?;
 
     Ok(meta)
 }
 
-/// 把用户选到的本地图片复制进 SakuMeta 详情配图目录，返回落盘后的绝对路径
-pub fn import_detail_image(repo_id: i64, game_uuid: &str, source: &Path) -> AppResult<String> {
+/// 把用户选到的本地图片复制进 SakuMeta 对应目录，返回落盘后的绝对路径
+///
+/// - Cover 固定写到 `cover.<ext>`（与「下载元数据」同名，便于统一覆盖）
+/// - Sample 写到 `samples/imp_<uuid>.<ext>`
+/// - Detail 写到 `detail_images/<uuid>.<ext>`
+pub fn import_meta_image(
+    repo_id: i64,
+    game_uuid: &str,
+    source: &Path,
+    kind: MetaImageKind,
+) -> AppResult<String> {
     let ext = source
         .extension()
         .and_then(|e| e.to_str())
@@ -1303,33 +1325,68 @@ pub fn import_detail_image(repo_id: i64, game_uuid: &str, source: &Path) -> AppR
             source.to_string_lossy()
         )));
     }
-    let dir = game_meta_dir(repo_id, game_uuid)?.join(DETAIL_IMAGE_DIR);
+    let meta_dir = game_meta_dir(repo_id, game_uuid)?;
+    let (dir, name) = match kind {
+        MetaImageKind::Cover => (meta_dir.clone(), format!("cover.{ext}")),
+        MetaImageKind::Sample => (
+            meta_dir.join(SAMPLE_IMAGE_DIR),
+            format!("imp_{}.{ext}", uuid::Uuid::new_v4()),
+        ),
+        MetaImageKind::Detail => (
+            meta_dir.join(DETAIL_IMAGE_DIR),
+            format!("{}.{ext}", uuid::Uuid::new_v4()),
+        ),
+    };
     fs::create_dir_all(scanner::extend_path(&dir))?;
-    let dest = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
+    let dest = dir.join(name);
+    if dest.exists() {
+        let _ = fs::remove_file(scanner::extend_path(&dest));
+    }
     fs::copy(scanner::extend_path(source), scanner::extend_path(&dest))?;
     Ok(dest.to_string_lossy().to_string())
 }
 
-/// 清理详情配图目录里不再被引用的文件；目录外的文件绝不动
-pub fn cleanup_unused_detail_images(repo_id: i64, game_uuid: &str, keep: &HashSet<String>) -> usize {
-    let Ok(base) = game_meta_dir(repo_id, game_uuid) else {
-        return 0;
-    };
-    let dir = base.join(DETAIL_IMAGE_DIR);
-    if !dir.exists() {
-        return 0;
-    }
-    let Ok(entries) = fs::read_dir(scanner::extend_path(&dir)) else {
+/// 清理不再被引用的图集文件：详情配图 / 样本图目录，以及根目录下旧的 `cover.*`。
+/// 其它目录（videos / thumb / staging）与用户目录外的文件绝不动。
+pub fn cleanup_unused_media(repo_id: i64, game_uuid: &str, keep: &HashSet<String>) -> usize {
+    let Ok(meta_dir) = game_meta_dir(repo_id, game_uuid) else {
         return 0;
     };
     let mut removed = 0usize;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if keep.contains(&path.to_string_lossy().to_string()) {
+    for sub in [DETAIL_IMAGE_DIR, SAMPLE_IMAGE_DIR] {
+        let dir = meta_dir.join(sub);
+        if !dir.exists() {
             continue;
         }
-        if fs::remove_file(scanner::extend_path(&path)).is_ok() {
-            removed += 1;
+        let Ok(entries) = fs::read_dir(scanner::extend_path(&dir)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() || keep.contains(&path.to_string_lossy().to_string()) {
+                continue;
+            }
+            if fs::remove_file(scanner::extend_path(&path)).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(scanner::extend_path(&meta_dir)) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                continue;
+            }
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !name.starts_with("cover.") {
+                continue;
+            }
+            if keep.contains(&path.to_string_lossy().to_string()) {
+                continue;
+            }
+            if fs::remove_file(scanner::extend_path(&path)).is_ok() {
+                removed += 1;
+            }
         }
     }
     removed
@@ -2554,6 +2611,72 @@ mod tests {
             .with(|c| apply_manual_patch(c, game_id, &bad))
             .unwrap_err();
         assert!(matches!(err, AppError::InvalidInput(_)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_apply_manual_patch_cover_and_samples() {
+        let (db, dir) = temp_db("patch_media");
+        let game_id = seed_game(&db);
+
+        let patch = GameMetadataPatch {
+            title: Some("封面测试".into()),
+            cover_local: Some("C:/meta/cover.png".into()),
+            cover_url: None,
+            samples: vec![
+                MetadataImageAsset {
+                    url: String::new(),
+                    local_path: Some("C:/meta/samples/imp_1.png".into()),
+                },
+                MetadataImageAsset {
+                    url: "https://img.dlsite.jp/x.jpg".into(),
+                    local_path: None,
+                },
+            ],
+            ..Default::default()
+        };
+        db.with(|c| apply_manual_patch(c, game_id, &patch)).unwrap();
+
+        let (cover_path, ): (Option<String>,) = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT cover_path FROM games WHERE id=?1",
+                    params![game_id],
+                    |r| Ok((r.get(0)?,)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(cover_path.as_deref(), Some("C:/meta/cover.png"));
+
+        let loaded = db
+            .with(|c| load_game_metadata(c, game_id))
+            .unwrap()
+            .expect("metadata persisted");
+        assert_eq!(loaded.cover_local.as_deref(), Some("C:/meta/cover.png"));
+        assert_eq!(loaded.samples.len(), 2);
+        assert_eq!(loaded.samples[1].url, "https://img.dlsite.jp/x.jpg");
+
+        // 移除封面：cover_local 置空后 games.cover_path 也应为 NULL
+        let cleared = GameMetadataPatch {
+            title: Some("封面测试".into()),
+            cover_local: None,
+            cover_url: None,
+            samples: vec![],
+            ..Default::default()
+        };
+        db.with(|c| apply_manual_patch(c, game_id, &cleared))
+            .unwrap();
+        let (cover_path, ): (Option<String>,) = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT cover_path FROM games WHERE id=?1",
+                    params![game_id],
+                    |r| Ok((r.get(0)?,)),
+                )?)
+            })
+            .unwrap();
+        assert!(cover_path.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
