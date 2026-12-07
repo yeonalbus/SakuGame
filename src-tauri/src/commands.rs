@@ -461,7 +461,7 @@ pub fn create_manual_version(
     // 启动项必须位于该版本目录之下（允许更深层，用于兜底不规范结构）
     if !exe_rel.starts_with(&format!("{rel}/")) {
         return Err(AppError::InvalidInput(
-            "可执行文件必须位于该版本目录之下".into(),
+            "启动项必须位于该版本目录之下".into(),
         ));
     }
 
@@ -472,7 +472,7 @@ pub fn create_manual_version(
     }
     let exe_path = join_rel(Path::new(&root), &exe_rel);
     if !exe_path.is_file() {
-        return Err(AppError::InvalidInput(format!("可执行文件不存在：{exe_rel}")));
+        return Err(AppError::InvalidInput(format!("文件不存在：{exe_rel}")));
     }
 
     let label = rel.rsplit('/').next().unwrap_or(&rel).to_string();
@@ -544,39 +544,115 @@ pub fn add_manual_executable(
     relative_path: String,
 ) -> AppResult<i64> {
     let exe_rel = normalize_rel_arg(&relative_path);
-    let (game_id, repository_id, version_rel): (i64, i64, String) = state.db.with(|conn| {
+    let (repository_id, version_rel): (i64, String) = state.db.with(|conn| {
         conn.query_row(
-            "SELECT v.game_id, g.repository_id, v.relative_path
+            "SELECT g.repository_id, v.relative_path
              FROM game_versions v JOIN games g ON g.id = v.game_id WHERE v.id=?1",
             params![version_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?
         .ok_or(AppError::VersionNotFound(version_id))
     })?;
-    let _ = game_id;
 
     if !exe_rel.starts_with(&format!("{version_rel}/")) {
         return Err(AppError::InvalidInput(
-            "可执行文件必须位于该版本目录之下".into(),
+            "启动项必须位于该版本目录之下".into(),
         ));
     }
     let root = resolve_repository(&state.db, repository_id)?;
     let exe_path = join_rel(Path::new(&root), &exe_rel);
     if !exe_path.is_file() {
-        return Err(AppError::InvalidInput(format!("可执行文件不存在：{exe_rel}")));
+        return Err(AppError::InvalidInput(format!("文件不存在：{exe_rel}")));
     }
     let file_name = exe_rel.rsplit('/').next().unwrap_or(&exe_rel).to_string();
     let size = std::fs::metadata(&exe_path).map(|m| m.len()).unwrap_or(0);
 
     state.db.with(|conn| {
-        conn.execute(
-            "INSERT OR REPLACE INTO game_version_executables(version_id, relative_path, file_name,
-                size_bytes, is_selected, source, invalid, created_at)
-             VALUES(?1, ?2, ?3, ?4, 0, 'manual', 0, ?5)",
-            params![version_id, exe_rel, file_name, size as i64, Db::now()],
+        // 同路径已有行（scan 或 manual）→ 直接复用：不改 source，避免把扫描行改成手动行后重扫删掉
+        let existing: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM game_version_executables WHERE version_id=?1 AND relative_path=?2",
+                params![version_id, exe_rel],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match existing {
+            Some(id) => {
+                conn.execute(
+                    "UPDATE game_version_executables SET size_bytes=?1, invalid=0 WHERE id=?2",
+                    params![size as i64, id],
+                )?;
+                Ok(id)
+            }
+            None => {
+                conn.execute(
+                    "INSERT INTO game_version_executables(version_id, relative_path, file_name,
+                        size_bytes, is_selected, source, invalid, created_at)
+                     VALUES(?1, ?2, ?3, ?4, 0, 'manual', 0, ?5)",
+                    params![version_id, exe_rel, file_name, size as i64, Db::now()],
+                )?;
+                Ok(conn.last_insert_rowid())
+            }
+        }
+    })
+}
+
+/// 删除手动指定的启动项（扫描候选不可删，由重扫自动维护）。
+/// 删除的是当前选中项时，回退选中首条有效候选；没有候选则置空（启动按钮随之为不可用）。
+#[tauri::command]
+pub fn delete_manual_executable(
+    state: State<'_, AppState>,
+    version_id: i64,
+    executable_id: i64,
+) -> AppResult<()> {
+    state.db.with_mut(|conn| {
+        let tx = conn.transaction()?;
+        let row: Option<(String, bool)> = tx
+            .query_row(
+                "SELECT source, is_selected FROM game_version_executables
+                 WHERE id=?1 AND version_id=?2",
+                params![executable_id, version_id],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
+            )
+            .optional()?;
+        let Some((source, selected)) = row else {
+            return Err(AppError::ExecutableNotFound(executable_id));
+        };
+        if source != "manual" {
+            return Err(AppError::InvalidInput(
+                "扫描发现的候选不能手动删除（重新扫描会自动维护）".into(),
+            ));
+        }
+
+        tx.execute(
+            "DELETE FROM game_version_executables WHERE id=?1",
+            params![executable_id],
         )?;
-        Ok(conn.last_insert_rowid())
+
+        if selected {
+            tx.execute(
+                "UPDATE game_version_executables SET is_selected=0 WHERE version_id=?1",
+                params![version_id],
+            )?;
+            let next: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM game_version_executables
+                     WHERE version_id=?1 AND invalid=0 ORDER BY id LIMIT 1",
+                    params![version_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(next_id) = next {
+                tx.execute(
+                    "UPDATE game_version_executables SET is_selected=1 WHERE id=?1",
+                    params![next_id],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(())
     })
 }
 
@@ -1560,7 +1636,10 @@ fn normalize_rel_arg(rel: &str) -> String {
         .to_string()
 }
 
-/// 递归收集可执行文件候选（仅用于手动配置，深度受限）
+/// 递归收集启动项候选（仅用于手动配置，深度受限）。
+///
+/// 0.3.0 起收录 `.exe` / `.bat` / `.cmd`，且**不过排除名单**——这里是兜底给人工认的，
+/// 误杀奇葩命名的游戏本体比混进 setup.exe 更糟。
 fn collect_exes(
     dir: &Path,
     rel: &str,
@@ -1579,7 +1658,12 @@ fn collect_exes(
             subdirs.push((entry.path(), name));
             continue;
         }
-        if !name.to_lowercase().ends_with(".exe") {
+        let lower = name.to_lowercase();
+        let ext = Path::new(&lower)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        if !scanner::LAUNCH_EXTS.contains(&ext) {
             continue;
         }
         out.push(ExeCandidate {
@@ -1912,6 +1996,8 @@ pub fn get_version_states(
 // 启动（v2）
 // ---------------------------------------------------------------------------
 
+/// 启动当前版本的启动项。启动项可以是 `.exe` / `.bat` / `.cmd`（扫描或手动指定），
+/// 也可以是手动指定的非常规文件（由系统默认程序打开）。见下方按扩展名分派。
 #[tauri::command]
 pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
     let db = &state.db;
@@ -1951,19 +2037,37 @@ pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
     let abs_str = exe_abs.to_string_lossy().to_string();
     if abs_str.chars().count() > 260 {
         return Err(AppError::LaunchFailed(
-            "可执行文件路径超过系统 260 字符限制，游戏可能无法启动".into(),
+            "启动项路径超过系统 260 字符限制，游戏可能无法启动".into(),
         ));
     }
     if !exe_abs.exists() {
         return Err(AppError::LaunchFailed(
-            "可执行文件不存在，缓存可能已被清理".into(),
+            "启动项文件不存在，缓存可能已被清理".into(),
         ));
     }
+
+    let ext = exe_abs
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
     let dir = exe_abs.parent().map(|p| p.to_path_buf()).unwrap_or(pool);
-    std::process::Command::new(&exe_abs)
-        .current_dir(&dir)
-        .spawn()
-        .map_err(|e| AppError::LaunchFailed(e.to_string()))?;
+
+    // 0.3.0：按扩展名分派启动方式
+    // - .exe            直接执行（工作目录 = 启动项所在目录）
+    // - .bat / .cmd     走 cmd /C，照常弹控制台窗口（不隐藏）
+    // - 其余（.lnk/.html/.jar/.swf…）交给系统默认程序，等同双击
+    let spawned = match ext.as_str() {
+        "exe" => std::process::Command::new(&exe_abs)
+            .current_dir(&dir)
+            .spawn(),
+        "bat" | "cmd" => std::process::Command::new("cmd")
+            .arg("/C")
+            .arg(&abs_str)
+            .current_dir(&dir)
+            .spawn(),
+        _ => std::process::Command::new("explorer").arg(&abs_str).spawn(),
+    };
+    spawned.map_err(|e| AppError::LaunchFailed(e.to_string()))?;
     Ok(())
 }
 

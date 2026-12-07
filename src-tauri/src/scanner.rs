@@ -4,8 +4,12 @@
 //! - **下探固定两层**：仓库根的直接子目录 = 档案；其直接子目录 = 版本。版本层以下一律不下探。
 //! - **建档强断言**：仓库根下每个直接子目录必定建档案，与内容无关（D18：宁可误报不可漏档）。
 //! - **版本判定**：目录的**直接子文件**含候选 exe 或压缩包才算一个版本；埋在子目录里的不算。
+//!   `.bat` / `.cmd` **不参与**版本判定（0.3.0 起它们只是启动项候选）。
+//! - **启动项候选**（0.3.0）：版本目录直接子文件中、过排除名单的 `.exe` / `.bat` / `.cmd`，
+//!   落库为「启动项」，与版本判定用的 `.exe` 探测分开收集。
 //! - **exe 优先**（Q-G）：同一目录同时有 exe 与压缩包 → folder 型。
-//! - **排除名单**（D18）：只用于「选候选」，不参与「是否建档」的判定。
+//! - **排除名单**（D18）：只用于「选候选」，不参与「是否建档」的判定；按扩展名无关的**词干**匹配，
+//!   因此 `.exe` / `.bat` / `.cmd` 共用同一份词干名单。
 //! - **根级目录排除**：系统 / 回收站 / 索引目录不建档。
 //! - 不读 exe 内容（性能红线）；不跟随符号链接 / junction；支持长路径。
 
@@ -25,12 +29,15 @@ use crate::models::{
 // 配置
 // ---------------------------------------------------------------------------
 
+/// 启动项候选扩展名（0.3.0 写死在代码里，不进设置页）
+pub const LAUNCH_EXTS: [&str; 3] = ["exe", "bat", "cmd"];
+
 #[derive(Debug, Clone)]
 pub struct ScanConfig {
     /// 压缩文件白名单（Q-I：不含 bin/cue；.bin 实测为数据文件）
     pub archive_exts: Vec<String>,
-    /// exe 文件名排除正则（大小写不敏感）
-    pub exclude_file_patterns: Vec<Regex>,
+    /// 候选排除正则（匹配**去扩展名的词干**，大小写不敏感；.exe/.bat/.cmd 共用）
+    pub exclude_stems: Vec<Regex>,
     /// exe 所在路径段排除（小写比较）
     pub exclude_path_segments: Vec<String>,
     /// 仓库根级目录排除（小写；支持结尾 `*` 前缀通配）
@@ -52,22 +59,27 @@ struct PartMatcher {
 
 impl Default for ScanConfig {
     fn default() -> Self {
-        let exclude_file_patterns = [
-            r"^unins.*\.exe$",
-            r"^setup.*\.exe$",
-            r"^.*crash.*\.exe$",
-            r"^.*report.*\.exe$",
-            r"^dxsetup\.exe$",
-            r"^vcredist.*\.exe$",
-            r"^oalinst\.exe$",
-            r"^unitycrashhandler.*\.exe$",
-            r"^ue4prereqsetup.*\.exe$",
-            r"^notification_helper\.exe$",
-            r"^.*helper\.exe$",
-            r"^chromedriver\.exe$",
-            r"^mtool.*\.exe$",
-            r"^config\.exe$",
-            r"^settings\.exe$",
+        // 词干名单：对 .exe / .bat / .cmd 统一生效（0.3.0 起扩展名不参与排除判定）
+        let exclude_stems = [
+            r"^unins.*$",
+            r"^setup.*$",
+            r"^.*crash.*$",
+            r"^.*report.*$",
+            r"^dxsetup$",
+            r"^vcredist.*$",
+            r"^oalinst$",
+            r"^unitycrashhandler.*$",
+            r"^ue4prereqsetup.*$",
+            r"^notification_helper$",
+            r"^.*helper$",
+            r"^chromedriver$",
+            r"^mtool.*$",
+            r"^config$",
+            r"^settings$",
+            // 脚本噪声（0.3.0）：安装 / 卸载 / 修复类批处理
+            r"^install.*$",
+            r"^uninstall.*$",
+            r"^repair.*$",
         ]
         .iter()
         .filter_map(|p| Regex::new(&format!("(?i){}", p)).ok())
@@ -139,7 +151,7 @@ impl Default for ScanConfig {
             .iter()
             .map(|s| s.to_string())
             .collect(),
-            exclude_file_patterns,
+            exclude_stems,
             exclude_path_segments,
             root_excluded_dirs,
             known_anchors: HashMap::new(),
@@ -172,12 +184,10 @@ impl ScanConfig {
         None
     }
 
-    fn is_excluded_exe(&self, rel_path_lower: &str, file_name_lower: &str) -> bool {
-        if self
-            .exclude_file_patterns
-            .iter()
-            .any(|re| re.is_match(file_name_lower))
-        {
+    /// 候选排除判定：词干正则（与扩展名无关）+ 路径段包含。
+    /// `.exe` 判定与启动项候选（`.exe`/`.bat`/`.cmd`）共用这一套。
+    fn is_excluded_candidate(&self, rel_path_lower: &str, stem_lower: &str) -> bool {
+        if self.exclude_stems.iter().any(|re| re.is_match(stem_lower)) {
             return true;
         }
         self.exclude_path_segments
@@ -385,22 +395,23 @@ fn classify_game(
         }
     };
 
-    let (direct_exes, direct_archives) = split_files(&entries, rel, config);
+    let split = split_files(&entries, rel, config);
 
     // ---- 紧凑型：游戏标识层自身直接含 exe / 压缩包 → 截断，1 个版本 ----
-    if !direct_exes.is_empty() || !direct_archives.is_empty() {
+    if !split.version_exes.is_empty() || !split.archives.is_empty() {
         let size = dir_size_total(&entries);
         let version = VersionEntry {
             relative_path: rel.to_string(),
             version_label: display_name.clone(),
-            game_type: if !direct_exes.is_empty() {
+            game_type: if !split.version_exes.is_empty() {
                 GameType::Folder
             } else {
                 GameType::Archive
             },
             size_bytes: size,
-            executables: direct_exes,
-            archive_groups: build_archive_groups(config, &direct_archives),
+            // 启动项候选（.exe/.bat/.cmd）落库；是否成版本只看 version_exes / archives
+            executables: split.launch_items,
+            archive_groups: build_archive_groups(config, &split.archives),
             skipped: false,
         };
 
@@ -450,23 +461,24 @@ fn classify_game(
                 continue;
             }
         };
-        let (s_exes, s_archives) = split_files(&sub_entries, &sub_rel, config);
-        if s_exes.is_empty() && s_archives.is_empty() {
-            // 对象定义：版本标识层下必须存在可执行文件或压缩包，且不能在子目录中
+        let split = split_files(&sub_entries, &sub_rel, config);
+        if split.version_exes.is_empty() && split.archives.is_empty() {
+            // 对象定义：版本标识层下必须存在可执行文件或压缩包，且不能在子目录中。
+            // 只有 .bat / .cmd 的目录不算版本（脚本只作启动项，不参与判定）。
             continue;
         }
         let size = dir_size_total(&sub_entries);
         versions.push(VersionEntry {
             relative_path: sub_rel,
             version_label: sub.name.clone(),
-            game_type: if !s_exes.is_empty() {
+            game_type: if !split.version_exes.is_empty() {
                 GameType::Folder
             } else {
                 GameType::Archive
             },
             size_bytes: size,
-            executables: s_exes,
-            archive_groups: build_archive_groups(config, &s_archives),
+            executables: split.launch_items,
+            archive_groups: build_archive_groups(config, &split.archives),
             skipped: false,
         });
     }
@@ -481,43 +493,77 @@ fn classify_game(
     }
 }
 
-/// 把目录的直接文件分成「候选可执行文件」与「压缩文件」（均为文件名 + 大小）
-fn split_files(
-    entries: &[DirEntry],
-    rel_base: &str,
-    config: &ScanConfig,
-) -> (Vec<ExeCandidate>, Vec<(String, u64)>) {
-    let mut exes = Vec::new();
-    let mut archives = Vec::new();
+/// 目录直接文件的分类结果
+struct FileSplit {
+    /// 版本判定用：直接子文件中的候选 `.exe`（过排除名单）
+    version_exes: Vec<ExeCandidate>,
+    /// 启动项候选：直接子文件中的 `.exe` / `.bat` / `.cmd`（过排除名单）
+    launch_items: Vec<ExeCandidate>,
+    /// 压缩文件（文件名 + 大小）
+    archives: Vec<(String, u64)>,
+}
+
+/// 把目录的直接文件分成「版本判定用 exe」「启动项候选」「压缩文件」。
+///
+/// 判定与启动项共用一次目录遍历，但两者的收录条件不同：
+/// - `version_exes` 只收 `.exe`，决定"是否构成版本"与 `game_type`；
+/// - `launch_items` 收 `.exe` / `.bat` / `.cmd`，只作为启动项候选落库。
+fn split_files(entries: &[DirEntry], rel_base: &str, config: &ScanConfig) -> FileSplit {
+    let mut split = FileSplit {
+        version_exes: Vec::new(),
+        launch_items: Vec::new(),
+        archives: Vec::new(),
+    };
 
     for de in entries.iter().filter(|e| !e.is_dir) {
         // 分卷优先（.7z.001 之类扩展名不在白名单，靠正则识别）
         if config.match_part(&de.name).is_some() || config.is_archive_ext(&de.name).is_some() {
-            archives.push((de.name.clone(), de.size));
+            split.archives.push((de.name.clone(), de.size));
             continue;
         }
-        if de.name.to_lowercase().ends_with(".exe") {
-            let file_lower = de.name.to_lowercase();
-            let rel_lower = format!("{}/{}", rel_base.to_lowercase(), file_lower);
-            if !config.is_excluded_exe(&rel_lower, &file_lower) {
-                exes.push(ExeCandidate {
-                    relative_path: format!("{}/{}", rel_base, de.name),
-                    file_name: de.name.clone(),
-                    size_bytes: de.size,
-                });
-            }
+
+        let name_lower = de.name.to_lowercase();
+        let Some(ext) = Path::new(&name_lower)
+            .extension()
+            .map(|e| e.to_string_lossy().to_string())
+        else {
+            continue;
+        };
+        if !LAUNCH_EXTS.contains(&ext.as_str()) {
+            continue;
         }
+
+        let rel_lower = format!("{}/{}", rel_base.to_lowercase(), name_lower);
+        let stem = Path::new(&name_lower)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if config.is_excluded_candidate(&rel_lower, &stem) {
+            continue;
+        }
+
+        let candidate = ExeCandidate {
+            relative_path: format!("{}/{}", rel_base, de.name),
+            file_name: de.name.clone(),
+            size_bytes: de.size,
+        };
+        if ext == "exe" {
+            split.version_exes.push(candidate.clone());
+        }
+        split.launch_items.push(candidate);
     }
-    (exes, archives)
+
+    split
 }
 
-/// 目录是否含「候选 exe 或压缩文件」（只列一层，用于截断可见性提示）
+/// 目录是否含「候选 exe 或压缩文件」（只列一层，用于截断可见性提示）。
+/// 只用判定口径：`.bat` / `.cmd` 不算"藏着版本"。
 fn dir_has_content(dir: &Path, rel: &str, config: &ScanConfig) -> bool {
     let Ok(entries) = list_dir(&extend_path(dir)) else {
         return false;
     };
-    let (exes, archives) = split_files(&entries, rel, config);
-    !exes.is_empty() || !archives.is_empty()
+    let split = split_files(&entries, rel, config);
+    !split.version_exes.is_empty() || !split.archives.is_empty()
 }
 
 /// 把本目录收集到的压缩文件按组聚合（D6：分卷聚合）
@@ -1013,5 +1059,96 @@ mod tests {
         assert_eq!(list, vec!["#recycle".to_string(), "@eadir".to_string()]);
         assert!(parse_root_excluded(Some("not json".to_string())).is_empty());
         assert!(parse_root_excluded(None).is_empty());
+    }
+
+    // ---- 0.3.0：启动项候选（.exe/.bat/.cmd）与版本判定分离 ----
+
+    #[test]
+    fn t0300_bat_only_dir_is_not_version() {
+        let root = tmp_root("t0300");
+        let g = root.join("RJ100");
+        let v = g.join("Ver1.0");
+        fs::create_dir_all(&v).unwrap();
+        write(&v, "start.bat");
+        write(&v, "run.cmd");
+
+        let report = scan(&root);
+        assert_eq!(report.games.len(), 1, "强断言：仍建档");
+        assert!(
+            report.games[0].versions.is_empty(),
+            "只有脚本（没有直属 .exe / 压缩包）不算版本"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn t0301_launch_items_include_scripts() {
+        let root = tmp_root("t0301");
+        let v = root.join("RJ101").join("Ver1.0");
+        fs::create_dir_all(&v).unwrap();
+        write(&v, "game.exe");
+        write(&v, "launch.bat");
+        write(&v, "run.cmd");
+
+        let report = scan(&root);
+        let ver = &report.games[0].versions[0];
+        assert_eq!(ver.game_type, GameType::Folder, "有 .exe → folder 型");
+        let names: Vec<&str> = ver.executables.iter().map(|e| e.file_name.as_str()).collect();
+        assert_eq!(names.len(), 3, "exe / bat / cmd 都进启动项候选");
+        assert!(names.contains(&"game.exe"));
+        assert!(names.contains(&"launch.bat"));
+        assert!(names.contains(&"run.cmd"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn t0302_script_noise_is_excluded() {
+        let root = tmp_root("t0302");
+        let v = root.join("RJ102").join("Ver1.0");
+        fs::create_dir_all(&v).unwrap();
+        write(&v, "game.exe");
+        write(&v, "install.bat");
+        write(&v, "uninstall.cmd");
+        write(&v, "repair_tools.bat");
+
+        let report = scan(&root);
+        let names: Vec<&str> = report.games[0].versions[0]
+            .executables
+            .iter()
+            .map(|e| e.file_name.as_str())
+            .collect();
+        assert_eq!(names, vec!["game.exe"], "安装 / 卸载 / 修复类脚本按词干排除");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn t0303_script_in_subdir_does_not_count_as_truncation() {
+        let root = tmp_root("t0303");
+        let g = root.join("RJ103");
+        fs::create_dir_all(g.join("data")).unwrap();
+        write(&g, "game.exe");
+        write(&g.join("data"), "run_game.bat");
+
+        let report = scan(&root);
+        // 截断告警只看「子目录里还藏着 exe 或压缩包」，脚本不算
+        assert_eq!(report.warnings.truncated_with_version_dirs, 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn t0304_archive_version_keeps_script_launch_items() {
+        let root = tmp_root("t0304");
+        let v = root.join("RJ104").join("Ver1.0");
+        fs::create_dir_all(&v).unwrap();
+        write(&v, "game.7z");
+        write(&v, "setup.bat"); // 噪声，被排除
+        write(&v, "start.bat"); // 保留为启动项候选
+
+        let report = scan(&root);
+        let ver = &report.games[0].versions[0];
+        assert_eq!(ver.game_type, GameType::Archive);
+        let names: Vec<&str> = ver.executables.iter().map(|e| e.file_name.as_str()).collect();
+        assert_eq!(names, vec!["start.bat"]);
+        let _ = fs::remove_dir_all(&root);
     }
 }

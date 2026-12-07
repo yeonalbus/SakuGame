@@ -157,7 +157,7 @@ pub struct ArchiveFile {
     pub part_index: Option<u32>,
 }
 
-/// 版本内的候选可执行文件（未命中排除名单）
+/// 版本内的启动项候选（`.exe` / `.bat` / `.cmd`，未命中排除名单）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExeCandidate {
     /// 相对仓库根（可能是紧凑型的游戏目录，也可能是版本目录）
@@ -351,7 +351,7 @@ pub struct GameRow {
     pub meta_cover_path: Option<String>,
 }
 
-/// 版本内的可执行文件行
+/// 版本内的启动项行（扫描候选或手动指定）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutableRow {
     pub id: i64,

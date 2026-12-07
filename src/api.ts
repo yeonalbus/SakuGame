@@ -82,6 +82,8 @@ export const api = {
     }),
   addManualExecutable: (versionId: number, relativePath: string) =>
     invoke<number>("add_manual_executable", { versionId, relativePath }),
+  deleteManualExecutable: (versionId: number, executableId: number) =>
+    invoke<void>("delete_manual_executable", { versionId, executableId }),
   listExecutableCandidates: (repositoryId: number, relativePath: string, maxDepth?: number) =>
     invoke<ExeCandidate[]>("list_executable_candidates", {
       repositoryId,

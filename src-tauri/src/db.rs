@@ -201,7 +201,7 @@ CREATE TABLE IF NOT EXISTS game_versions (
     UNIQUE (game_id, relative_path)
 );
 
--- 版本内候选 / 手填可执行文件
+-- 版本内启动项候选 / 手填启动项
 CREATE TABLE IF NOT EXISTS game_version_executables (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     version_id    INTEGER NOT NULL REFERENCES game_versions(id) ON DELETE CASCADE,

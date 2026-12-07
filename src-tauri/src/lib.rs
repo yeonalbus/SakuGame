@@ -52,6 +52,7 @@ pub fn run() {
             commands::list_executable_candidates,
             commands::create_manual_version,
             commands::add_manual_executable,
+            commands::delete_manual_executable,
             commands::delete_version,
             commands::delete_game,
             commands::list_missing_games,

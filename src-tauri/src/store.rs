@@ -300,7 +300,7 @@ fn refresh_game_size(tx: &Transaction<'_>, game_id: i64, now: &str) -> AppResult
     Ok(())
 }
 
-/// 刷新扫描来源的可执行文件候选；保留用户选择与手填项（§6）
+/// 刷新扫描来源的启动项候选；保留用户选择与手填项（§6）
 fn replace_scan_executables(
     tx: &Transaction<'_>,
     version_id: i64,
@@ -926,7 +926,7 @@ mod tests {
         let repo = seed_repo(&db);
 
         apply_report(&db, repo, &[compact_game("K", "game.exe")], true).unwrap();
-        // 用户手动添加同一路径的可执行文件（commands 层用 INSERT OR REPLACE）
+        // 用户手动添加同一路径的启动项（commands 层对已存在行复用，不改 source）
         db.with(|c| {
             c.execute(
                 "INSERT OR REPLACE INTO game_version_executables(version_id, relative_path, file_name,
