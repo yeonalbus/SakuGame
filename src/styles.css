@@ -2063,17 +2063,36 @@ button.xs {
   background: rgba(14, 16, 20, 0.82);
 }
 
-.gdet-video-mock {
+/* 视频暂停态：统一封面容器（缩略图 / 首帧 / 主封面三级回退 + 交互浮层） */
+.gdet-video-cover {
+  position: relative;
   width: 100%;
   height: 100%;
-  background: radial-gradient(circle at 50% 45%, #23304a 0%, #0f1218 80%);
+  background: #0e1014;
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  padding: 16px;
-  text-align: center;
+  overflow: hidden;
+}
+
+.gdet-video-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(14, 16, 20, 0) 40%,
+    rgba(14, 16, 20, 0.55) 100%
+  );
+}
+
+.gdet-video-cover .gdet-stage-img,
+.gdet-video-cover .gdet-stage-video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  cursor: default;
 }
 
 .gdet-play-circle {
@@ -2087,6 +2106,43 @@ button.xs {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.gdet-play-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  padding-left: 4px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+.gdet-play-center:hover {
+  background: rgba(91, 140, 255, 1);
+}
+
+.gdet-video-open {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 3;
+  font-size: 11px;
+  padding: 4px 9px;
+  background: rgba(14, 16, 20, 0.82);
+}
+
+.gdet-video-badge {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 3;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(14, 16, 20, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-dim);
 }
 
 .gdet-stage-empty {
@@ -2169,6 +2225,24 @@ button.xs {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+/* 有专属缩略图时：右下角 ▶ 角标（区别于普通样本图） */
+.gdet-thumb-play-badge {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  z-index: 1;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 9px;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
 }
 
 .gdet-thumb-tag {

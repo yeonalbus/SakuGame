@@ -353,6 +353,10 @@ export interface MetadataVideoAsset {
   url: string;
   local_path: string | null;
   title: string | null;
+  /** 视频封面缩略图（Chobit 官方 / 未来 Steam、DMM；老数据为 null） */
+  thumb_url?: string | null;
+  /** 视频封面缩略图本地缓存（随元数据下载，不受「下载视频」开关控制） */
+  thumb_local?: string | null;
 }
 
 export interface GameMetadata {

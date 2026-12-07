@@ -55,9 +55,19 @@ const videoPlaying = ref(false);
 const videoStates = ref<VideoAvailability[]>([]);
 const zoomOpen = ref(false);
 const thumbsTrackEl = ref<HTMLElement | null>(null);
+/** 已确认加载失败的视频封面地址（破图时自动降级到首帧 / 主封面） */
+const failedPosters = ref<Set<string>>(new Set());
 
 type LightboxItem =
-  | { kind: "video"; label: string; url: string; localPath: string | null; localOk: boolean }
+  | {
+      kind: "video";
+      label: string;
+      url: string;
+      localPath: string | null;
+      localOk: boolean;
+      /** 视频专属封面：本地缩略图 → 远程缩略图 → null（走首帧兜底） */
+      poster: string | null;
+    }
   | { kind: "image"; label: string; src: string };
 
 const meta = computed(() => detail.value?.metadata ?? null);
@@ -66,17 +76,18 @@ const lightboxItems = computed<LightboxItem[]>(() => {
   const items: LightboxItem[] = [];
   const m = meta.value;
   if (m) {
-    if (m.videos.length > 0) {
-      const v0 = m.videos[0];
-      const vCheck = videoStates.value.find((x) => x.url === v0.url);
+    // 多视频支持：全部 PV 都进灯箱与底部缩略图条
+    m.videos.forEach((v, idx) => {
+      const vCheck = videoStates.value.find((x) => x.url === v.url);
       items.push({
         kind: "video",
-        label: v0.title || "PV 宣传片",
-        url: v0.url,
-        localPath: v0.local_path,
-        localOk: vCheck ? vCheck.local_ok : Boolean(v0.local_path),
+        label: v.title || (m.videos.length > 1 ? `PV ${idx + 1}` : "PV 宣传片"),
+        url: v.url,
+        localPath: v.local_path,
+        localOk: vCheck ? vCheck.local_ok : Boolean(v.local_path),
+        poster: v.thumb_local ? convertFileSrc(v.thumb_local) : v.thumb_url || null,
       });
-    }
+    });
     const covPath = m.cover_local || detail.value?.cover_path;
     if (covPath) {
       items.push({ kind: "image", label: "高清主封面", src: convertFileSrc(covPath) });
@@ -103,6 +114,45 @@ const activeVideoSrc = computed(() => {
   if (cur.localPath && cur.localOk) return convertFileSrc(cur.localPath);
   return cur.url;
 });
+
+/** 视频是否可内嵌播放（.mp4 / .webm / Tauri asset 协议） */
+const embeddableVideo = computed(() => {
+  const src = activeVideoSrc.value;
+  if (!src) return false;
+  const lower = src.toLowerCase();
+  return lower.includes(".mp4") || lower.includes(".webm") || lower.startsWith("asset:");
+});
+
+/** 视频专属封面（加载失败时置空，自动降级到首帧 / 主封面） */
+const videoPosterSrc = computed(() => {
+  const cur = currentLightbox.value;
+  if (!cur || cur.kind !== "video") return null;
+  return posterOk(cur.poster) ? cur.poster : null;
+});
+
+/** 页面级兜底封面：元数据主封面本地文件 → 库中 cover_path */
+const fallbackCoverSrc = computed(() => {
+  const p = meta.value?.cover_local || detail.value?.cover_path;
+  return p ? convertFileSrc(p) : null;
+});
+
+/** 首帧预览地址：无 # 时拼 #t=0.1，只抓元数据 + 首帧，不整段下载 */
+const videoPreviewSrc = computed(() => {
+  const src = activeVideoSrc.value;
+  if (!src || !embeddableVideo.value) return null;
+  return src.includes("#") ? src : `${src}#t=0.1`;
+});
+
+function posterOk(src: string | null | undefined): boolean {
+  return Boolean(src && !failedPosters.value.has(src));
+}
+
+function onPosterError(src: string | null | undefined) {
+  if (!src) return;
+  const next = new Set(failedPosters.value);
+  next.add(src);
+  failedPosters.value = next;
+}
 
 const creatorRows = computed(() => {
   const m = meta.value;
@@ -141,6 +191,10 @@ function toggleVideoPlay() {
   if (!cur || cur.kind !== "video") return;
   if (cur.localPath && !cur.localOk) {
     emit("toast", "本地视频资源缺失，已使用外链播放（若无法加载请检查网络代理设置）", true);
+  }
+  if (!embeddableVideo.value) {
+    emit("toast", "该视频源不支持内嵌播放，请使用「在浏览器中打开」", true);
+    return;
   }
   videoPlaying.value = !videoPlaying.value;
 }
@@ -641,19 +695,51 @@ onUnmounted(() => {
           <template v-if="currentLightbox">
             <template v-if="currentLightbox.kind === 'video'">
               <video
-                v-if="videoPlaying && activeVideoSrc && (activeVideoSrc.includes('.mp4') || activeVideoSrc.includes('.webm') || activeVideoSrc.startsWith('asset:'))"
-                :src="activeVideoSrc"
+                v-if="videoPlaying && embeddableVideo"
+                :key="activeVideoSrc || undefined"
+                :src="activeVideoSrc || undefined"
+                :poster="videoPosterSrc || fallbackCoverSrc || undefined"
                 controls
                 autoplay
                 class="gdet-stage-video"
                 @error="emit('toast', '视频外链不可达或格式不支持，请检查网络代理设置或使用浏览器打开', true)"
               />
-              <div v-else class="gdet-video-mock">
-                <button class="gdet-play-circle" @click="toggleVideoPlay">▶</button>
-                <div class="faint" style="font-size: 12px;">
-                  {{ currentLightbox.localPath && currentLightbox.localOk ? "本地视频就绪 · 点击内嵌播放" : "P0 默认暂停 · 点击内嵌播放或浏览器打开" }}
-                </div>
-                <button class="sm" @click="openVideoExternal(currentLightbox.url)">在浏览器中打开</button>
+              <div v-else class="gdet-video-cover">
+                <!-- 三级封面回退：视频专属缩略图 → 视频首帧 → 页级主封面 -->
+                <img
+                  v-if="videoPosterSrc"
+                  :src="videoPosterSrc"
+                  alt=""
+                  class="gdet-stage-img"
+                  @error="onPosterError(videoPosterSrc)"
+                />
+                <video
+                  v-else-if="videoPreviewSrc"
+                  :key="'prev-' + activeVideoSrc"
+                  :src="videoPreviewSrc"
+                  :poster="fallbackCoverSrc || undefined"
+                  preload="metadata"
+                  muted
+                  playsinline
+                  class="gdet-stage-video"
+                  @error="emit('toast', '视频首帧不可达，已使用主封面兜底', true)"
+                />
+                <img
+                  v-else-if="fallbackCoverSrc"
+                  :src="fallbackCoverSrc"
+                  alt=""
+                  class="gdet-stage-img"
+                />
+                <button class="gdet-play-circle gdet-play-center" @click="toggleVideoPlay">▶</button>
+                <button
+                  class="sm gdet-video-open"
+                  @click.stop="openVideoExternal(currentLightbox.url)"
+                >
+                  在浏览器中打开
+                </button>
+                <span class="gdet-video-badge">
+                  {{ currentLightbox.localPath && currentLightbox.localOk ? "本地视频" : "在线视频" }}
+                </span>
               </div>
             </template>
             <template v-else>
@@ -691,7 +777,11 @@ onUnmounted(() => {
               @click="selectLightbox(idx)"
             >
               <template v-if="item.kind === 'video'">
-                <div class="gdet-thumb-video">▶</div>
+                <template v-if="item.poster && posterOk(item.poster)">
+                  <img :src="item.poster" alt="" @error="onPosterError(item.poster)" />
+                  <span class="gdet-thumb-play-badge">▶</span>
+                </template>
+                <div v-else class="gdet-thumb-video">▶</div>
               </template>
               <img v-else :src="item.src" alt="" />
             </div>
