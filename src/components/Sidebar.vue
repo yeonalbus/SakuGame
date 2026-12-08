@@ -1,31 +1,191 @@
 <script setup lang="ts">
-defineProps<{ active: string }>();
-const emit = defineEmits<{ navigate: [key: string] }>();
+import { computed, ref, watch } from "vue";
+import type { HomeScope, RepositoryRow } from "../types";
+
+const props = defineProps<{
+  /** 当前高亮项：`all` | `cache` | `repo:<id>` | `transfer` | `settings` | `recommend` | `ingest` */
+  active: string;
+  repositories: RepositoryRow[];
+  /** 侧栏徽章计数（由 App.vue 统一计算） */
+  counts: { all: number; cache: number; byRepo: Record<number, number> };
+}>();
+
+const emit = defineEmits<{
+  navigate: [key: "transfer" | "settings" | "recommend" | "ingest"];
+  selectScope: [scope: HomeScope];
+}>();
+
+/** 仓库折叠：前 2 个常显，第 3 个起折叠进「... 展开其余 N 个」 */
+const extraExpanded = ref(false);
+
+const visibleRepos = computed(() => props.repositories.slice(0, 2));
+const extraRepos = computed(() => props.repositories.slice(2));
+
+// 仓库数降到 2 个以内时复位折叠态，避免残留「已展开」状态
+watch(
+  () => props.repositories.length,
+  (n) => {
+    if (n <= 2) extraExpanded.value = false;
+  },
+);
+
+function scopeBadgeOf(repoId: number): number {
+  return props.counts.byRepo[repoId] ?? 0;
+}
 </script>
 
 <template>
   <aside class="sidebar">
     <div class="brand" data-tauri-drag-region>SakuGame</div>
-    <button
-      class="nav-item"
-      :class="{ active: active === 'home' }"
-      @click="emit('navigate', 'home')"
-    >
-      主页
-    </button>
-    <button
-      class="nav-item"
-      :class="{ active: active === 'transfer' }"
-      @click="emit('navigate', 'transfer')"
-    >
-      搬运
-    </button>
-    <button
-      class="nav-item"
-      :class="{ active: active === 'settings' }"
-      @click="emit('navigate', 'settings')"
-    >
-      设置
-    </button>
+
+    <div class="sidebar-scroll">
+      <div class="nav-section first">仓库</div>
+
+      <div class="nav-heading">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />
+        </svg>
+        <span>主页</span>
+      </div>
+
+      <div class="nav-tree">
+        <button
+          type="button"
+          class="nav-item"
+          :class="{ active: active === 'all' }"
+          @click="emit('selectScope', { kind: 'all' })"
+        >
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="7" height="7" rx="1.5" />
+            <rect x="14" y="3" width="7" height="7" rx="1.5" />
+            <rect x="3" y="14" width="7" height="7" rx="1.5" />
+            <rect x="14" y="14" width="7" height="7" rx="1.5" />
+          </svg>
+          <span class="nav-label">全部</span>
+          <span class="nav-badge">{{ counts.all }}</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-item"
+          :class="{ active: active === 'cache' }"
+          @click="emit('selectScope', { kind: 'cache' })"
+        >
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M13 2 3 14h9l-1 8 10-12h-9z" />
+          </svg>
+          <span class="nav-label">缓存</span>
+          <span class="nav-badge">{{ counts.cache }}</span>
+        </button>
+
+        <button
+          v-for="r in visibleRepos"
+          :key="r.id"
+          type="button"
+          class="nav-item"
+          :class="{ active: active === `repo:${r.id}` }"
+          :title="r.name"
+          @click="emit('selectScope', { kind: 'repo', repoId: r.id })"
+        >
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+          </svg>
+          <span class="nav-label">{{ r.name }}</span>
+          <span class="nav-badge">{{ scopeBadgeOf(r.id) }}</span>
+        </button>
+
+        <div v-if="extraRepos.length > 0" class="repo-extra" :class="{ collapsed: !extraExpanded }">
+          <button
+            v-for="r in extraRepos"
+            :key="r.id"
+            type="button"
+            class="nav-item"
+            :class="{ active: active === `repo:${r.id}` }"
+            :title="r.name"
+            @click="emit('selectScope', { kind: 'repo', repoId: r.id })"
+          >
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            </svg>
+            <span class="nav-label">{{ r.name }}</span>
+            <span class="nav-badge">{{ scopeBadgeOf(r.id) }}</span>
+          </button>
+        </div>
+
+        <button
+          v-if="extraRepos.length > 0"
+          type="button"
+          class="nav-toggle"
+          :class="{ expanded: extraExpanded }"
+          @click="extraExpanded = !extraExpanded"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+          <span>{{ extraExpanded ? "收起仓库" : `... 展开其余 ${extraRepos.length} 个` }}</span>
+        </button>
+      </div>
+
+      <div class="nav-section">工具</div>
+
+      <button
+        type="button"
+        class="nav-item"
+        :class="{ active: active === 'recommend' }"
+        @click="emit('navigate', 'recommend')"
+      >
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 3l2.2 4.8L19 10l-4.8 2.2L12 17l-2.2-4.8L5 10l4.8-2.2z" />
+        </svg>
+        <span class="nav-label">推荐</span>
+        <span class="wip-pill">v2+</span>
+      </button>
+
+      <button
+        type="button"
+        class="nav-item"
+        :class="{ active: active === 'ingest' }"
+        @click="emit('navigate', 'ingest')"
+      >
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 3v12m0 0-4-4m4 4 4-4" />
+          <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+        </svg>
+        <span class="nav-label">入库</span>
+        <span class="wip-pill">v2+</span>
+      </button>
+    </div>
+
+    <div class="sidebar-bottom">
+      <div class="nav-section">系统</div>
+
+      <button
+        type="button"
+        class="nav-item"
+        :class="{ active: active === 'transfer' }"
+        @click="emit('navigate', 'transfer')"
+      >
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M7 16V4m0 0-4 4m4-4 4 4" />
+          <path d="M17 8v12m0 0 4-4m-4 4-4-4" />
+        </svg>
+        <span class="nav-label">搬运</span>
+      </button>
+
+      <button
+        type="button"
+        class="nav-item"
+        :class="{ active: active === 'settings' }"
+        @click="emit('navigate', 'settings')"
+      >
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="3" />
+          <path
+            d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+          />
+        </svg>
+        <span class="nav-label">设置</span>
+      </button>
+    </div>
   </aside>
 </template>

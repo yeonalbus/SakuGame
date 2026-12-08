@@ -326,7 +326,25 @@ export interface AlterSummary {
   user_path: string | null;
 }
 
-export type ViewKey = "home" | "transfer" | "settings" | "detail";
+export type ViewKey =
+  | "home"
+  | "transfer"
+  | "settings"
+  | "detail"
+  | "recommend"
+  | "ingest";
+
+/**
+ * v0.5.0：主页次级筛选范围（只影响最终呈现，不参与首级筛选）
+ *
+ * - `all`：全部有效档案
+ * - `cache`：至少有一个版本已缓存到缓存池
+ * - `repo`：指定仓库下的档案
+ */
+export type HomeScope =
+  | { kind: "all" }
+  | { kind: "cache" }
+  | { kind: "repo"; repoId: number };
 
 /** v0.5.0：应用关键路径（设置 → 关于，点击直达文件管理器） */
 export interface AppPathsInfo {

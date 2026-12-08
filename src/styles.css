@@ -162,35 +162,104 @@ input[type="checkbox"] {
   display: flex;
   flex-direction: column;
   padding: 0 10px 16px;
-  gap: 4px;
+  min-height: 0;
+  user-select: none;
 }
 
 .brand {
   height: var(--topbar-h);
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   font-size: 15px;
   font-weight: 600;
   letter-spacing: 0.4px;
   padding: 0 10px;
-  margin-bottom: 10px;
+  margin-bottom: 6px;
   color: var(--text);
-  user-select: none;
+}
+
+/* 可滚动的中上部导航区（v0.5.0） */
+.sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 2px;
+}
+
+/* 视觉分割标题：仓库 / 工具 / 系统 */
+.nav-section {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  color: var(--text-faint);
+}
+
+.nav-section::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+  opacity: 0.75;
+}
+
+.nav-section.first {
+  padding-top: 2px;
+}
+
+/* 非按钮标题（主页） */
+.nav-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-dim);
+  cursor: default;
+}
+
+.nav-heading svg {
+  width: 14px;
+  height: 14px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+/* 树形缩进容器 */
+.nav-tree {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 16px;
+  padding-left: 10px;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .nav-item {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: 100%;
   text-align: left;
   background: transparent;
   border: none;
   border-radius: 8px;
-  padding: 9px 12px;
+  padding: 7px 10px;
   color: var(--text-dim);
-  font-size: 14px;
+  font-size: 13.5px;
+  line-height: 1.3;
 }
 
-.nav-item:hover {
+.nav-item:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text);
 }
@@ -198,6 +267,161 @@ input[type="checkbox"] {
 .nav-item.active {
   background: var(--bg-active);
   color: var(--text);
+  font-weight: 500;
+}
+
+.nav-item.active .nav-icon {
+  color: var(--accent);
+}
+
+/* 树内子项更紧凑 */
+.nav-tree .nav-item {
+  padding: 6px 9px;
+  font-size: 13px;
+}
+
+.nav-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-faint);
+  transition: color 0.15s;
+}
+
+.nav-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-badge {
+  font-size: 11px;
+  color: var(--text-faint);
+  background: rgba(255, 255, 255, 0.05);
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.nav-item.active .nav-badge {
+  color: var(--accent);
+  background: rgba(91, 140, 255, 0.14);
+}
+
+/* 仓库折叠 / 展开开关 */
+.nav-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  padding: 5px 9px;
+  color: var(--text-faint);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.nav-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-dim);
+}
+
+.nav-toggle svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  transition: transform 0.15s;
+}
+
+.nav-toggle.expanded svg {
+  transform: rotate(180deg);
+}
+
+.repo-extra {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.repo-extra.collapsed {
+  display: none;
+}
+
+/* 工具区「v2+」标记 */
+.wip-pill {
+  font-size: 10px;
+  color: var(--text-faint);
+  border: 1px solid var(--border);
+  padding: 0 5px;
+  border-radius: 4px;
+  line-height: 16px;
+  flex-shrink: 0;
+}
+
+/* 底部固定系统区（搬运 / 设置） */
+.sidebar-bottom {
+  flex-shrink: 0;
+  margin-top: auto;
+  padding-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 待开发占位页（推荐 / 入库） */
+.placeholder-view {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  height: 100%;
+}
+
+.view-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.view-title {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.view-sub {
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+.placeholder-page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--text-dim);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  min-height: 280px;
+  background: rgba(28, 31, 38, 0.35);
+}
+
+.placeholder-page .big {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.placeholder-page .desc {
+  font-size: 13px;
+  color: var(--text-faint);
 }
 
 .topbar {

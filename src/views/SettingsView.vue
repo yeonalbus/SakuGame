@@ -15,7 +15,7 @@ import type {
   ScanProgress,
 } from "../types";
 
-const emit = defineEmits<{ toast: [text: string, error?: boolean] }>();
+const emit = defineEmits<{ toast: [text: string, error?: boolean]; changed: [] }>();
 
 const tab = ref<"repos" | "network" | "blocklist" | "plugins" | "about">("repos");
 
@@ -427,6 +427,8 @@ async function addRepo() {
     form.host = "";
     showForm.value = false;
     await loadRepos();
+    // v0.5.0：通知 App.vue 重拉仓库 + 全库档案（侧栏与主页同步刷新）
+    emit("changed");
     emit("toast", "仓库已添加");
   } catch (e) {
     emit("toast", errorText(e), true);
@@ -464,6 +466,8 @@ async function removeRepo(repo: RepositoryRow) {
     await loadRepos();
     await loadBlocklist();
     await loadCache();
+    // v0.5.0：通知 App.vue 重拉仓库 + 全库档案（删除当前激活仓库时自动回退「全部」）
+    emit("changed");
     emit("toast", "仓库已删除");
   } catch (e) {
     emit("toast", errorText(e), true);
