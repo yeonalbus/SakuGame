@@ -5477,12 +5477,21 @@ button.xs {
   min-height: 0;
 }
 
-/* 顶部工具栏（搜索栏 + 计数胶囊 + 筛选按钮；面板与摘要条各占整行） */
+/* 顶部工具栏（搜索栏 + 计数胶囊 + 筛选按钮；收起态摘要条也在此行下方一起吸顶）
+ * v0.5.1：整行在主页内吸顶——卡片墙滚动时保持可见。
+ * 负 margin 上提 + 等量 padding 补回：保持初始间距不变，同时让吸顶时的不透明底色
+ * 覆盖 .main 的 20px 顶部内边距，避免卡片从顶栏上方缝隙透出。 */
 .home-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  background: var(--bg);
+  margin-top: -20px;
+  padding-top: 20px;
 }
 
 /* ---- 搜索组件 ---- */
@@ -5742,10 +5751,18 @@ button.xs {
   font-weight: 600;
 }
 
-/* ---- 展开式筛选面板 ---- */
+/* ---- 展开式筛选面板：吸顶工具栏下方的绝对定位浮层 ----
+ * 不参与文档流 → 展开/收起不挤动下方卡片墙，滚到任意位置点「筛选」都能就地展开。
+ * 内部滚动 + 上限高度，避免小窗口下溢出视口。 */
 .filter-panel {
-  flex-basis: 100%;
-  width: 100%;
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  margin-top: 8px;
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -5753,7 +5770,17 @@ button.xs {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+}
+
+/* 面板内的标签下拉改为就地展开：随面板一起滚动，避免被面板的滚动容器裁剪 */
+.filter-panel .tag-popover {
+  position: static;
+  width: 100%;
+  max-width: none;
+  margin-top: 6px;
+  max-height: 320px;
+  box-shadow: none;
 }
 
 .filter-row {
