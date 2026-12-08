@@ -800,6 +800,13 @@ fn probe_python(db: &Db) -> AppResult<PythonStatus> {
     })
 }
 
+#[cfg(windows)]
+fn hide_console_window(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
 fn probe_version(program: &str, prefix: &[String]) -> Option<String> {
     let mut cmd = Command::new(program);
     cmd.args(prefix)
@@ -807,11 +814,7 @@ fn probe_version(program: &str, prefix: &[String]) -> Option<String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    hide_console_window(&mut cmd);
     let output = cmd.output().ok()?;
     let text = if output.stdout.is_empty() {
         String::from_utf8_lossy(&output.stderr).to_string()
@@ -866,6 +869,8 @@ pub fn run_cli(
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(windows)]
+    hide_console_window(&mut cmd);
 
     let mut child = cmd
         .spawn()
@@ -906,11 +911,13 @@ pub fn run_cli(
                 if start.elapsed() >= timeout {
                     #[cfg(windows)]
                     {
-                        let _ = Command::new("taskkill")
+                        let mut kill_cmd = Command::new("taskkill");
+                        kill_cmd
                             .args(["/PID", &child.id().to_string(), "/T", "/F"])
                             .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status();
+                            .stderr(Stdio::null());
+                        hide_console_window(&mut kill_cmd);
+                        let _ = kill_cmd.status();
                     }
                     let _ = child.kill();
                     let _ = child.wait();

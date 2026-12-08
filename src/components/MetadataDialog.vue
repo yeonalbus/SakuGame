@@ -111,6 +111,13 @@ function badgeOf(item: MetadataSearchItem): string {
   return "";
 }
 
+function compilePluginRegex(pattern: string): RegExp {
+  if (pattern.includes("(?i)")) {
+    return new RegExp(pattern.replace(/\(\?i\)/g, ""), "i");
+  }
+  return new RegExp(pattern);
+}
+
 /** 从粘贴内容识别数据源（规格 L3.2；内置仅 Steam 链接，插件源由 url_patterns / id_patterns 动态匹配） */
 function detectSourceFromInput(text: string): string | null {
   if (/store\.steampowered\.com\/app\/\d+/.test(text)) return "steam";
@@ -118,7 +125,7 @@ function detectSourceFromInput(text: string): string | null {
     if (s.builtin) continue;
     for (const pattern of [...s.urlPatterns, ...s.idPatterns]) {
       try {
-        if (new RegExp(pattern).test(text)) return s.id;
+        if (compilePluginRegex(pattern).test(text)) return s.id;
       } catch {
         /* 非法正则忽略，不阻塞识别 */
       }
