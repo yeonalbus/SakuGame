@@ -13,24 +13,33 @@
 
 > 开发中的改动先累积于此；发版时整理为对应版本区块，移到下方「版本历史」并按倒序排列。
 
-### 新增功能
-
-- **视频封面缩略图**：`MetadataVideoAsset` 新增 `thumb_url` / `thumb_local`（沿用 `videos_json` 整段 JSON 存储，老数据无缝反序列化，零 SQLite 迁移）；试看服务页按 `meta[itemprop="thumbnailUrl"]` → 播放器 `data-poster` → API `thumb` 三级取值，缩略图随元数据默认落盘到 `SakuMeta/<仓库>/<game_uuid>/videos/pv_{i}_thumb.*`，不受「下载视频到本地」开关限制
-- **统一语义词表（v0.4.0 Phase A）**：词表扩为 785 条（原词表 408 条保留 3 位数字 ID，Steam 通用词新增 `st_<tagid>` 377 条），按公开 5 大组 + R18 6 组统一分组；`scope` 标记 `core` / `r18` / `extra`，女性向（extra）词条彻底不在 UI 展示；Steam 通用玩法标签改为进标准词表（成人/平台噪声词按 `targets: null` 丢弃）
-- **标签无损分层保存（v0.4.0 Phase A）**：编辑档案保存时可见标签只放行 `scope != extra`，库中已有的不可见存量（女性向 / 未启用插槽）ID 原样保留，改标题或清空都不会丢失历史标签
-- **扩展插槽引擎（v0.4.0 Phase B）**：`SakuPlugin/` 一级子目录扫描 + `plugin.json` 清单解析（`capabilities.catalog` / `providers` / `settings_schema`）；插件词表与映射按启用状态动态并入激活词表（`core ∪ 插件`，ID 撞车跳过并记录）；`search` / `fetch` 经 Python 短进程 JSON CLI 执行（25s / 40s 超时强杀、`stdout` 末行 JSON、`stderr` 内存日志）；新增 `scan_plugins` / `list_plugins` / `set_plugin_enabled` / `set_plugin_config` / `plugin_python_status` / `set_plugin_python_path` / `get_active_catalog` / `get_active_providers` / `get_plugin_logs` 命令
-- **扩展插槽设置页与数据源联动（v0.4.0 Phase C）**：设置页新增「扩展插槽」区块——Python 环境状态与自定义解释器路径、插件卡片（名称 / 版本 / ID / 简介、数据源与词表能力徽章、加载错误标记、启停开关、按 `settings_schema` 动态渲染的配置抽屉、最近执行日志抽屉）、打开插件目录与重新扫描；「下载在线元数据」弹窗的数据源胶囊改为「内置 + 已启用插件 providers」动态生成，子源徽章与筛选条复用插件 `sub_sources`，粘贴链接自动匹配插件 `url_patterns` / `id_patterns`；「编辑档案」弹窗的标签词表改为运行时读取激活词表（插件启停即时生效），插件分组组头显示插件徽章
-
-### 优化改进
-
-- **详情页视频三级封面与多视频**：暂停态优先展示视频专属缩略图（秒出、无黑帧）；无缩略图时用 `<video preload="metadata">` 配 `#t=0.1` 取首帧，加载前与失败时由主封面兜底；底部缩略图条循环展示全部 PV，有缩略图时显示「缩略图 + ▶ 角标」
-- **元数据抓取补下视频封面**：对比规则把封面纳入检查（新数据带 `thumb_url` 而本地缺图即触发自动补下）；落盘合并时保留已有的完好本地视频与缩略图，避免关闭「下载视频」后再次抓取把 `local_path` 覆盖成空
-- **编辑档案标签控件收口为单行下拉**：36px 单行触发器（前 3 个胶囊 + `+N` 溢出徽章）+ 悬浮 Popover（别名搜索、可见已选数、清空按钮、5+6 分组折叠、R18 组头徽章），不再撑高表单；详情页与主页卡片统一渲染语义标签，不再区分「规范标签 / Steam 玩法标签」
-- **跨源覆盖判断支持插件数据源**：`main_source` 对插件 provider / 子源返回其主 provider id；打开元数据弹窗时目录名识别新增插件 `id_patterns` / `url_patterns` 动态匹配
-
 ---
 
 ## 版本历史
+
+## [0.4.0] - 2026-12-08
+
+> **本期主题**：统一语义词表与有限集标签、扩展插槽插件引擎（`SakuPlugin/`）、内置 Steam 在线元数据与视频流式预览，以及公开主仓库词表/数据源脱敏收口。
+> **数据结构**：schema v7 → v8，**平滑迁移**（`game_metadata` 新增 `raw_tags_json` 列保存平台原始标签，并一次性执行 `meta_tags_normalized_v8` 标签归一化迁移；启动时自动完成，不清空既有数据）。
+
+### 新增功能
+
+- **统一语义词表与数据库 v8 归一化迁移**：内置公开语义词表 `shared/catalog/catalog.json`（3 项年龄分级、25 项作品类型、440 项 `core` 公开语义标签，含 Steam 通用玩法映射 `st_<tagid>`）与跨平台映射 `tag_mappings.json`；数据库升级至 schema v8，新增 `raw_tags_json` 只读保存平台原始标签，并将存量 `tags_json` 一次性归一化为标准标签 ID
+- **标签有限集与无损分层保存校验**：编辑档案时年龄分级、作品类型与标签全部收口为有限集选择；后端 `apply_manual_patch` 校验可见标签白名单的同时，无损保留库中不可见存量标签（如未启用扩展插槽的标签 ID），避免误删历史数据
+- **扩展插槽引擎（`SakuPlugin/`）**：启动自动创建并扫描 `SakuPlugin/` 一级子目录与 `plugin.json` 清单（支持 `catalog` 词表扩展、`providers` 数据源扩展与 `settings_schema` 动态配置）；插件词表按启用状态动态并入运行时激活词表（与 `core` ID 撞车时跳过并记录）；`search` / `fetch` 通过 Python 3 短进程 JSON CLI 执行（25s / 40s 超时强杀、`stdout` 末行 JSON 解析、`stderr` 内存日志缓存），并提供完整后端管理命令
+- **设置页扩展插槽与动态数据源联动**：设置页新增「扩展插槽」区块（Python 环境探测状态与自定义路径、打开插件目录、重新扫描、插件卡片启停开关、按 `settings_schema` 渲染的配置抽屉与执行日志抽屉）；「获取元数据」弹窗的数据源胶囊改为「内置 Steam + 已启用插件 providers」动态生成，支持粘贴链接/目录名按 `url_patterns` 与 `id_patterns` 自动识别；「编辑档案」弹窗运行时读取激活词表，插件启停即时生效
+- **内置 Steam 数据源与视频流式预览**：主程序内置 Steam 商店数据源（支持关键词/AppID 检索、自签证书开关与目录名零配置自动识别）；引入 `hls.js` 支持 PV 流式播放，新增 `MetadataVideoAsset` 的 `thumb_url` / `thumb_local` 缩略图字段并默认随元数据落盘至 `SakuMeta/<仓库>/<game_uuid>/videos/`
+
+### 优化改进
+
+- **编辑档案标签控件收口**：改造为 36px 单行下拉触发器（前 3 个胶囊 + `+N` 溢出徽章）与悬浮 Popover（别名搜索、可见已选数、清空按钮、语义分组折叠），不再撑高表单；详情页与主页卡片统一渲染语义标签
+- **详情页视频三级封面与多 PV 灯箱**：暂停态优先展示视频专属缩略图，无缩略图时取 `<video preload="metadata">` 首帧并由主封面兜底；灯箱底部缩略图条支持循环展示全部 PV；元数据对比规则纳入视频封面检查并在落盘合并时保留既有本地视频与缩略图
+- **跨源覆盖判断与公开主仓库脱敏**：`main_source` 对插件数据源及其子源归并为主 provider ID；公开版主仓库词表与内置抓取已按脱敏边界收窄为 `core` 词表与 Steam 内置源，其余外部数据源与扩展词表均通过 `SakuPlugin/` 插件按需接入
+
+### Bug 修复
+
+- **Python 探测缓存与编辑档案卡顿**：缓存 Python 解释器探测结果，避免打开设置页或编辑档案弹窗时重复探测导致卡顿
+- **详情页未知标签 ID 隐藏**：详情页自动过滤未启用扩展插槽的未知标签 ID，并修正标签过滤的类型收窄
 
 ## [0.3.0] - 2026-12-07
 

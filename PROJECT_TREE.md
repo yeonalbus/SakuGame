@@ -1,7 +1,7 @@
 # SakuGame 项目结构（PROJECT_TREE）
 
 > 维护者：AI（`DSPlans/` 体系）。目录结构或文件职责发生变化时同步更新本文件（发布流程 §5）。
-> 最近更新：2026-12-07（v0.3.0 发版）
+> 最近更新：2026-12-08（v0.4.0 发版）
 
 ## 一、根目录
 
@@ -18,6 +18,7 @@ SakuGame/
 ├── tsconfig.node.json   # Node 侧 TypeScript 配置
 ├── LICENSE              # 许可证
 ├── public/              # 静态资源
+├── shared/              # 共享词表与映射（catalog.json / tag_mappings.json）
 ├── SakuPlugin/          # 运行时扩展插件目录（exe 同级自动创建，不入库；插件含词表与数据源）
 ├── SakuMeta/            # 运行时元数据缓存目录（exe 同级，不入库）
 ├── build-release.bat    # Windows 一键打包脚本（输出 release\SakuGame.exe）
@@ -71,6 +72,7 @@ SakuGame/
 | `src/lib.rs` | 模块声明 + Tauri Builder 装配、命令注册 |
 | `src/commands.rs` | Tauri 命令层：仓库 CRUD（含删除预览）、档案 / 版本读写、可执行文件配置（含 `.exe`/`.bat`/`.cmd` 与手动指定）、黑名单、扫描控制、缓存池配置、预检、搬运控制、从缓存池移除、启动、版本运行时状态、在线元数据与手动编辑/图片导入、失效档案管理 |
 | `src/metadata.rs` | v0.3.0 元数据模块：Steam 商店页检索/详情、插件数据源分发、代理客户端、媒体本地化与冲突比对管线 |
+| `src/catalog.rs` | v0.4.0 词表引擎：静态 `core` 公开词表（分级 / 作品类型 / 语义标签）+ `RwLock` 运行时激活词表与跨平台标签映射 |
 | `src/plugins.rs` | v0.4.0 扩展插槽引擎：`SakuPlugin/` 扫描与 `plugin.json` 清单解析、插件词表/映射按启用状态并入激活词表、Python 短进程 JSON CLI（search / fetch，超时强杀、stderr 内存日志）、插件配置与数据源注册 |
 | `src/scanner.rs` | 扫描器：两层枚举（游戏标识层 → 版本标识层）、版本大小递归统计（含子目录）、压缩白名单与分卷聚合、排除名单、根级目录排除、可见性告警 |
 | `src/store.rs` | 两层结构幂等落库：游戏 + 版本 + 可执行文件，重扫保护矩阵，黑名单跳过 |
@@ -120,12 +122,12 @@ SakuGame/
 
 设置页配置缓存池 → 详情页点「搬运」→ `preflight_transfer`（池配置 / 配额 / 安全线 / 压缩包 / 已缓存）→ `start_transfer` 递归求和 + 预留 + 入队 → 调度线程按 32 通道与文件数档位调入 → 工作线程池写入 `.staging/<task_id>/` → L1 校验 → 原子 rename 到 `池根/R{槽位号}/游戏标识层[/版本标识层 | /SakuCompact]` → 写 `cache_entries` → 事件 `transfer://progress`（200ms 节流）/ `transfer://state` → 详情页与搬运页同步；「启动」从池内路径拉起，全程不探测仓库；「从缓存池移除」删副本并归还容量。
 
-## 六、数据模型（v0.3.0 / schema v7）
+## 六、数据模型（v0.4.0 / schema v8）
 
 | 表 | 含义 |
 | --- | --- |
 | `games` | 游戏档案（= 仓库根的直接子目录），含形态、名称、编号、封面、当前选中版本、`game_uuid` 锚点身份、`missing_resolved` |
-| `game_metadata` | v0.3.0 元数据表：在线/手动档案基础信息、制作人、标签、详情段落、更新日志、样本图集与来源标记 |
+| `game_metadata` | v0.3.0 / v0.4.0 元数据表：在线/手动档案基础信息、制作人、标准标签 ID、平台原始标签（`raw_tags_json`）、详情段落、更新日志、样本图集、PV 视频与缩略图及来源标记 |
 | `game_versions` | 版本（= 游戏目录的直接子目录；紧凑型为游戏目录自身），含目录原名、显示名、备注、来源（scan / manual）、状态、`version_uuid` / `last_known_path` / `anchor_hash` / `user_path` |
 | `game_version_executables` | 版本内的候选 / 手填可执行文件，`is_selected` 为启动项，`invalid` 表示重扫后已找不到 |
 | `game_version_files` | 版本内的压缩包文件（分卷按 `group_key` 聚合）；v2 不支持压缩包搬运，仅保留识别信息 |
