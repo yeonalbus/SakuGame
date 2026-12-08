@@ -626,7 +626,7 @@ mod tests {
 
         // 用户改：游戏名称/编号/封面 + 版本名/备注 + 选中版本 + 选中启动项
         db.with(|c| {
-            c.execute("UPDATE games SET display_name='我的游戏', game_code='RJ123', cover_path='C:\\c.png' WHERE id=1", [])?;
+            c.execute("UPDATE games SET display_name='我的游戏', game_code='G123', cover_path='C:\\c.png' WHERE id=1", [])?;
             c.execute("UPDATE game_versions SET display_name='正式版', note='1.0 汉化' WHERE id=1", [])?;
             c.execute("UPDATE games SET selected_version_id=(SELECT id FROM game_versions WHERE game_id=1) WHERE id=1", [])?;
             c.execute("UPDATE game_version_executables SET is_selected=1 WHERE id=1", [])?;
@@ -647,7 +647,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(name, "我的游戏");
-        assert_eq!(code.as_deref(), Some("RJ123"));
+        assert_eq!(code.as_deref(), Some("G123"));
         assert_eq!(cover.as_deref(), Some("C:\\c.png"));
         assert!(sel.is_some(), "选中版本不得被重扫清除");
 

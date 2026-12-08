@@ -573,15 +573,15 @@ mod tests {
         let meta = VersionMeta {
             game_id: 1,
             repository_id: 3,
-            game_rel: "RJ123456".into(),
-            version_rel: "RJ123456/RJV1".into(),
+            game_rel: "G123456".into(),
+            version_rel: "G123456/GV1".into(),
             game_type: "folder".into(),
             layout: "standard".into(),
             version_status: "ok".into(),
-            game_name: "RJ123456".into(),
-            version_label: "RJV1".into(),
+            game_name: "G123456".into(),
+            version_label: "GV1".into(),
             repo_slot: 3,
         };
-        assert_eq!(dest_rel(&meta), "R03/RJ123456/RJV1");
+        assert_eq!(dest_rel(&meta), "R03/G123456/GV1");
     }
 }

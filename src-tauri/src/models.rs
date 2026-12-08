@@ -698,7 +698,7 @@ pub struct ManifestFile {
 }
 
 // ---------------------------------------------------------------------------
-// v0.3.0：DLsite 在线元数据 & 网络配置
+// v0.3.0：在线元数据 & 网络配置
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -720,19 +720,19 @@ pub struct MetadataSearchItem {
     pub work_type: Option<String>,
     pub thumb_url: Option<String>,
     pub intro: Option<String>,
-    /// v0.4.0：数据源（`dlsite` | `steam` | `fanza_dl` | `fanza_mono`），老数据缺省 `dlsite`
-    #[serde(default = "default_dlsite_source")]
+    /// v0.4.0：数据源（内置 `steam` 或插件数据源 id），老数据缺省 `steam`
+    #[serde(default = "default_source")]
     pub source: String,
 }
 
-fn default_dlsite_source() -> String {
-    "dlsite".to_string()
+fn default_source() -> String {
+    "steam".to_string()
 }
 
 /// v0.4.0：打开「下载在线元数据」弹窗时的游戏标识层自动识别结果（规格 L3.1）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchHint {
-    /// `steam` | `dlsite` | `fanza`；未命中编号时为 None（沿用当前数据源）
+    /// `steam` 或插件数据源 id；未命中编号时为 None（沿用当前数据源）
     pub suggested_source: Option<String>,
     /// 精确编号（命中时为空则自动直查）或清洗后的游戏名
     pub query: String,
@@ -778,7 +778,7 @@ pub struct MetadataVideoAsset {
     pub url: String,
     pub local_path: Option<String>,
     pub title: Option<String>,
-    /// 视频封面缩略图（Chobit 官方缩略图；为未来 Steam / DMM 铺路）
+    /// 视频封面缩略图（视频封面缩略图（为未来多源铺路））
     ///
     /// `videos_json` 以整段 JSON 存储，老数据缺该字段时反序列化为 `None`，
     /// 无需 SQLite 迁移。
@@ -804,7 +804,7 @@ pub struct GameMetadata {
     pub rating: Option<f64>,
     #[serde(default)]
     pub tags: Vec<String>,
-    /// 平台原始标签（只读；Steam / FANZA 未命中 DLsite 词表的玩法词落这里）
+    /// 平台原始标签（只读；未命中统一词表的零散平台词落这里）
     ///
     /// 不进 `GameMetadataPatch`：编辑档案保存时原样保留库中值。
     #[serde(default)]

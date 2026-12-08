@@ -138,9 +138,9 @@ impl Db {
 /// v5（MVP v2.1）：transfer_tasks 追加 direction / stage 并放开 waiting_confirm、cancelled；
 ///     games 追加 game_uuid；game_versions 追加 version_uuid / last_known_path / anchor_hash / user_path；
 ///     追加 alter_files / mtime_baseline / writeback_packages。
-/// v6（v0.3.0）：追加 game_metadata（DLsite 在线元数据），默认初始化网络设置。
+/// v6（v0.3.0）：追加 game_metadata（在线元数据），默认初始化网络设置。
 /// v7：games 追加 missing_resolved（失效弹窗「已找回」划线标记）。
-/// v8（v0.4.0）：game_metadata 追加 raw_tags_json；存量 tags_json 一次性归一化为 DLsite genre_id。
+/// v8（v0.4.0）：game_metadata 追加 raw_tags_json；存量 tags_json 一次性归一化为词表 genre_id。
 pub const SCHEMA_VERSION: i32 = 8;
 
 /// 仓库根级目录排除名单默认值（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）
@@ -362,7 +362,7 @@ CREATE TABLE IF NOT EXISTS writeback_packages (
 -- 在线元数据（v0.3.0；按游戏标识层 game_id 绑定）
 CREATE TABLE IF NOT EXISTS game_metadata (
     game_id         INTEGER PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE,
-    source          TEXT    NOT NULL DEFAULT 'dlsite',
+    source          TEXT    NOT NULL DEFAULT 'manual',
     workno          TEXT,
     title           TEXT,
     work_type       TEXT,
@@ -421,7 +421,7 @@ fn table_has_column(conn: &Connection, table: &str, column: &str) -> AppResult<b
     Ok(cols.iter().any(|c| c.eq_ignore_ascii_case(column)))
 }
 
-/// v7 → v8：把 `game_metadata.tags_json` 中的中文标签 / 别名归一化为 DLsite `genre_id`。
+/// v7 → v8：把 `game_metadata.tags_json` 中的中文标签 / 别名归一化为词表 `genre_id`。
 ///
 /// `init_schema` 是列探测式幂等迁移（末尾无条件写回 `schema_version`），没有按版本号分支的钩子，
 /// 因此一次性数据迁移用 `settings.meta_tags_normalized_v8 = '1'` 作标记：标记存在时直接跳过。
@@ -643,7 +643,7 @@ mod tests {
                 "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
                  CREATE TABLE game_metadata(
                     game_id INTEGER PRIMARY KEY,
-                    source TEXT NOT NULL DEFAULT 'dlsite', workno TEXT, title TEXT,
+                    source TEXT NOT NULL DEFAULT 'manual', workno TEXT, title TEXT,
                     work_type TEXT, age_category TEXT, series_name TEXT, maker_name TEXT,
                     maker_id TEXT, release_date TEXT, rating REAL,
                     tags_json TEXT NOT NULL DEFAULT '[]',
@@ -655,8 +655,8 @@ mod tests {
                     videos_json TEXT NOT NULL DEFAULT '[]',
                     updated_at TEXT NOT NULL);
                  INSERT INTO game_metadata(game_id,title,tags_json,updated_at) VALUES
-                    (1,'A','[\"洗脑\",\"精神支配\",\"调教\",\"凌辱\",\"某个手敲标签\"]','x'),
-                    (2,'B','[\"326\",\"140\",\"不存在的标签\"]','x'),
+                    (1,'A','[\"运动/体育\",\"科幻\",\"像素\",\"某个手敲标签\"]','x'),
+                    (2,'B','[\"011\",\"010\",\"不存在的标签\"]','x'),
                     (3,'C','[]','x');",
             )
             .unwrap();
@@ -672,8 +672,8 @@ mod tests {
                     })?;
                 Ok(serde_json::from_str(&s).unwrap_or_default())
             };
-            assert_eq!(tags(1)?, vec!["326", "140", "134"], "中文名/合规名应转 genre_id 且去重");
-            assert_eq!(tags(2)?, vec!["326", "140"], "已是 id 的保留，非标标签清理");
+            assert_eq!(tags(1)?, vec!["011", "010", "431"], "中文名应转 genre_id 且去重");
+            assert_eq!(tags(2)?, vec!["011", "010"], "已是 id 的保留，非标标签清理");
             assert!(tags(3)?.is_empty());
             Ok(())
         })
@@ -805,7 +805,7 @@ mod tests {
                  CREATE TABLE game_files(id INTEGER PRIMARY KEY, game_id INTEGER);
                  INSERT INTO games(id, repository_id, relative_path, group_key, game_type,
                     display_name, size_bytes, status, created_at, updated_at)
-                 VALUES(1, 1, 'RJ1234/Ver1.0', '', 'folder', 'Ver1.0', 1, 'ok', 'x', 'x');",
+                 VALUES(1, 1, 'G1234/Ver1.0', '', 'folder', 'Ver1.0', 1, 'ok', 'x', 'x');",
             )
             .unwrap();
         }

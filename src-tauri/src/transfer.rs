@@ -1134,10 +1134,10 @@ mod tests {
         let base = temp_base(tag);
         let repo = base.join("repo");
         let pool = base.join("pool");
-        std::fs::create_dir_all(repo.join("RJ001").join("Ver1").join("data")).unwrap();
+        std::fs::create_dir_all(repo.join("G001").join("Ver1").join("data")).unwrap();
         std::fs::create_dir_all(&pool).unwrap();
-        std::fs::write(repo.join("RJ001/Ver1/game.exe"), b"hello world").unwrap();
-        std::fs::write(repo.join("RJ001/Ver1/data/asset.bin"), vec![7u8; 1024]).unwrap();
+        std::fs::write(repo.join("G001/Ver1/game.exe"), b"hello world").unwrap();
+        std::fs::write(repo.join("G001/Ver1/data/asset.bin"), vec![7u8; 1024]).unwrap();
 
         let db = Db::open(&base.join("test.db")).unwrap();
         db.with(|conn| {
@@ -1145,9 +1145,9 @@ mod tests {
                 "INSERT INTO repositories(id,name,relative_root,created_at) VALUES(1,'r','Game','x');
                  INSERT INTO repository_locators(repository_id,kind,path_template) VALUES(1,'drive','{}');
                  INSERT INTO games(id,repository_id,relative_path,layout,display_name,size_bytes,status,created_at,updated_at)
-                   VALUES(1,1,'RJ001','standard','RJ001',0,'ok','x','x');
+                   VALUES(1,1,'G001','standard','G001',0,'ok','x','x');
                  INSERT INTO game_versions(id,game_id,relative_path,version_label,display_name,game_type,size_bytes,source,status,created_at,updated_at)
-                   VALUES(1,1,'RJ001/Ver1','Ver1','Ver1','folder',0,'scan','ok','x','x');",
+                   VALUES(1,1,'G001/Ver1','Ver1','Ver1','folder',0,'scan','ok','x','x');",
                 repo.to_string_lossy().replace('\'', "''")
             ))?;
             Ok(())
@@ -1166,7 +1166,7 @@ mod tests {
                     "INSERT INTO transfer_tasks(repository_id,game_id,version_id,repo_no,source_rel,
                         dest_rel,total_bytes,total_files,written_bytes,written_files,concurrency,
                         status,created_at,updated_at)
-                     VALUES(1,1,1,'R01','RJ001/Ver1','R01/RJ001/Ver1',0,0,0,0,4,'running','x','x')",
+                     VALUES(1,1,1,'R01','G001/Ver1','R01/G001/Ver1',0,0,0,0,4,'running','x','x')",
                     [],
                 )?;
                 Ok(conn.last_insert_rowid())
@@ -1209,7 +1209,7 @@ mod tests {
             .unwrap();
         assert_eq!(st, "done", "status={st} err={err:?}");
 
-        let dest = pool.join("R01").join("RJ001").join("Ver1");
+        let dest = pool.join("R01").join("G001").join("Ver1");
         assert_eq!(
             std::fs::read(dest.join("game.exe")).unwrap(),
             b"hello world"
@@ -1244,14 +1244,14 @@ mod tests {
     #[test]
     fn existing_destination_is_rejected() {
         let (base, pool, engine, task_id) = setup("dup");
-        std::fs::create_dir_all(pool.join("R01").join("RJ001").join("Ver1")).unwrap();
+        std::fs::create_dir_all(pool.join("R01").join("G001").join("Ver1")).unwrap();
         let task = load_task(&engine.db, task_id).unwrap().unwrap();
         let pause = Arc::new(AtomicBool::new(false));
         let cancel = Arc::new(AtomicBool::new(false));
         run_task(&engine, None, &task, &pause, &cancel, 4).unwrap();
 
         assert_eq!(task_status(&engine, task_id), "error");
-        assert!(pool.join("R01/RJ001/Ver1").exists(), "已有目标目录不得被删");
+        assert!(pool.join("R01/G001/Ver1").exists(), "已有目标目录不得被删");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

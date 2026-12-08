@@ -754,7 +754,7 @@ mod tests {
     #[test]
     fn t11_01_compact_single_version() {
         let root = tmp_root("t1101");
-        let g = root.join("RJ001");
+        let g = root.join("G001");
         fs::create_dir_all(g.join("data")).unwrap();
         write(&g, "game.exe");
         write(&g.join("data"), "asset.bin");
@@ -768,7 +768,7 @@ mod tests {
         assert_eq!(game.versions[0].executables.len(), 1);
         assert_eq!(
             game.versions[0].executables[0].relative_path,
-            "RJ001/game.exe"
+            "G001/game.exe"
         );
         let _ = fs::remove_dir_all(&root);
     }
@@ -777,7 +777,7 @@ mod tests {
     #[test]
     fn t11_02_standard_two_versions() {
         let root = tmp_root("t1102");
-        let g = root.join("RJ002");
+        let g = root.join("G002");
         fs::create_dir_all(g.join("Ver1.0")).unwrap();
         fs::create_dir_all(g.join("Ver2.0")).unwrap();
         write(&g.join("Ver1.0"), "game.exe");
@@ -797,7 +797,7 @@ mod tests {
     #[test]
     fn t11_03_mixed_version_types() {
         let root = tmp_root("t1103");
-        let g = root.join("RJ003");
+        let g = root.join("G003");
         fs::create_dir_all(g.join("Ver1.0")).unwrap();
         fs::create_dir_all(g.join("Ver2.0")).unwrap();
         write(&g.join("Ver1.0"), "game.exe");
@@ -825,7 +825,7 @@ mod tests {
     #[test]
     fn t11_04_nested_exe_yields_zero_versions() {
         let root = tmp_root("t1104");
-        let g = root.join("RJ004");
+        let g = root.join("G004");
         fs::create_dir_all(g.join("DLC")).unwrap();
         fs::create_dir_all(g.join("ArtBook")).unwrap();
         fs::create_dir_all(g.join("Game").join("data")).unwrap();
@@ -862,13 +862,13 @@ mod tests {
         for name in ["#recycle", "@eaDir", "System Volume Information"] {
             fs::create_dir_all(root.join(name)).unwrap();
         }
-        let g = root.join("RJ001");
+        let g = root.join("G001");
         fs::create_dir_all(&g).unwrap();
         write(&g, "game.exe");
 
         let report = scan(&root);
-        assert_eq!(report.games.len(), 1, "只有 RJ001 应建档");
-        assert_eq!(report.games[0].display_name, "RJ001");
+        assert_eq!(report.games.len(), 1, "只有 G001 应建档");
+        assert_eq!(report.games[0].display_name, "G001");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -877,7 +877,7 @@ mod tests {
     fn t11_07_root_loose_file_warns() {
         let root = tmp_root("t1107");
         write(&root, "散装.zip");
-        let g = root.join("RJ001");
+        let g = root.join("G001");
         fs::create_dir_all(&g).unwrap();
         write(&g, "game.exe");
 
@@ -891,7 +891,7 @@ mod tests {
     #[test]
     fn t11_08_truncation_visible() {
         let root = tmp_root("t1108");
-        let g = root.join("RJ005");
+        let g = root.join("G005");
         fs::create_dir_all(g.join("Ver2.0")).unwrap();
         write(&g, "game.exe");
         write(&g.join("Ver2.0"), "game.exe");
@@ -908,7 +908,7 @@ mod tests {
     #[test]
     fn t11_09_multi_archive_single_version() {
         let root = tmp_root("t1109");
-        let v = root.join("RJ006").join("Ver1.0");
+        let v = root.join("G006").join("Ver1.0");
         fs::create_dir_all(&v).unwrap();
         write(&v, "a.zip");
         write(&v, "b.zip");
@@ -927,7 +927,7 @@ mod tests {
     #[test]
     fn t11_10_exe_wins_over_archive() {
         let root = tmp_root("t1110");
-        let v = root.join("RJ007").join("Ver1.0");
+        let v = root.join("G007").join("Ver1.0");
         fs::create_dir_all(&v).unwrap();
         write(&v, "game.exe");
         write(&v, "data.zip");
@@ -942,7 +942,7 @@ mod tests {
     #[test]
     fn t11_21_only_noise_exe_is_not_version() {
         let root = tmp_root("t1121");
-        let v = root.join("RJ008").join("Ver1.0");
+        let v = root.join("G008").join("Ver1.0");
         fs::create_dir_all(&v).unwrap();
         write(&v, "unins000.exe");
 
@@ -956,7 +956,7 @@ mod tests {
     #[test]
     fn t11_22_split_rar_one_group() {
         let root = tmp_root("t1122");
-        let v = root.join("RJ009").join("Ver1.0");
+        let v = root.join("G009").join("Ver1.0");
         fs::create_dir_all(&v).unwrap();
         write(&v, "game.part1.rar");
         write(&v, "game.part2.rar");
@@ -986,14 +986,14 @@ mod tests {
     #[test]
     fn t11_18b_long_path() {
         let root = tmp_root("t1118b");
-        let mut dir = root.join("RJ010");
+        let mut dir = root.join("G010");
         let seg = "a".repeat(60);
         for _ in 0..4 {
             dir.push(&seg);
         }
         fs::create_dir_all(&dir).unwrap();
         write(&dir, "game.exe");
-        // 把 exe 放到版本目录：RJ010/aaa.../ver/game.exe 少一层，构造标准形态
+        // 把 exe 放到版本目录：G010/aaa.../ver/game.exe 少一层，构造标准形态
         // 这里直接验证长路径目录下分类不 panic
         let report = scan(&root);
         assert_eq!(report.games.len(), 1);
@@ -1042,12 +1042,12 @@ mod tests {
     #[test]
     fn t11_scan_one_game() {
         let root = tmp_root("t11one");
-        let g = root.join("RJ020");
+        let g = root.join("G020");
         fs::create_dir_all(g.join("Ver1.0")).unwrap();
         write(&g.join("Ver1.0"), "game.exe");
 
-        let (game, _w) = scan_one_game(&root, "RJ020", &ScanConfig::default());
-        assert_eq!(game.relative_path, "RJ020");
+        let (game, _w) = scan_one_game(&root, "G020", &ScanConfig::default());
+        assert_eq!(game.relative_path, "G020");
         assert_eq!(game.versions.len(), 1);
         let _ = fs::remove_dir_all(&root);
     }
@@ -1066,7 +1066,7 @@ mod tests {
     #[test]
     fn t0300_bat_only_dir_is_not_version() {
         let root = tmp_root("t0300");
-        let g = root.join("RJ100");
+        let g = root.join("G100");
         let v = g.join("Ver1.0");
         fs::create_dir_all(&v).unwrap();
         write(&v, "start.bat");
@@ -1084,7 +1084,7 @@ mod tests {
     #[test]
     fn t0301_launch_items_include_scripts() {
         let root = tmp_root("t0301");
-        let v = root.join("RJ101").join("Ver1.0");
+        let v = root.join("G101").join("Ver1.0");
         fs::create_dir_all(&v).unwrap();
         write(&v, "game.exe");
         write(&v, "launch.bat");
@@ -1104,7 +1104,7 @@ mod tests {
     #[test]
     fn t0302_script_noise_is_excluded() {
         let root = tmp_root("t0302");
-        let v = root.join("RJ102").join("Ver1.0");
+        let v = root.join("G102").join("Ver1.0");
         fs::create_dir_all(&v).unwrap();
         write(&v, "game.exe");
         write(&v, "install.bat");
@@ -1124,7 +1124,7 @@ mod tests {
     #[test]
     fn t0303_script_in_subdir_does_not_count_as_truncation() {
         let root = tmp_root("t0303");
-        let g = root.join("RJ103");
+        let g = root.join("G103");
         fs::create_dir_all(g.join("data")).unwrap();
         write(&g, "game.exe");
         write(&g.join("data"), "run_game.bat");
@@ -1138,7 +1138,7 @@ mod tests {
     #[test]
     fn t0304_archive_version_keeps_script_launch_items() {
         let root = tmp_root("t0304");
-        let v = root.join("RJ104").join("Ver1.0");
+        let v = root.join("G104").join("Ver1.0");
         fs::create_dir_all(&v).unwrap();
         write(&v, "game.7z");
         write(&v, "setup.bat"); // 噪声，被排除
