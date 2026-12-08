@@ -39,24 +39,27 @@ SakuGame/
 | 文件 | 职责 |
 | --- | --- |
 | `main.ts` | 应用入口：创建 Vue 应用并挂载 |
-| `App.vue` | 根组件：自定义标题栏、页面切换（主页 / 搬运 / 详情 / 设置）、全局确认框与 toast |
+| `App.vue` | 根组件：无边框标题栏、视图切换（主页 / 搬运 / 详情 / 设置 / 推荐与入库占位页）、**v0.5.0 统一数据源**（`repositories` + 全库 `games` + `homeScope` + 侧栏计数，监听扫描完成与搬运结束刷新）、全局确认框与 toast |
 | `confirm.ts` | 全局二次确认弹窗服务 |
-| `api.ts` | Tauri IPC 封装：仓库、档案、版本、可执行文件、黑名单、扫描、缓存池、搬运、启动、在线元数据与本地编辑、失效记录命令 + 事件（`scan://*` / `transfer://*` / `cache://usage`） |
-| `types.ts` | 与 Rust `models.rs` 对应的 TS 类型（snake_case 字段，与 serde 输出一致） |
-| `styles.css` | 全局样式（含无边框暗色标题栏、全局暗色滚动条、进度条、容量环、任务卡片、详情页三区 Hero、编辑档案与元数据弹窗） |
+| `api.ts` | Tauri IPC 封装：仓库、档案、版本、可执行文件、黑名单、扫描、缓存池、搬运、启动、在线元数据与本地编辑、失效记录、v0.5.0 应用路径与文件管理器直达命令 + 事件（`scan://*` / `transfer://*` / `cache://usage`） |
+| `types.ts` | 与 Rust `models.rs` 对应的 TS 类型（snake_case 字段，与 serde 输出一致），含 `HomeScope` 与 `AppPathsInfo` |
+| `homeFilterState.ts` | v0.5.0 主页筛选状态：模块级持久的搜索草稿 / 已生效词 / 历史（localStorage 10 条）/ 首级筛选 / 面板展开；词表归一（作品类型短码、年龄白名单）、跨字段 AND 搜索匹配、首级筛选匹配与选项推导 |
+| `styles.css` | 全局样式（含无边框暗色标题栏、全局暗色滚动条、进度条、容量环、任务卡片、详情页三区 Hero、编辑档案与元数据弹窗、v0.5.0 侧栏 / 搜索栏 / 筛选面板 / 可点击路径） |
 | `vite-env.d.ts` | Vite 类型声明 |
 | `components/TitleBar.vue` | 无边框暗色自定义标题栏（拖动、最小化、最大化/还原、关闭） |
-| `components/Sidebar.vue` | 左侧导航（主页 / 搬运 / 设置） |
+| `components/Sidebar.vue` | v0.5.0 左侧导航：仓库 / 工具 / 系统分组、树形缩进、内联图标与计数徽章、超 2 个仓库折叠展开、全部 / 缓存 / 仓库N 范围入口、推荐与入库占位入口、16px 底部留白 |
+| `components/HomeSearchBar.vue` | v0.5.0 主页搜索栏：搜索历史下拉（空格增量拼接、单条删除、清空、Esc / 外部点击收起）、Enter 或「搜索」提交、独立清空只清搜索 |
+| `components/HomeFilterPanel.vue` | v0.5.0 主页筛选栏：计数胶囊 + 筛选按钮角标、四项面板（作品类型 / 年份 / 年龄 / 标签）、标签仅列库内出现项且 `+` 取 AND、`-` 取 NOT ANY、草稿确认与重置、收起态生效条件摘要条 |
 | `components/GameCard.vue` | 游戏卡片：封面、编号角标、多版本角标、长标题自适应缩字号 |
-| `components/EditArchiveDialog.vue` | v0.3.0 「编辑档案」弹窗：基础信息、封面与图集、详情与日志、版本与启动项（含手动指定与删除版本），带脏标记与放弃确认 |
+| `components/EditArchiveDialog.vue` | v0.3.0 「编辑档案」弹窗：基础信息、封面与图集、详情与日志、版本与启动项（含手动指定与删除版本），带脏标记与放弃确认；v0.5.0「版本状态（只读）」的相对路径 / 所在位置可点击直达文件管理器 |
 | `components/MetadataDialog.vue` | v0.3.0 在线元数据弹窗：按编号/关键词检索、字段级冲突对比与覆写 |
 | `components/MissingGamesDialog.vue` | v0.3.0 仓库失效记录管理弹窗：查看缺失档案与「已找回」划线标记 |
 | `components/ConfirmDialog.vue` | 全局二次确认弹窗组件 |
 | `components/WritebackDialog.vue` | v2.1 变更组勾选弹窗：按「游戏本体 / 用户路径」分组的树形勾选、`required` 文件锁定、删除项展示、确认回写 / 中止 |
-| `views/HomeView.vue` | 主页卡片墙：列出有效档案（1 游戏 1 卡，隐藏路径缺失档案），监听扫描完成事件刷新 |
+| `views/HomeView.vue` | v0.5.0 主页卡片墙：消费 App 传入的全库档案，三层管线（首级筛选全库 → 次级范围全部/缓存/仓库N → 搜索词）后渲染；无命中区分空态并给重置 / 清除入口 |
 | `views/GameDetailView.vue` | 详情页：三区 Hero 布局（标题与两梯队 / 制作人与分级 / 启动与搬运双层卡片）、循环灯箱、版本切换与移出缓存、入口弹窗（「编辑档案」「获取元数据」）、单档案重扫 |
 | `views/TransferView.vue` | 搬运页：按状态分组（搬运中含待确认 / 排队中 / 暂停中 / 出错 / 完成），方向徽章、四步流水线、全局并发池条、进度 / 速率 / ETA，暂停 / 恢复 / 取消 / 重试 / 勾选回写 |
-| `views/SettingsView.vue` | 设置页：缓存池（路径 / 容量 / 单位 / 环形容量图 / 路径锁定）、仓库管理（盘符 / IP / 主机名三定位 + 失效记录管理）、网络代理（系统 / 自定义 / 直连）、扫描控制、扫描告警明细、黑名单、关于 |
+| `views/SettingsView.vue` | 设置页：缓存池（路径 / 容量 / 单位 / 环形容量图 / 路径锁定）、仓库管理（盘符 / IP / 主机名三定位 + 失效记录管理 + 可达路径点击直达）、网络代理（系统 / 自定义 / 直连）、扫描控制、扫描告警明细、黑名单、关于（版本号 + 数据库 / 插件库 / 本地元数据三条可点击路径） |
 | `assets/vue.svg` | Vite 模板图标（可清理） |
 
 ## 三、后端 `src-tauri/`
@@ -70,7 +73,7 @@ SakuGame/
 | `icons/` | 应用图标（打包用） |
 | `src/main.rs` | 程序入口 |
 | `src/lib.rs` | 模块声明 + Tauri Builder 装配、命令注册 |
-| `src/commands.rs` | Tauri 命令层：仓库 CRUD（含删除预览）、档案 / 版本读写、可执行文件配置（含 `.exe`/`.bat`/`.cmd` 与手动指定）、黑名单、扫描控制、缓存池配置、预检、搬运控制、从缓存池移除、启动、版本运行时状态、在线元数据与手动编辑/图片导入、失效档案管理 |
+| `src/commands.rs` | Tauri 命令层：仓库 CRUD（含删除预览）、档案 / 版本读写、可执行文件配置（含 `.exe`/`.bat`/`.cmd` 与手动指定）、黑名单、扫描控制、缓存池配置、预检、搬运控制、从缓存池移除、启动、版本运行时状态、在线元数据与手动编辑/图片导入、失效档案管理、v0.5.0 应用路径与文件管理器直达（`get_app_paths` / `open_in_explorer` / `open_repository_path` / `open_version_path`） |
 | `src/metadata.rs` | v0.3.0 元数据模块：Steam 商店页检索/详情、插件数据源分发、代理客户端、媒体本地化与冲突比对管线 |
 | `src/catalog.rs` | v0.4.0 词表引擎：静态 `core` 公开词表（分级 / 作品类型 / 语义标签）+ `RwLock` 运行时激活词表与跨平台标签映射 |
 | `src/plugins.rs` | v0.4.0 扩展插槽引擎：`SakuPlugin/` 扫描与 `plugin.json` 清单解析、插件词表/映射按启用状态并入激活词表、Python 短进程 JSON CLI（search / fetch，超时强杀、stderr 内存日志）、插件配置与数据源注册 |
@@ -98,6 +101,8 @@ SakuGame/
 | 单档案重扫 | `GameDetailView.vue` | `commands.rs`（`scan_single_game`）、`scanner.rs`（`scan_one_game`） |
 | 扫描可见性告警 | `SettingsView.vue` | `scanner.rs`（`ScanWarnings`）、`commands.rs`（`ScanSummary`） |
 | 卡片墙 | `HomeView.vue`、`GameCard.vue` | `commands.rs`（`list_games`，1 游戏 1 行） |
+| 主页范围与搜索筛选（v0.5.0） | `App.vue`、`Sidebar.vue`、`HomeView.vue`、`HomeSearchBar.vue`、`HomeFilterPanel.vue`、`homeFilterState.ts` | `commands.rs`（`list_games` 扩展缓存状态与元数据搜索字段）、`catalog`（前端内置词表 `shared/catalog/catalog.json`） |
+| 路径点击直达（v0.5.0） | `EditArchiveDialog.vue`、`SettingsView.vue` | `commands.rs`（`get_app_paths` / `open_in_explorer` / `open_repository_path` / `open_version_path`）、`tauri-plugin-opener` |
 | 档案编辑（基础信息 / 封面图集 / 详情日志） | `GameDetailView.vue`、`EditArchiveDialog.vue` | `commands.rs`（`get_game` / `update_game_metadata` / `import_game_meta_image`）、`metadata.rs` |
 | 在线元数据与代理 | `GameDetailView.vue`、`MetadataDialog.vue`、`SettingsView.vue` | `metadata.rs`、`commands.rs` |
 | 扩展插槽（插件启停 / Python 环境 / 词表与数据源） | `SettingsView.vue`、`MetadataDialog.vue`、`EditArchiveDialog.vue` | `plugins.rs`、`catalog.rs`、`commands.rs` |

@@ -6,6 +6,7 @@ import { api, errorText, formatBytes, onScanFailed, onScanFinished, onScanProgre
 import MissingGamesDialog from "../components/MissingGamesDialog.vue";
 import { askConfirm } from "../confirm";
 import type {
+  AppPathsInfo,
   BlocklistRow,
   CacheUsage,
   NewRepository,
@@ -490,6 +491,52 @@ async function checkRepo(repo: RepositoryRow) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// v0.5.0：仓库路径 / 应用路径点击直达
+// ---------------------------------------------------------------------------
+
+const appPaths = ref<AppPathsInfo | null>(null);
+
+async function loadAppPaths() {
+  try {
+    appPaths.value = await api.getAppPaths();
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
+/** `select = true` 时在文件管理器中定位并高亮目标（`.db` 文件用） */
+async function openAppPath(key: keyof AppPathsInfo, select: boolean) {
+  const paths = appPaths.value;
+  if (!paths) return;
+  try {
+    await api.openInExplorer(paths[key], select);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
+/**
+ * 仓库当前可达根路径。
+ *
+ * `list_repositories` 的 `resolved_path` 只是 active_locator 对应的 path_template、从不探测，
+ * 新加或未点过「检测」的仓库为 null —— 此时回退到首个定位项，并标注「未检测」。
+ */
+function repoRootPath(repo: RepositoryRow): string | null {
+  const resolved = repo.resolved_path?.trim();
+  if (resolved) return resolved;
+  const first = repo.locators[0]?.path_template?.trim();
+  return first ? first : null;
+}
+
+async function openRepoRoot(repo: RepositoryRow) {
+  try {
+    await api.openRepositoryPath(repo.id);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
 function fmtTime(v: string | null): string {
   if (!v) return "—";
   const d = new Date(v);
@@ -503,6 +550,7 @@ onMounted(async () => {
   await loadCache();
   await loadNetwork();
   await refreshProgress();
+  void loadAppPaths();
   version.value = await getVersion().catch(() => "0.1.0");
   unlisteners.push(
     await onScanProgress((p) => {
@@ -796,7 +844,22 @@ onUnmounted(() => {
               <button class="danger" :disabled="scanning" @click="removeRepo(r)">删除</button>
             </div>
           </div>
-          <div class="repo-path">{{ r.locators.map((l) => l.path_template).join("  |  ") }}</div>
+          <div class="repo-path">
+            <button
+              v-if="repoRootPath(r)"
+              type="button"
+              class="path-link mono"
+              title="点击在文件管理器中打开仓库根目录"
+              @click="openRepoRoot(r)"
+            >
+              {{ repoRootPath(r) }}
+            </button>
+            <span v-else class="faint">未配置路径</span>
+            <span v-if="repoRootPath(r) && !r.resolved_path" class="faint">（未检测）</span>
+            <div v-if="r.locators.length > 0" class="repo-locators mono">
+              {{ r.locators.map((l) => l.path_template).join("  |  ") }}
+            </div>
+          </div>
           <div class="faint" style="margin-top: 4px">
             上次扫描：{{ fmtTime(r.last_scan_at) }}
           </div>
@@ -1060,6 +1123,45 @@ onUnmounted(() => {
           <dd>{{ version }}</dd>
           <dt>构筑版本号</dt>
           <dd>{{ version }}</dd>
+          <dt>SakuGame 数据库路径</dt>
+          <dd>
+            <button
+              v-if="appPaths"
+              type="button"
+              class="path-link mono"
+              title="点击在文件管理器中打开并定位该文件"
+              @click="openAppPath('db_path', true)"
+            >
+              {{ appPaths.db_path }}
+            </button>
+            <span v-else class="faint">获取中…</span>
+          </dd>
+          <dt>SakuGame 插件库路径</dt>
+          <dd>
+            <button
+              v-if="appPaths"
+              type="button"
+              class="path-link mono"
+              title="点击在文件管理器中打开插件库目录"
+              @click="openAppPath('plugin_dir', false)"
+            >
+              {{ appPaths.plugin_dir }}
+            </button>
+            <span v-else class="faint">获取中…</span>
+          </dd>
+          <dt>SakuGame 本地元数据路径</dt>
+          <dd>
+            <button
+              v-if="appPaths"
+              type="button"
+              class="path-link mono"
+              title="点击在文件管理器中打开本地元数据目录"
+              @click="openAppPath('meta_dir', false)"
+            >
+              {{ appPaths.meta_dir }}
+            </button>
+            <span v-else class="faint">获取中…</span>
+          </dd>
         </div>
       </div>
     </div>

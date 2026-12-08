@@ -2591,10 +2591,15 @@ pub fn get_app_paths(app: AppHandle) -> AppResult<AppPathsInfo> {
         .path()
         .app_data_dir()
         .map_err(|e| AppError::Internal(format!("无法获取应用数据目录: {e}")))?;
+    let plugin_dir = plugins::plugin_root()?;
+    let meta_dir = metadata::saku_meta_root()?;
+    // 首次使用时这两个目录可能尚未创建；先补齐，保证「关于」里的点击直达不因目录缺失而失败
+    let _ = std::fs::create_dir_all(&plugin_dir);
+    let _ = std::fs::create_dir_all(&meta_dir);
     Ok(AppPathsInfo {
         db_path: data_dir.join("sakugame.db").to_string_lossy().to_string(),
-        plugin_dir: plugins::plugin_root()?.to_string_lossy().to_string(),
-        meta_dir: metadata::saku_meta_root()?.to_string_lossy().to_string(),
+        plugin_dir: plugin_dir.to_string_lossy().to_string(),
+        meta_dir: meta_dir.to_string_lossy().to_string(),
     })
 }
 

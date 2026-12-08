@@ -6049,3 +6049,104 @@ button.xs {
   gap: 8px;
   margin-top: 2px;
 }
+
+/* ---------------------------------------------------------------------------
+ * v0.5.0 Phase 4：可点击路径（设置页 / 关于 / 编辑档案版本状态）
+ * ------------------------------------------------------------------------- */
+
+/* 设置页与「关于」区的可点击绝对路径 */
+.path-link {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: inherit;
+  color: var(--accent);
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: rgba(91, 140, 255, 0.45);
+  text-underline-offset: 2px;
+  word-break: break-all;
+  transition: color 0.12s, text-decoration-color 0.12s;
+}
+
+.path-link:hover:not(:disabled) {
+  color: #9cb7ff;
+  background: transparent;
+  border-color: transparent;
+  text-decoration-color: currentColor;
+}
+
+.path-link:focus-visible {
+  outline: 2px solid var(--accent-dim);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.path-link:disabled {
+  color: var(--text-faint);
+  cursor: default;
+  text-decoration: none;
+}
+
+/* 定位项列表（只读灰字） */
+.repo-locators {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--text-faint);
+  word-break: break-all;
+}
+
+/* 编辑档案「版本状态（只读）」网格里的可点击格 */
+.earc-path-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  max-width: 100%;
+}
+
+.earc-path-link:hover:not(:disabled) {
+  color: var(--accent);
+  background: transparent;
+  border-color: transparent;
+}
+
+.earc-path-link:focus-visible {
+  outline: 2px solid var(--accent-dim);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* 相对路径：默认无下划线，hover 才出现，避免常驻花哨 */
+.earc-path-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 2px;
+}
+
+.earc-path-text:hover:not(:disabled) {
+  text-decoration-color: currentColor;
+}
+
+/* 「所在位置」保留 .tag 圆角徽章观感，只加可点击反馈 */
+.earc-meta-cell .tag.earc-path-link {
+  background: transparent;
+  padding: 1px 7px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.earc-meta-cell .tag.earc-path-link:hover:not(:disabled) {
+  filter: brightness(1.25);
+}

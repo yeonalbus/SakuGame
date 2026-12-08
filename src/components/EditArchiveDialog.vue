@@ -709,6 +709,24 @@ function isCached(v: GameVersionRow): boolean {
   return Boolean(states.value[v.id]?.cached);
 }
 
+// ---------------------------------------------------------------------------
+// v0.5.0：版本状态路径点击直达文件管理器
+// ---------------------------------------------------------------------------
+
+/** `target = "repo"` 打开仓库目录，`"cache"` 打开缓存池目录（后端离线/缺失时报错并 toast） */
+async function openVersionPath(v: GameVersionRow, target: "repo" | "cache") {
+  try {
+    await api.openVersionPath(v.id, target);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
+/** 「所在位置」：已缓存去缓存池，否则回仓库目录 */
+function openVersionLocation(v: GameVersionRow) {
+  void openVersionPath(v, isCached(v) ? "cache" : "repo");
+}
+
 function anchorStateText(s: AlterSummary | undefined): string {
   switch (s?.anchor_state) {
     case "ok":
@@ -1600,9 +1618,19 @@ async function requestClose() {
                 <div class="earc-meta-cell">
                   <span class="k">所在位置</span>
                   <span class="v">
-                    <span class="tag" :class="isCached(activeVersion) ? 'ok' : 'off'">
+                    <button
+                      type="button"
+                      class="tag earc-path-link"
+                      :class="isCached(activeVersion) ? 'ok' : 'off'"
+                      :title="
+                        isCached(activeVersion)
+                          ? '点击在文件管理器中打开缓存池目录'
+                          : '点击在文件管理器中打开仓库目录'
+                      "
+                      @click="openVersionLocation(activeVersion)"
+                    >
                       {{ positionLabel(activeVersion) }}
-                    </span>
+                    </button>
                   </span>
                 </div>
                 <div class="earc-meta-cell">
@@ -1611,8 +1639,15 @@ async function requestClose() {
                 </div>
                 <div class="earc-meta-cell">
                   <span class="k">相对路径</span>
-                  <span class="v mono" :title="activeVersion.relative_path">
-                    {{ activeVersion.relative_path }}
+                  <span class="v">
+                    <button
+                      type="button"
+                      class="mono earc-path-link earc-path-text"
+                      :title="`点击在文件管理器中打开仓库目录：${activeVersion.relative_path}`"
+                      @click="openVersionPath(activeVersion, 'repo')"
+                    >
+                      {{ activeVersion.relative_path }}
+                    </button>
                   </span>
                 </div>
                 <div class="earc-meta-cell">
