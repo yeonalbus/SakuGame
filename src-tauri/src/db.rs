@@ -88,6 +88,11 @@ impl Db {
             "INSERT OR IGNORE INTO settings(key, value) VALUES('network_download_video', '0')",
             [],
         )?;
+        // v8：允许自签证书（兼容 SteamTools 等加速器，默认关闭）
+        conn.execute(
+            "INSERT OR IGNORE INTO settings(key, value) VALUES('network_allow_insecure_tls', '0')",
+            [],
+        )?;
         Ok(())
     }
 

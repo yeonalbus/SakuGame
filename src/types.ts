@@ -314,6 +314,8 @@ export interface NetworkConfig {
   proxy_mode: "manual" | "system" | string;
   proxy_addr: string;
   download_video: boolean;
+  /** v0.4.0：允许自签证书（兼容 SteamTools 等加速器 MITM），默认关闭 */
+  allow_insecure_tls: boolean;
 }
 
 export interface MetadataSearchItem {

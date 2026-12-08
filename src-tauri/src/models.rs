@@ -707,6 +707,9 @@ pub struct NetworkConfig {
     pub proxy_mode: String,
     pub proxy_addr: String,
     pub download_video: bool,
+    /// v0.4.0：允许自签证书（兼容 SteamTools 等加速器 MITM）；仅影响爬虫 HTTP 客户端
+    #[serde(default)]
+    pub allow_insecure_tls: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -717,6 +720,13 @@ pub struct MetadataSearchItem {
     pub work_type: Option<String>,
     pub thumb_url: Option<String>,
     pub intro: Option<String>,
+    /// v0.4.0：数据源（`dlsite` | `steam` | `fanza_dl` | `fanza_mono`），老数据缺省 `dlsite`
+    #[serde(default = "default_dlsite_source")]
+    pub source: String,
+}
+
+fn default_dlsite_source() -> String {
+    "dlsite".to_string()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

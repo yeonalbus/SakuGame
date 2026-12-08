@@ -54,10 +54,16 @@ pub fn get_network_config(db: &Db) -> AppResult<NetworkConfig> {
         .get_setting("network_download_video")?
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
+    // v0.4.0：允许自签证书（兼容加速器）
+    let allow_insecure_tls = db
+        .get_setting("network_allow_insecure_tls")?
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
     Ok(NetworkConfig {
         proxy_mode,
         proxy_addr,
         download_video,
+        allow_insecure_tls,
     })
 }
 
@@ -83,6 +89,10 @@ pub fn set_network_config(db: &Db, cfg: &NetworkConfig) -> AppResult<()> {
     db.set_setting(
         "network_download_video",
         if cfg.download_video { "1" } else { "0" },
+    )?;
+    db.set_setting(
+        "network_allow_insecure_tls",
+        if cfg.allow_insecure_tls { "1" } else { "0" },
     )?;
     Ok(())
 }
@@ -181,6 +191,11 @@ pub fn build_client(cfg: &NetworkConfig, timeout_secs: u64) -> AppResult<Client>
         .user_agent(UA)
         .cookie_store(true)
         .timeout(Duration::from_secs(timeout_secs));
+
+    // v0.4.0：「允许自签证书」开关（SteamTools 等加速器会 MITM 证书，默认关闭）
+    if cfg.allow_insecure_tls {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
 
     if cfg.proxy_mode == "system" {
         if let Some(p) = read_windows_system_proxy() {
@@ -333,6 +348,7 @@ pub fn search_dlsite(cfg: &NetworkConfig, keyword: &str) -> AppResult<Vec<Metada
             work_type: wtype,
             thumb_url: thumb,
             intro,
+            source: "dlsite".to_string(),
         }]);
     }
 
@@ -428,6 +444,7 @@ pub fn parse_fsr_search_html(html: &str) -> Vec<MetadataSearchItem> {
             work_type,
             thumb_url,
             intro,
+            source: "dlsite".to_string(),
         });
         if out.len() >= 20 {
             break;
@@ -1376,6 +1393,364 @@ fn scrape_dlsite_work(
         videos,
         updated_at: Db::now(),
     })
+}
+
+// ---------------------------------------------------------------------------
+// v0.4.0：Steam 数据源（搜索 / 详情 / 商店页解析）
+// ---------------------------------------------------------------------------
+
+/// Steam 商店页成人类 Cookie（mature 内容门禁；未登录也可拿到完整标签与详情）
+const STEAM_MATURE_COOKIE: &str =
+    "birthtime=568022401; wants_mature_content=1; lastagecheckage=1-0-1988; mature_content=1";
+
+/// Steam 商店页解析结果
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SteamStorePage {
+    /// `(tagid, 中文展示名)`，按页面出现顺序
+    pub tags: Vec<(i64, String)>,
+    /// 好评率（百分制 ÷20 → 5 分制），取自 `data-tooltip-html`
+    pub rating: Option<f64>,
+}
+
+/// 识别 AppID 输入：纯数字 4~7 位，或 `store.steampowered.com/app/{id}` 链接
+pub fn is_steam_appid(input: &str) -> Option<String> {
+    let text = input.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let digits = Regex::new(r"^\d{4,7}$").ok()?;
+    if digits.is_match(text) {
+        return Some(text.to_string());
+    }
+    let link = Regex::new(r"store\.steampowered\.com/app/(\d+)").ok()?;
+    link.captures(text).map(|c| c[1].to_string())
+}
+
+/// 解析商店页：`InitAppTagModal( <appid>, [{"tagid":..,"name":..}, ...] )` + `data-tooltip-html` 好评率。
+///
+/// 实测格式注意：`InitAppTagModal( 4419990,`（括号后有空格）、`name` 为 unicode 转义、
+/// 好评率文案为中文「此游戏的 16 篇用户评测中有 75% 为好评」。
+pub fn parse_steam_store_html(html: &str) -> SteamStorePage {
+    SteamStorePage {
+        tags: parse_steam_tags(html),
+        rating: parse_steam_rating(html),
+    }
+}
+
+fn parse_steam_tags(html: &str) -> Vec<(i64, String)> {
+    let Ok(re) = Regex::new(r"(?s)InitAppTagModal\(\s*\d+\s*,\s*(\[.*?\])") else {
+        return Vec::new();
+    };
+    let Some(cap) = re.captures(html) else {
+        return Vec::new();
+    };
+    let Ok(items) = serde_json::from_str::<Vec<Value>>(&cap[1]) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let id = item.get("tagid")?.as_i64()?;
+            let name = item.get("name")?.as_str()?.trim().to_string();
+            if name.is_empty() {
+                None
+            } else {
+                Some((id, name))
+            }
+        })
+        .collect()
+}
+
+fn parse_steam_rating(html: &str) -> Option<f64> {
+    let tip_re = Regex::new(r#"data-tooltip-html="([^"]+)""#).ok()?;
+    let tip = tip_re.captures(html)?.get(1)?.as_str();
+    // 英文：`84% of the 625 user reviews...`；中文：`16 篇用户评测中有 75% 为好评`
+    let pct_re = Regex::new(r"(\d{1,3})%(?:\s*为好评|\s*of\s+the)").ok()?;
+    let pct: f64 = pct_re.captures(tip)?.get(1)?.as_str().parse().ok()?;
+    if pct > 100.0 {
+        None
+    } else {
+        Some(pct / 20.0)
+    }
+}
+
+fn steam_network_err(context: &str, err: impl std::fmt::Display) -> AppError {
+    AppError::Network(format!("{context}：{err}"))
+}
+
+fn steam_meta_item(appid: &str, name: &str, thumb: Option<&str>) -> MetadataSearchItem {
+    MetadataSearchItem {
+        workno: appid.to_string(),
+        title: name.trim().to_string(),
+        maker_name: None,
+        work_type: None,
+        thumb_url: thumb.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        intro: None,
+        source: "steam".to_string(),
+    }
+}
+
+fn fetch_steam_appdetails(client: &Client, appid: &str) -> AppResult<Option<Value>> {
+    let url = format!(
+        "https://store.steampowered.com/api/appdetails?appids={appid}&cc=jp&l=schinese"
+    );
+    let resp = client
+        .get(&url)
+        .send()
+        .map_err(|e| steam_network_err("Steam 详情请求失败", e))?;
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let json: Value = resp
+        .json()
+        .map_err(|e| steam_network_err("Steam 详情解析失败", e))?;
+    let node = json.get(appid).cloned().unwrap_or(Value::Null);
+    let success = node.get("success").and_then(|v| v.as_bool()).unwrap_or(false);
+    if !success {
+        return Ok(None);
+    }
+    Ok(node.get("data").cloned())
+}
+
+/// Steam 搜索（规格 L3.2）：AppID / 链接精确直查；`success=false` 或纯关键词时走 `/api/storesearch/`。
+pub fn search_steam(cfg: &NetworkConfig, keyword: &str) -> AppResult<Vec<MetadataSearchItem>> {
+    let client = build_client(cfg, 25)?;
+    if let Some(appid) = is_steam_appid(keyword) {
+        if let Some(data) = fetch_steam_appdetails(&client, &appid)? {
+            let name = data.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let thumb = data.get("header_image").and_then(|v| v.as_str());
+            if !name.trim().is_empty() {
+                return Ok(vec![steam_meta_item(&appid, name, thumb)]);
+            }
+        }
+    }
+
+    let term = urlencoding::encode(keyword.trim());
+    let url = format!(
+        "https://store.steampowered.com/api/storesearch/?term={term}&l=schinese&cc=jp"
+    );
+    let resp = client
+        .get(&url)
+        .send()
+        .map_err(|e| steam_network_err("Steam 搜索请求失败", e))?;
+    let json: Value = resp
+        .json()
+        .map_err(|e| steam_network_err("Steam 搜索解析失败", e))?;
+    let items = json
+        .get("items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    Ok(items
+        .iter()
+        .filter_map(|item| {
+            let id = item.get("id")?.as_i64()?;
+            let name = item.get("name")?.as_str()?;
+            if name.trim().is_empty() {
+                return None;
+            }
+            Some(steam_meta_item(
+                &id.to_string(),
+                name,
+                item.get("tiny_image").and_then(|v| v.as_str()),
+            ))
+        })
+        .collect())
+}
+
+/// 从 `[{ "id": n }]`（`id` 可能是数字或数字字符串）/ `["n"]` 形态的数组里提取整数 id。
+fn steam_id_list(value: Option<&Value>) -> Vec<i64> {
+    let Some(arr) = value.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|v| {
+            v.as_i64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+                .or_else(|| {
+                    // Steam genres[].id 实际返回的是字符串（如 "3"）
+                    v.get("id").and_then(|x| {
+                        x.as_i64()
+                            .or_else(|| x.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+                    })
+                })
+        })
+        .collect()
+}
+
+/// Steam 长简介（HTML）→ 详情段落 + 内嵌插图 URL（图片本地化由抓取管线负责）。
+///
+/// Steam `detailed_description` 为无 `<h2>` 分节约定的富文本，统一收成一节；
+/// 正文去标签、图片按出现顺序保留（`data:` 内联图丢弃）。
+pub fn parse_steam_detailed_description(html: &str) -> Vec<MetadataDetailSection> {
+    let trimmed = html.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let doc = Html::parse_fragment(trimmed);
+    let img_sel = Selector::parse("img").unwrap();
+    let images: Vec<MetadataImageAsset> = doc
+        .select(&img_sel)
+        .filter_map(|el| el.value().attr("src").or_else(|| el.value().attr("data-src")))
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty() && !u.starts_with("data:"))
+        .map(|url| MetadataImageAsset {
+            url: fix_protocol_url(&url),
+            local_path: None,
+        })
+        .collect();
+    let body = strip_html_tags(trimmed).trim().to_string();
+    if body.is_empty() && images.is_empty() {
+        return Vec::new();
+    }
+    vec![MetadataDetailSection {
+        heading: Some("作品介绍".to_string()),
+        body,
+        images,
+    }]
+}
+
+/// Steam 详情抓取（Phase 4 只做解析与映射，媒体本地化在 Phase 6 的抓取管线接入）。
+pub fn fetch_steam_detail(cfg: &NetworkConfig, game_id: i64, appid: &str) -> AppResult<GameMetadata> {
+    let client = build_client(cfg, 30)?;
+    let data = fetch_steam_appdetails(&client, appid)?.ok_or_else(|| {
+        AppError::InvalidInput("未找到该 Steam 应用或接口未返回数据".into())
+    })?;
+
+    // 商店页 HTML：标签（tagid + 中文名）与好评率
+    let store_url = format!("https://store.steampowered.com/app/{appid}/");
+    let store = match client
+        .get(&store_url)
+        .header("Cookie", STEAM_MATURE_COOKIE)
+        .send()
+    {
+        Ok(resp) if resp.status().is_success() => match resp.text() {
+            Ok(html) => parse_steam_store_html(&html),
+            Err(_) => SteamStorePage::default(),
+        },
+        _ => SteamStorePage::default(),
+    };
+
+    Ok(build_steam_metadata(game_id, appid, &data, &store))
+}
+
+/// appdetails JSON + 商店页解析结果 → 统一 GameMetadata（纯函数，便于离线单测）。
+fn build_steam_metadata(
+    game_id: i64,
+    appid: &str,
+    data: &Value,
+    store: &SteamStorePage,
+) -> GameMetadata {
+    let tag_ids: Vec<i64> = store.tags.iter().map(|(id, _)| *id).collect();
+    let tag_pairs: Vec<(String, String)> = store
+        .tags
+        .iter()
+        .map(|(id, name)| (id.to_string(), name.clone()))
+        .collect();
+    let merged =
+        crate::catalog::merge_platform_tags(crate::catalog::PlatformSource::Steam, &tag_pairs);
+
+    let genre_ids = steam_id_list(data.get("genres"));
+    let cd_ids = steam_id_list(data.get("content_descriptors").and_then(|v| v.get("ids")));
+    let age_category = crate::catalog::steam_age_category(&cd_ids, &tag_ids);
+    let work_type = crate::catalog::steam_work_type(&genre_ids, &tag_ids);
+
+    let title = data
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let maker_name = data
+        .get("developers")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            data.get("publishers")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        });
+    let release_date = data
+        .get("release_date")
+        .and_then(|v| v.get("date"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let cover_url = data
+        .get("header_image")
+        .and_then(|v| v.as_str())
+        .map(fix_protocol_url);
+    let samples = data
+        .get("screenshots")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| s.get("path_full").and_then(|v| v.as_str()))
+                .map(|u| MetadataImageAsset {
+                    url: fix_protocol_url(u),
+                    local_path: None,
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let videos = data
+        .get("movies")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    // HLS 地址（音画分离 .m4s 分片）：只记 URL + 封面，绝不下载为视频文件
+                    let url = m.get("hls_h264").and_then(|v| v.as_str())?;
+                    Some(MetadataVideoAsset {
+                        url: fix_protocol_url(url),
+                        local_path: None,
+                        title: m.get("name").and_then(|v| v.as_str()).map(str::to_string),
+                        thumb_url: m
+                            .get("thumbnail")
+                            .and_then(|v| v.as_str())
+                            .map(fix_protocol_url),
+                        thumb_local: None,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let details = parse_steam_detailed_description(
+        data.get("detailed_description")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+    );
+
+    GameMetadata {
+        game_id,
+        source: "steam".to_string(),
+        workno: Some(appid.to_string()),
+        title,
+        work_type: Some(work_type.to_string()),
+        age_category: Some(age_category.to_string()),
+        series_name: None,
+        maker_name,
+        maker_id: None,
+        release_date,
+        rating: store.rating,
+        tags: merged.tags,
+        raw_tags: merged.raw_tags,
+        creators: MetadataCreators::default(),
+        details,
+        changelog: Vec::new(),
+        cover_url,
+        cover_local: None,
+        thumb_url: None,
+        thumb_local: None,
+        samples,
+        videos,
+        updated_at: Db::now(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3506,5 +3881,162 @@ mod tests {
         assert!(cover_path.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------------
+    // v0.4.0：Steam 数据源解析（内联夹具，取自 _local/Steam4419990 真实页面裁剪）
+    // -----------------------------------------------------------------------
+
+    /// 商店页：`InitAppTagModal( <appid>, [...] )`（括号后带空格、name 为 unicode 转义）
+    /// + 中文好评率 tooltip
+    const STEAM_STORE_HTML: &str = r#"
+<script type="text/javascript">
+$J( function() {
+    InitAppTagModal( 4419990,
+        [{"tagid":21,"name":"\u5192\u9669","count":62,"browseable":true},
+         {"tagid":122,"name":"\u89d2\u8272\u626e\u6f14","count":56,"browseable":true},
+         {"tagid":4434,"name":"\u65e5\u7cfb\u89d2\u8272\u626e\u6f14","count":36,"browseable":true},
+         {"tagid":4325,"name":"\u56de\u5408\u5236\u6218\u6597","count":31,"browseable":true},
+         {"tagid":12095,"name":"\u8272\u60c5\u5185\u5bb9","count":13,"browseable":true},
+         {"tagid":9130,"name":"\u52a8\u6f2b\u8272\u60c5","count":11,"browseable":true},
+         {"tagid":6650,"name":"\u88f8\u9732","count":5,"browseable":true}], 4419990);
+});
+</script>
+<span data-tooltip-html="此游戏的 16 篇用户评测中有 75% 为好评。"></span>
+"#;
+
+    const STEAM_APPDETAILS_JSON: &str = r#"{
+      "name": "勇者伊尔米娜英雄传0",
+      "developers": ["TestDev"],
+      "publishers": ["TestPub"],
+      "release_date": {"date": "2025 年 8 月 21 日"},
+      "genres": [{"id": "3", "description": "角色扮演"}],
+      "content_descriptors": {"ids": [], "notes": null},
+      "header_image": "https://cdn.steamstatic.com/steam/apps/4419990/header.jpg",
+      "screenshots": [{"path_full": "https://cdn/s1.jpg"}, {"path_full": "https://cdn/s2.jpg"}],
+      "movies": [{"name": "PV", "thumbnail": "https://cdn/t.jpg", "hls_h264": "https://cdn/hls.m3u8"}],
+      "detailed_description": "<h2>故事</h2><p>正文内容</p><img src=\"https://cdn/d1.jpg\"><img src=\"data:image/png;base64,xxx\">"
+    }"#;
+
+    #[test]
+    fn test_is_steam_appid() {
+        assert_eq!(is_steam_appid("4419990").as_deref(), Some("4419990"));
+        assert_eq!(is_steam_appid(" 1950450 ").as_deref(), Some("1950450"));
+        assert_eq!(
+            is_steam_appid("https://store.steampowered.com/app/1950450/").as_deref(),
+            Some("1950450")
+        );
+        assert_eq!(is_steam_appid("Loop Queen"), None);
+        assert_eq!(is_steam_appid("RJ01452332"), None);
+        assert_eq!(is_steam_appid("123"), None, "3 位数字不算 AppID");
+        assert_eq!(is_steam_appid(""), None);
+    }
+
+    #[test]
+    fn test_parse_steam_store_html() {
+        let page = parse_steam_store_html(STEAM_STORE_HTML);
+        assert_eq!(page.tags.len(), 7);
+        assert_eq!(page.tags[0], (21, "冒险".to_string()));
+        assert_eq!(page.tags[5], (9130, "动漫色情".to_string()));
+        assert_eq!(page.rating, Some(3.75), "75% 好评率 → 3.75 分");
+    }
+
+    #[test]
+    fn test_steam_rating_both_locales() {
+        let zh = r#"<span data-tooltip-html="此游戏的 16 篇用户评测中有 75% 为好评。"></span>"#;
+        assert_eq!(parse_steam_store_html(zh).rating, Some(3.75));
+        let en = r#"<span data-tooltip-html="84% of the 625 user reviews for this game are positive."></span>"#;
+        assert_eq!(parse_steam_store_html(en).rating, Some(4.2));
+        // 无 tooltip / 无百分号 → 无评分
+        assert_eq!(parse_steam_store_html("<div>无评测</div>").rating, None);
+    }
+
+    #[test]
+    fn test_parse_steam_detailed_description() {
+        let sections = parse_steam_detailed_description(
+            "<h2>故事</h2><p>正文内容</p><img src=\"https://cdn/a.jpg\"><img src=\"data:image/png;base64,x\">",
+        );
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].heading.as_deref(), Some("作品介绍"));
+        assert!(sections[0].body.contains("正文内容"));
+        assert_eq!(sections[0].images.len(), 1, "data: 内联图应被丢弃");
+        assert_eq!(sections[0].images[0].url, "https://cdn/a.jpg");
+        assert!(parse_steam_detailed_description("   ").is_empty());
+    }
+
+    /// 验收锚点：4419990（勇者伊尔米娜英雄传0）→ R18 + 角色扮演，标签守住有限集、HLS 只记 URL
+    #[test]
+    fn test_build_steam_metadata_full_chain() {
+        let store = parse_steam_store_html(STEAM_STORE_HTML);
+        let data: Value = serde_json::from_str(STEAM_APPDETAILS_JSON).unwrap();
+        let meta = build_steam_metadata(1, "4419990", &data, &store);
+
+        assert_eq!(meta.source, "steam");
+        assert_eq!(meta.workno.as_deref(), Some("4419990"));
+        assert_eq!(meta.title.as_deref(), Some("勇者伊尔米娜英雄传0"));
+        assert_eq!(meta.maker_name.as_deref(), Some("TestDev"));
+        assert_eq!(meta.release_date.as_deref(), Some("2025 年 8 月 21 日"));
+        assert_eq!(meta.age_category.as_deref(), Some("R18"), "色情内容/动漫色情标签 → R18");
+        assert_eq!(meta.work_type.as_deref(), Some("角色扮演"), "genres[0].id=3 → 角色扮演");
+        assert_eq!(meta.rating, Some(3.75));
+
+        // 该用例的 Steam 标签全部无 DLsite 对应 → 全部进 raw_tags（有限集不膨胀）
+        assert!(meta.tags.is_empty(), "tags 应为空: {:?}", meta.tags);
+        for expected in ["回合制战斗", "色情内容", "动漫色情", "裸露", "日系角色扮演"] {
+            assert!(
+                meta.raw_tags.iter().any(|t| t == expected),
+                "raw_tags 应包含 {expected}: {:?}",
+                meta.raw_tags
+            );
+        }
+
+        // HLS 视频：只记 URL + 封面，local_path 必须为空（不下载）
+        assert_eq!(meta.videos.len(), 1);
+        assert_eq!(meta.videos[0].url, "https://cdn/hls.m3u8");
+        assert!(meta.videos[0].local_path.is_none());
+        assert_eq!(meta.videos[0].thumb_url.as_deref(), Some("https://cdn/t.jpg"));
+        assert_eq!(meta.videos[0].title.as_deref(), Some("PV"));
+
+        // 截图 → samples；header_image → 主封面
+        assert_eq!(meta.samples.len(), 2);
+        assert_eq!(
+            meta.cover_url.as_deref(),
+            Some("https://cdn.steamstatic.com/steam/apps/4419990/header.jpg")
+        );
+
+        // 长简介：正文 + 内嵌图（data: 图已丢）
+        assert_eq!(meta.details.len(), 1);
+        assert!(meta.details[0].body.contains("正文内容"));
+        assert_eq!(meta.details[0].images.len(), 1);
+    }
+
+    /// 内容分级描述符 + 标签双通道判定（规格 L3.3 边界）
+    #[test]
+    fn test_steam_age_from_content_descriptors() {
+        let mk = |cd: &str, tags: &str| -> GameMetadata {
+            let data: Value = serde_json::from_str(&format!(
+                r#"{{"name":"X","content_descriptors":{{"ids":{cd}}},"genres":[{{"id":"3"}}]}}"#
+            ))
+            .unwrap();
+            let store = SteamStorePage {
+                tags: tags
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| {
+                        let mut it = s.splitn(2, ':');
+                        let id: i64 = it.next().unwrap().parse().unwrap();
+                        (id, it.next().unwrap_or("").to_string())
+                    })
+                    .collect(),
+                rating: None,
+            };
+            build_steam_metadata(1, "42", &data, &store)
+        };
+        assert_eq!(mk("[3]", "").age_category.as_deref(), Some("R18"));
+        assert_eq!(mk("[4]", "").age_category.as_deref(), Some("R18"));
+        assert_eq!(mk("[]", "12095:色情内容").age_category.as_deref(), Some("R18"));
+        assert_eq!(mk("[1]", "").age_category.as_deref(), Some("R15"));
+        assert_eq!(mk("[]", "6650:裸露").age_category.as_deref(), Some("R15"));
+        assert_eq!(mk("[]", "").age_category.as_deref(), Some("全年龄"));
     }
 }

@@ -21,6 +21,8 @@ const tab = ref<"repos" | "network" | "blocklist" | "about">("repos");
 const proxyMode = ref<"manual" | "system">("manual");
 const proxyAddr = ref("127.0.0.1:7897");
 const downloadVideo = ref(false);
+// v0.4.0：允许自签证书（兼容 SteamTools 等加速器）
+const allowInsecureTls = ref(false);
 const networkSaving = ref(false);
 
 async function loadNetwork() {
@@ -29,6 +31,7 @@ async function loadNetwork() {
     proxyMode.value = cfg.proxy_mode === "system" ? "system" : "manual";
     proxyAddr.value = cfg.proxy_addr || "127.0.0.1:7897";
     downloadVideo.value = cfg.download_video;
+    allowInsecureTls.value = cfg.allow_insecure_tls;
   } catch (e) {
     emit("toast", errorText(e), true);
   }
@@ -42,6 +45,7 @@ async function saveNetwork() {
       proxy_mode: proxyMode.value,
       proxy_addr: proxyAddr.value.trim() || "127.0.0.1:7897",
       download_video: downloadVideo.value,
+      allow_insecure_tls: allowInsecureTls.value,
     });
     emit("toast", "网络配置已保存");
   } catch (e) {
@@ -480,6 +484,23 @@ onUnmounted(() => {
                 downloadVideo
                   ? "已开启：获取元数据时将视频下载到 SakuMeta，同时保留外链作为本地损坏时的兜底"
                   : "当前关闭（默认）：仅存储视频外链并在详情页内嵌播放"
+              }}
+            </span>
+          </div>
+        </div>
+
+        <div class="net-form-row">
+          <span class="net-form-label">允许自签证书（兼容加速器）</span>
+          <div class="net-form-ctrl">
+            <label class="net-switch">
+              <input v-model="allowInsecureTls" type="checkbox" />
+              <span class="net-slider" />
+            </label>
+            <span class="faint">
+              {{
+                allowInsecureTls
+                  ? "已开启：爬虫请求将接受自签证书（SteamTools 等加速器会替换 HTTPS 证书）。仅影响元数据抓取，不影响其他网络行为。"
+                  : "当前关闭（默认）。若开启 SteamTools 等加速器后抓取报 TLS 证书错误，再打开此项。"
               }}
             </span>
           </div>
