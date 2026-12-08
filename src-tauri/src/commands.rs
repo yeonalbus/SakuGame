@@ -2,12 +2,12 @@
 //! 依据：DSPlans/MVPv1.1技术规格.md §7（行为细则）、§8（IPC 协议）
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection, OptionalExtension};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::alter;
 use crate::anchor;
@@ -18,11 +18,11 @@ use crate::locator;
 use crate::metadata;
 use crate::plugins;
 use crate::models::{
-    AlterRef, AlterSummary, BlocklistRow, CacheConfig, CacheUsage, ExecutableRow, ExeCandidate,
-    GameDetail, GameMetadataPatch, GameRow, GameVersionRow, LocatorKind, MetaImageKind,
-    MetadataConflictChoice, MetadataFetchOutcome, MetadataSearchItem, MissingGameRow,
-    NetworkConfig, NewRepository, RepositoryDeletePreview, RepositoryLocator, RepositoryRow,
-    ScanPhase, ScanProgress, ScanScope, ScanSummary, SearchHint, TransferPreflight,
+    AlterRef, AlterSummary, AppPathsInfo, BlocklistRow, CacheConfig, CacheUsage, ExecutableRow,
+    ExeCandidate, GameDetail, GameMetadataPatch, GameRow, GameVersionRow, LocatorKind, MetaImageKind,
+    MetadataConflictChoice, MetadataCreators, MetadataFetchOutcome, MetadataSearchItem,
+    MissingGameRow, NetworkConfig, NewRepository, RepositoryDeletePreview, RepositoryLocator,
+    RepositoryRow, ScanPhase, ScanProgress, ScanScope, ScanSummary, SearchHint, TransferPreflight,
     TransferTaskView, UnblockOutcome, VersionState, VideoAvailability, WritebackCandidates,
 };
 use crate::scanner::{self, ScanConfig, ScanControl};
@@ -231,14 +231,33 @@ pub fn delete_repository(state: State<'_, AppState>, repository_id: i64) -> AppR
 // 档案
 // ---------------------------------------------------------------------------
 
+/// 档案行查询（v0.5.0：改为 `LEFT JOIN game_metadata`，列索引被 `map_game_row` 按位置消费，
+/// **新增列只能追加在尾部、不得插队**）。
+///
+/// 索引对照见 `map_game_row`：`0..=12` 档案自身 → `13` tags_json / `14` rating / `15` cover_local →
+/// `16` has_cached_version → `17..=24` 元数据搜索字段。
 const GAME_ROW_SQL: &str = "SELECT g.id, g.repository_id, g.relative_path, g.layout, g.display_name,
         g.game_code, g.cover_path, g.size_bytes, g.status, g.selected_version_id, g.updated_at,
         (SELECT COUNT(*) FROM game_versions v WHERE v.game_id = g.id AND v.status = 'ok'),
         (SELECT v.display_name FROM game_versions v WHERE v.id = g.selected_version_id AND v.status = 'ok'),
-        (SELECT m.tags_json FROM game_metadata m WHERE m.game_id = g.id),
-        (SELECT m.rating FROM game_metadata m WHERE m.game_id = g.id),
-        (SELECT m.cover_local FROM game_metadata m WHERE m.game_id = g.id)
-   FROM games g";
+        gm.tags_json,
+        gm.rating,
+        gm.cover_local,
+        EXISTS (
+            SELECT 1 FROM game_versions gv
+            JOIN cache_entries ce ON ce.version_id = gv.id
+            WHERE gv.game_id = g.id AND gv.status = 'ok' AND ce.status = 'ok'
+        ),
+        gm.workno,
+        gm.title,
+        gm.work_type,
+        gm.age_category,
+        gm.release_date,
+        gm.maker_name,
+        gm.maker_id,
+        gm.creators_json
+   FROM games g
+   LEFT JOIN game_metadata gm ON gm.game_id = g.id";
 
 #[tauri::command]
 pub fn list_games(
@@ -1433,12 +1452,19 @@ fn run_single_scan(
 // ---------------------------------------------------------------------------
 
 fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRow> {
+    // 索引 13：`LEFT JOIN` 后未刮削档案整行为 NULL，必须按 Option 读
     let tags_json: Option<String> = r.get(13)?;
     let tag_ids: Vec<String> = tags_json
-        .and_then(|s| serde_json::from_str(&s).ok())
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or_default();
     // v0.4.0：库里存的是词表 `genre_id`，主页卡片直出中文原名（GameCard.vue 零改动）
     let meta_tags = crate::catalog::catalog().display_tag_list(&tag_ids);
+    let release_date: Option<String> = r.get(21)?;
+    let creators_json: Option<String> = r.get(24)?;
+    let meta_creators: Option<MetadataCreators> = creators_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
     Ok(GameRow {
         id: r.get(0)?,
         repository_id: r.get(1)?,
@@ -1456,7 +1482,48 @@ fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRow> {
         meta_tags,
         meta_rating: r.get(14)?,
         meta_cover_path: r.get(15)?,
+        has_cached_version: r.get::<_, i64>(16)? != 0,
+        meta_workno: r.get(17)?,
+        meta_title: r.get(18)?,
+        meta_work_type: r.get(19)?,
+        meta_age_category: r.get(20)?,
+        meta_release_year: parse_release_year(release_date.as_deref()),
+        meta_maker_name: r.get(22)?,
+        meta_maker_id: r.get(23)?,
+        meta_tag_ids: tag_ids,
+        meta_creators,
     })
+}
+
+/// 从发售日期文本解析年份（v0.5.0 年份筛选用）。
+///
+/// 兼容 `2024-12-08` / `2024年12月8日` / `Dec 8, 2024` / `2024/12/08` / `2025 年 8 月 21 日` 等：
+/// 扫描文本中的**连续数字段**，取首个长度恰为 4 且落在 `1980..=2100` 的作为年份；
+/// 无日期或解析失败返回 `None`（长度不为 4 的数字段一律跳过，避免从 5 位以上编号里截取）。
+pub(crate) fn parse_release_year(raw: Option<&str>) -> Option<i32> {
+    let text = raw?.trim();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        // 起点与终点都是 ASCII 数字，切片必然落在 char 边界上
+        let digits = &text[start..i];
+        if digits.len() == 4 {
+            if let Ok(year) = digits.parse::<i32>() {
+                if (1980..=2100).contains(&year) {
+                    return Some(year);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn load_versions(conn: &Connection, game_id: i64) -> AppResult<Vec<GameVersionRow>> {
@@ -2428,4 +2495,488 @@ pub fn get_active_providers() -> AppResult<Vec<plugins::ProviderDto>> {
 #[tauri::command]
 pub fn get_plugin_logs(id: String) -> AppResult<Option<String>> {
     Ok(plugins::last_log(&id))
+}
+
+// ---------------------------------------------------------------------------
+// v0.5.0：应用路径 / 文件管理器直达
+// ---------------------------------------------------------------------------
+
+/// 探测仓库当前可达根路径（纯函数：不写库、不拉起系统进程）。
+///
+/// 只是 `locator::resolve` 的薄封装，便于在测试里直接喂定位项；
+/// 返回命中的 `path_template`（**不**拼接 `relative_root`）。
+///
+/// 命令层仍走 `resolve_repository`（它额外负责写回 `active_locator` / `is_offline`），
+/// 这个封装只用于「算路径、判可达性」的纯逻辑与回归测试。
+#[allow(dead_code)]
+pub(crate) fn probe_repository_root(
+    locators: &[RepositoryLocator],
+) -> Option<(LocatorKind, String)> {
+    locator::resolve(locators)
+}
+
+/// 解析「版本目录」在文件管理器中的实际落点（纯函数：不拉起进程、不写库）。
+///
+/// - `target = "repo"`：`repo_root + version.relative_path`。注意 `game_versions.relative_path`
+///   **已包含游戏目录**（扫描时就是仓库根相对路径），严禁再拼 `game.relative_path`。
+/// - `target = "cache"`：读 `cache_entries.dest_rel`（仅 `status = 'ok'`），按缓存池根拼接。
+///
+/// `repo_root` / `pool_root` 由调用方传入：`resolve_repository` 与 `cache::pool_root` 都需要
+/// `&Db`，而这里只接受 `&Connection` 以保持可测。
+pub(crate) fn resolve_version_target(
+    conn: &Connection,
+    repo_root: Option<&Path>,
+    pool_root: Option<&Path>,
+    version_id: i64,
+    target: &str,
+) -> AppResult<PathBuf> {
+    match target {
+        "repo" => {
+            let root = repo_root.ok_or(AppError::RepositoryUnreachable)?;
+            let version_rel: String = conn
+                .query_row(
+                    "SELECT relative_path FROM game_versions WHERE id=?1",
+                    params![version_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or(AppError::VersionNotFound(version_id))?;
+            let dir = join_rel(root, &version_rel);
+            if !dir.is_dir() {
+                return Err(AppError::InvalidInput(format!(
+                    "路径不可达或仓库离线：{}",
+                    dir.display()
+                )));
+            }
+            Ok(dir)
+        }
+        "cache" => {
+            let pool = pool_root.ok_or(AppError::CacheNotConfigured)?;
+            let dest_rel: Option<String> = conn
+                .query_row(
+                    "SELECT dest_rel FROM cache_entries WHERE version_id=?1 AND status='ok'",
+                    params![version_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let dest_rel = dest_rel
+                .ok_or_else(|| AppError::InvalidInput("该版本尚未缓存到缓存池".into()))?;
+            let dir = cache::join_rel(pool, &dest_rel);
+            if !dir.is_dir() {
+                return Err(AppError::InvalidInput(format!(
+                    "缓存池目录不存在：{}",
+                    dir.display()
+                )));
+            }
+            Ok(dir)
+        }
+        other => Err(AppError::InvalidInput(format!(
+            "未知的打开目标：{other}（仅支持 repo / cache）"
+        ))),
+    }
+}
+
+/// 用系统默认文件管理器打开目录。
+fn open_dir(app: &AppHandle, dir: &Path) -> AppResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_path(dir.to_string_lossy().to_string(), None::<String>)
+        .map_err(|e| AppError::Internal(format!("打开文件管理器失败: {e}")))
+}
+
+/// 应用关键路径（设置 → 关于）。
+#[tauri::command]
+pub fn get_app_paths(app: AppHandle) -> AppResult<AppPathsInfo> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| AppError::Internal(format!("无法获取应用数据目录: {e}")))?;
+    Ok(AppPathsInfo {
+        db_path: data_dir.join("sakugame.db").to_string_lossy().to_string(),
+        plugin_dir: plugins::plugin_root()?.to_string_lossy().to_string(),
+        meta_dir: metadata::saku_meta_root()?.to_string_lossy().to_string(),
+    })
+}
+
+/// 通用「在文件管理器中打开」：`select = true` 时定位并高亮目标本身（用于 `.db` 文件）。
+///
+/// 复用 `tauri_plugin_opener`：Windows 下走 `SHOpenFolderAndSelectItems`，不像手写
+/// `explorer /select,<path>` 那样在路径含空格时断参。
+#[tauri::command]
+pub fn open_in_explorer(app: AppHandle, path: String, select: Option<bool>) -> AppResult<()> {
+    let target = PathBuf::from(path.trim());
+    if target.as_os_str().is_empty() {
+        return Err(AppError::InvalidInput("路径不能为空".into()));
+    }
+    if !target.is_absolute() {
+        return Err(AppError::InvalidInput(format!(
+            "必须提供绝对路径：{}",
+            target.display()
+        )));
+    }
+    if !target.exists() {
+        return Err(AppError::InvalidInput(format!(
+            "路径不存在：{}",
+            target.display()
+        )));
+    }
+    if select.unwrap_or(false) {
+        use tauri_plugin_opener::OpenerExt;
+        return app
+            .opener()
+            .reveal_item_in_dir(&target)
+            .map_err(|e| AppError::Internal(format!("打开文件管理器失败: {e}")));
+    }
+    open_dir(&app, &target)
+}
+
+/// 打开仓库当前可达根目录（离线 / 不可达时返回明确错误，前端 toast）。
+#[tauri::command]
+pub fn open_repository_path(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    repository_id: i64,
+) -> AppResult<()> {
+    // 复用既有解析逻辑：它会写回 active_locator / 复位 is_offline / 刷新 last_ok_at
+    let root = resolve_repository(&state.db, repository_id)?;
+    let dir = PathBuf::from(root);
+    if !dir.is_dir() {
+        return Err(AppError::RepositoryUnreachable);
+    }
+    open_dir(&app, &dir)
+}
+
+/// 打开版本的仓库目录（`target = "repo"`）或缓存池目录（`target = "cache"`）。
+#[tauri::command]
+pub fn open_version_path(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    version_id: i64,
+    target: String,
+) -> AppResult<()> {
+    let db = &state.db;
+    if target != "repo" && target != "cache" {
+        return Err(AppError::InvalidInput(format!(
+            "未知的打开目标：{target}（仅支持 repo / cache）"
+        )));
+    }
+    let repository_id: i64 = db.with(|conn| {
+        conn.query_row(
+            "SELECT g.repository_id FROM game_versions gv
+             JOIN games g ON g.id = gv.game_id WHERE gv.id=?1",
+            params![version_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(AppError::VersionNotFound(version_id))
+    })?;
+    // 仓库离线不该妨碍打开缓存池目录，因此只在 repo 目标时做可达性探测
+    let repo_root = if target == "repo" {
+        Some(resolve_repository(db, repository_id)?)
+    } else {
+        None
+    };
+    let pool = cache::pool_root(db).ok();
+    let dir = db.with(|conn| {
+        resolve_version_target(
+            conn,
+            repo_root.as_deref().map(Path::new),
+            pool.as_deref(),
+            version_id,
+            &target,
+        )
+    })?;
+    open_dir(&app, &dir)
+}
+
+// ---------------------------------------------------------------------------
+// v0.5.0：单测（纯函数 + 查询口径；不触发任何系统进程）
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_db(tag: &str) -> (Db, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "sakugame_cmd_{}_{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.db");
+        (Db::open(&path).expect("open db"), dir)
+    }
+
+    /// 建一个「1 仓库 / 1 档案 / 1 版本」的最小夹具，返回 `(repository_id, game_id, version_id)`
+    fn seed_game_with_version(
+        db: &Db,
+        game_rel: &str,
+        version_rel: &str,
+    ) -> (i64, i64, i64) {
+        db.with(|c| -> AppResult<(i64, i64, i64)> {
+            c.execute(
+                "INSERT INTO repositories(name, relative_root, created_at) VALUES('r', 'Game', 'now')",
+                [],
+            )?;
+            let repo_id = c.last_insert_rowid();
+            c.execute(
+                "INSERT INTO games(repository_id, relative_path, layout, display_name, created_at, updated_at)
+                 VALUES(?1, ?2, 'standard', '示例档案', 'now', 'now')",
+                params![repo_id, game_rel],
+            )?;
+            let game_id = c.last_insert_rowid();
+            c.execute(
+                "INSERT INTO game_versions(game_id, relative_path, version_label, display_name, game_type, created_at, updated_at)
+                 VALUES(?1, ?2, 'v1', 'v1', 'folder', 'now', 'now')",
+                params![game_id, version_rel],
+            )?;
+            let version_id = c.last_insert_rowid();
+            Ok((repo_id, game_id, version_id))
+        })
+        .expect("seed")
+    }
+
+    fn insert_cache(
+        db: &Db,
+        repo_id: i64,
+        game_id: i64,
+        version_id: i64,
+        dest_rel: &str,
+        status: &str,
+    ) {
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "INSERT INTO cache_entries(
+                    repository_id, game_id, version_id, repo_no, dest_rel,
+                    size_bytes, file_count, status, created_at)
+                 VALUES(?1, ?2, ?3, '01', ?4, 0, 0, ?5, 'now')",
+                params![repo_id, game_id, version_id, dest_rel, status],
+            )?;
+            Ok(())
+        })
+        .expect("insert cache entry");
+    }
+
+    fn game_row_of(db: &Db, game_id: i64) -> GameRow {
+        db.with(|c| {
+            let sql = format!("{GAME_ROW_SQL} WHERE g.id=?1");
+            Ok(c.query_row(&sql, params![game_id], map_game_row)?)
+        })
+        .expect("query game row")
+    }
+
+    // ---- parse_release_year ----
+
+    #[test]
+    fn parse_release_year_accepts_common_formats() {
+        assert_eq!(parse_release_year(Some("2024-12-08")), Some(2024));
+        assert_eq!(parse_release_year(Some("2024/12/08")), Some(2024));
+        assert_eq!(parse_release_year(Some("2024年12月8日")), Some(2024));
+        assert_eq!(parse_release_year(Some("2025 年 8 月 21 日")), Some(2025));
+        assert_eq!(parse_release_year(Some("Dec 8, 2024")), Some(2024));
+    }
+
+    #[test]
+    fn parse_release_year_rejects_invalid() {
+        assert_eq!(parse_release_year(None), None);
+        assert_eq!(parse_release_year(Some("   ")), None);
+        assert_eq!(parse_release_year(Some("TBA")), None);
+        // 5 位数字段是编号，不得被截成 4 位年份
+        assert_eq!(parse_release_year(Some("12345")), None);
+        // 越界年份
+        assert_eq!(parse_release_year(Some("1975-01-01")), None);
+        assert_eq!(parse_release_year(Some("2101")), None);
+    }
+
+    // ---- probe_repository_root ----
+
+    #[test]
+    fn probe_repository_root_picks_reachable_entry() {
+        let reachable = std::env::temp_dir().to_string_lossy().to_string();
+        let locators = vec![
+            RepositoryLocator {
+                kind: "drive".into(),
+                path_template: "Q:\\definitely-not-exists\\sakugame".into(),
+                last_ok_at: None,
+            },
+            RepositoryLocator {
+                kind: "ip".into(),
+                path_template: reachable.clone(),
+                last_ok_at: None,
+            },
+        ];
+        let got = probe_repository_root(&locators).expect("应命中可达项");
+        assert_eq!(got.1, reachable);
+    }
+
+    #[test]
+    fn probe_repository_root_none_when_all_unreachable() {
+        let locators = vec![RepositoryLocator {
+            kind: "drive".into(),
+            path_template: "Q:\\definitely-not-exists\\sakugame".into(),
+            last_ok_at: None,
+        }];
+        assert!(probe_repository_root(&locators).is_none());
+    }
+
+    // ---- resolve_version_target ----
+
+    #[test]
+    fn resolve_version_target_repo_joins_version_path_only() {
+        let (db, repo_root) = temp_db("vt_repo");
+        let (_, _, version_id) = seed_game_with_version(&db, "G0001", "G0001/v1");
+        // `game_versions.relative_path` 已含游戏目录，正确落点是 <root>/G0001/v1
+        let expected = repo_root.join("G0001").join("v1");
+        std::fs::create_dir_all(&expected).unwrap();
+
+        let got = db
+            .with(|c| resolve_version_target(c, Some(&repo_root), None, version_id, "repo"))
+            .expect("repo 目标应解析成功");
+        assert_eq!(got, expected, "不得再拼接 game.relative_path");
+    }
+
+    #[test]
+    fn resolve_version_target_repo_offline_reports_unreachable() {
+        let (db, _dir) = temp_db("vt_offline");
+        let (_, _, version_id) = seed_game_with_version(&db, "G0001", "G0001/v1");
+        let err = db
+            .with(|c| resolve_version_target(c, None, None, version_id, "repo"))
+            .unwrap_err();
+        assert!(matches!(err, AppError::RepositoryUnreachable));
+    }
+
+    #[test]
+    fn resolve_version_target_cache_only_accepts_ok_entries() {
+        let (db, dir) = temp_db("vt_cache");
+        let (repo_id, game_id, version_id) = seed_game_with_version(&db, "G0001", "G0001/v1");
+        let pool = dir.join("pool");
+        insert_cache(&db, repo_id, game_id, version_id, "01/G0001/v1", "missing");
+
+        // missing 记录不算「已缓存」
+        let err = db
+            .with(|c| resolve_version_target(c, None, Some(&pool), version_id, "cache"))
+            .unwrap_err();
+        assert!(matches!(err, AppError::InvalidInput(_)), "missing 应被拒绝");
+
+        // 改成 ok 但池内目录不存在 → 仍报错
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE cache_entries SET status='ok' WHERE version_id=?1",
+                params![version_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let err = db
+            .with(|c| resolve_version_target(c, None, Some(&pool), version_id, "cache"))
+            .unwrap_err();
+        assert!(matches!(err, AppError::InvalidInput(_)), "目录缺失应被拒绝");
+
+        // 目录就位 → 成功
+        let expected = pool.join("01").join("G0001").join("v1");
+        std::fs::create_dir_all(&expected).unwrap();
+        let got = db
+            .with(|c| resolve_version_target(c, None, Some(&pool), version_id, "cache"))
+            .expect("cache 目标应解析成功");
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn resolve_version_target_cache_without_pool_config() {
+        let (db, _dir) = temp_db("vt_nopool");
+        let (repo_id, game_id, version_id) = seed_game_with_version(&db, "G0001", "G0001/v1");
+        insert_cache(&db, repo_id, game_id, version_id, "01/G0001/v1", "ok");
+        let err = db
+            .with(|c| resolve_version_target(c, None, None, version_id, "cache"))
+            .unwrap_err();
+        assert!(matches!(err, AppError::CacheNotConfigured));
+    }
+
+    #[test]
+    fn resolve_version_target_rejects_unknown_target() {
+        let (db, dir) = temp_db("vt_unknown");
+        let (_, _, version_id) = seed_game_with_version(&db, "G0001", "G0001/v1");
+        let err = db
+            .with(|c| resolve_version_target(c, Some(&dir), Some(&dir), version_id, "ud"))
+            .unwrap_err();
+        assert!(matches!(err, AppError::InvalidInput(_)));
+    }
+
+    // ---- GameRow 查询 ----
+
+    #[test]
+    fn game_row_without_metadata_is_null_safe() {
+        let (db, _dir) = temp_db("row_nometa");
+        let (_, game_id, _) = seed_game_with_version(&db, "G0001", "G0001/v1");
+        let row = game_row_of(&db, game_id);
+        assert!(row.meta_workno.is_none());
+        assert!(row.meta_title.is_none());
+        assert!(row.meta_work_type.is_none());
+        assert!(row.meta_age_category.is_none());
+        assert!(row.meta_release_year.is_none());
+        assert!(row.meta_maker_name.is_none());
+        assert!(row.meta_maker_id.is_none());
+        assert!(row.meta_tag_ids.is_empty());
+        assert!(row.meta_tags.is_empty());
+        assert!(row.meta_creators.is_none());
+        assert!(row.meta_rating.is_none());
+        assert!(row.meta_cover_path.is_none());
+        assert!(!row.has_cached_version);
+    }
+
+    #[test]
+    fn game_row_exposes_metadata_fields() {
+        let (db, _dir) = temp_db("row_meta");
+        let (_, game_id, _) = seed_game_with_version(&db, "G0001", "G0001/v1");
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "INSERT INTO game_metadata(
+                    game_id, workno, title, work_type, age_category, release_date,
+                    maker_name, maker_id, tags_json, creators_json, updated_at)
+                 VALUES(?1, 'RJ0001', '标题', 'ADV', 'R18', 'Dec 8, 2024',
+                        '社团A', 'maker-1', '[\"326\"]',
+                        '{\"illust_by\":[\"原画A\"],\"scenario_by\":[],\"voice_by\":[],\"music_by\":[]}',
+                        'now')",
+                params![game_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let row = game_row_of(&db, game_id);
+        assert_eq!(row.meta_workno.as_deref(), Some("RJ0001"));
+        assert_eq!(row.meta_title.as_deref(), Some("标题"));
+        assert_eq!(row.meta_work_type.as_deref(), Some("ADV"));
+        assert_eq!(row.meta_age_category.as_deref(), Some("R18"));
+        assert_eq!(row.meta_release_year, Some(2024));
+        assert_eq!(row.meta_maker_name.as_deref(), Some("社团A"));
+        assert_eq!(row.meta_maker_id.as_deref(), Some("maker-1"));
+        assert_eq!(row.meta_tag_ids, vec!["326".to_string()]);
+        let creators = row.meta_creators.expect("creators 应反序列化成功");
+        assert_eq!(creators.illust_by, vec!["原画A".to_string()]);
+        assert!(creators.scenario_by.is_empty());
+    }
+
+    #[test]
+    fn has_cached_version_counts_only_ok_cache() {
+        let (db, _dir) = temp_db("row_cached");
+        let (repo_id, game_id, version_id) = seed_game_with_version(&db, "G0001", "G0001/v1");
+        insert_cache(&db, repo_id, game_id, version_id, "01/G0001/v1", "missing");
+        assert!(
+            !game_row_of(&db, game_id).has_cached_version,
+            "missing 记录不得算作已缓存"
+        );
+
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE cache_entries SET status='ok' WHERE version_id=?1",
+                params![version_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(game_row_of(&db, game_id).has_cached_version);
+    }
 }

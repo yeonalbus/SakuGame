@@ -349,6 +349,36 @@ pub struct GameRow {
     pub meta_rating: Option<f64>,
     #[serde(default)]
     pub meta_cover_path: Option<String>,
+    /// v0.5.0：是否至少有一个版本已完成缓存（`cache_entries.status = 'ok'`）
+    #[serde(default)]
+    pub has_cached_version: bool,
+    /// v0.5.0：作品编号（搜索字段）
+    #[serde(default)]
+    pub meta_workno: Option<String>,
+    /// v0.5.0：作品标题（搜索字段）
+    #[serde(default)]
+    pub meta_title: Option<String>,
+    /// v0.5.0：作品类型（首级筛选字段，值为标准中文名或历史短码）
+    #[serde(default)]
+    pub meta_work_type: Option<String>,
+    /// v0.5.0：年龄分级（首级筛选字段，`全年龄` / `R15` / `R18`）
+    #[serde(default)]
+    pub meta_age_category: Option<String>,
+    /// v0.5.0：发售年份（由 `release_date` 解析，首个 4 位年份）
+    #[serde(default)]
+    pub meta_release_year: Option<i32>,
+    /// v0.5.0：品牌名（搜索字段）
+    #[serde(default)]
+    pub meta_maker_name: Option<String>,
+    /// v0.5.0：品牌 ID（搜索字段）
+    #[serde(default)]
+    pub meta_maker_id: Option<String>,
+    /// v0.5.0：`tags_json` 原始词表 ID 列表（供前端按 `genre_id` 精确筛选，含插件标签）
+    #[serde(default)]
+    pub meta_tag_ids: Vec<String>,
+    /// v0.5.0：创作者（原画 / 脚本 / 声优 / 音乐，搜索字段）
+    #[serde(default)]
+    pub meta_creators: Option<MetadataCreators>,
 }
 
 /// 版本内的启动项行（扫描候选或手动指定）
@@ -917,4 +947,19 @@ pub struct VideoAvailability {
     pub local_path: Option<String>,
     pub local_ok: bool,
     pub title: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// v0.5.0：应用路径（设置 → 关于，点击直达）
+// ---------------------------------------------------------------------------
+
+/// 应用关键路径（均为绝对路径字符串，前端直接用于「在文件管理器中打开」）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppPathsInfo {
+    /// `<app_data_dir>/sakugame.db`
+    pub db_path: String,
+    /// `SakuPlugin/` 插件库根目录
+    pub plugin_dir: String,
+    /// 本地元数据根目录
+    pub meta_dir: String,
 }

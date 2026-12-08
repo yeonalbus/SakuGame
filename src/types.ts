@@ -69,6 +69,26 @@ export interface GameRow {
   meta_tags?: string[];
   meta_rating?: number | null;
   meta_cover_path?: string | null;
+  /** v0.5.0：是否至少有一个版本已完成缓存（`cache_entries.status = 'ok'`） */
+  has_cached_version: boolean;
+  /** v0.5.0：作品编号（搜索字段） */
+  meta_workno: string | null;
+  /** v0.5.0：作品标题（搜索字段） */
+  meta_title: string | null;
+  /** v0.5.0：作品类型（首级筛选；值为标准中文名或历史短码） */
+  meta_work_type: string | null;
+  /** v0.5.0：年龄分级（首级筛选；`全年龄` / `R15` / `R18`） */
+  meta_age_category: string | null;
+  /** v0.5.0：发售年份（由 release_date 解析） */
+  meta_release_year: number | null;
+  /** v0.5.0：品牌名（搜索字段） */
+  meta_maker_name: string | null;
+  /** v0.5.0：品牌 ID（搜索字段） */
+  meta_maker_id: string | null;
+  /** v0.5.0：`tags_json` 原始词表 ID 列表（按 genre_id 精确筛选，含插件标签） */
+  meta_tag_ids: string[];
+  /** v0.5.0：创作者（原画 / 脚本 / 声优 / 音乐，搜索字段） */
+  meta_creators: MetadataCreators | null;
 }
 
 /** 版本内的可执行文件 */
@@ -307,6 +327,16 @@ export interface AlterSummary {
 }
 
 export type ViewKey = "home" | "transfer" | "settings" | "detail";
+
+/** v0.5.0：应用关键路径（设置 → 关于，点击直达文件管理器） */
+export interface AppPathsInfo {
+  /** `<app_data_dir>/sakugame.db` */
+  db_path: string;
+  /** `SakuPlugin/` 插件库根目录 */
+  plugin_dir: string;
+  /** 本地元数据根目录 */
+  meta_dir: string;
+}
 
 // ---- v0.3.0：在线元数据 & 网络配置 ----
 

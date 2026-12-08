@@ -5,6 +5,7 @@ import type {
   ActiveProvider,
   AlterRef,
   AlterSummary,
+  AppPathsInfo,
   BlocklistRow,
   CacheConfig,
   CacheUsage,
@@ -190,6 +191,17 @@ export const api = {
   getActiveCatalog: () => invoke<ActiveCatalog>("get_active_catalog"),
   getActiveProviders: () => invoke<ActiveProvider[]>("get_active_providers"),
   getPluginLogs: (id: string) => invoke<string | null>("get_plugin_logs", { id }),
+
+  // ---- v0.5.0：应用路径 / 文件管理器直达 ----
+  getAppPaths: () => invoke<AppPathsInfo>("get_app_paths"),
+  /** `select = true` 时在文件管理器中定位并高亮目标（用于 `.db` 文件） */
+  openInExplorer: (path: string, select = false) =>
+    invoke<void>("open_in_explorer", { path, select }),
+  openRepositoryPath: (repositoryId: number) =>
+    invoke<void>("open_repository_path", { repositoryId }),
+  /** `target = "repo"` 打开版本仓库目录，`"cache"` 打开缓存池目录 */
+  openVersionPath: (versionId: number, target: "repo" | "cache") =>
+    invoke<void>("open_version_path", { versionId, target }),
 };
 
 export function onScanProgress(cb: (p: ScanProgress) => void): Promise<UnlistenFn> {
