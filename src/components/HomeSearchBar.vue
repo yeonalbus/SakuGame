@@ -43,8 +43,10 @@ function pickHistory(entry: string) {
   inputEl.value?.focus();
 }
 
+/** 提交搜索（Enter / 点「搜索」）：用户已发起搜索，收起下拉让出结果区 */
 function submit() {
   submitSearch(searchDraft.value);
+  historyOpen.value = false;
 }
 
 function onClear() {
