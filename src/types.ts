@@ -535,7 +535,6 @@ export interface ActiveGroupInfo {
 
 export interface ActiveCatalog {
   groups: ActiveGroupInfo[];
-  python: PluginPythonStatus;
 }
 
 export interface ActiveProvider {

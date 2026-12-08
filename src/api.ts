@@ -184,7 +184,8 @@ export const api = {
     invoke<PluginInfo[]>("set_plugin_enabled", { id, enabled }),
   setPluginConfig: (id: string, config: unknown) =>
     invoke<void>("set_plugin_config", { id, config }),
-  pluginPythonStatus: () => invoke<PluginPythonStatus>("plugin_python_status"),
+  pluginPythonStatus: (refresh = false) =>
+    invoke<PluginPythonStatus>("plugin_python_status", { refresh }),
   setPluginPythonPath: (path: string) => invoke<void>("set_plugin_python_path", { path }),
   getActiveCatalog: () => invoke<ActiveCatalog>("get_active_catalog"),
   getActiveProviders: () => invoke<ActiveProvider[]>("get_active_providers"),

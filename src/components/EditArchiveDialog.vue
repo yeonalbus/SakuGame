@@ -123,7 +123,8 @@ const exeBusy = ref(false);
 const draftManualPath = ref("");
 
 const metaDraft = ref<MetaForm>(emptyMetaForm());
-const metaSnapshot = ref("");
+const metaBasicSnapshot = ref("");
+const metaHeavySnapshot = ref("");
 
 const versions = computed(() => props.detail.versions);
 
@@ -162,7 +163,13 @@ const versionDirty = computed(() => {
   return false;
 });
 
-const metaDirty = computed(() => serializeMeta(metaDraft.value) !== metaSnapshot.value);
+const metaBasicDirty = computed(
+  () => serializeBasicMeta(metaDraft.value) !== metaBasicSnapshot.value,
+);
+const metaHeavyDirty = computed(
+  () => serializeHeavyMeta(metaDraft.value) !== metaHeavySnapshot.value,
+);
+const metaDirty = computed(() => metaBasicDirty.value || metaHeavyDirty.value);
 const dirty = computed(() => versionDirty.value || metaDirty.value);
 
 // ---------------------------------------------------------------------------
@@ -296,7 +303,6 @@ const visibleGenres = computed<GenreMeta[]>(() =>
   uiGroups.value.flatMap((g) => g.items),
 );
 const genreById = computed(() => new Map(visibleGenres.value.map((g) => [g.id, g])));
-const genreName = computed(() => new Map(visibleGenres.value.map((g) => [g.id, g.name])));
 
 const tagSearch = ref("");
 const tagOpen = ref(false);
@@ -341,9 +347,20 @@ function toggleGroup(key: string) {
   groupOpen.value = { ...groupOpen.value, [key]: !groupOpen.value[key] };
 }
 
-function pickedCount(items: GenreMeta[]): number {
-  return items.filter((g) => metaDraft.value.tags.includes(g.id)).length;
-}
+const selectedTagSet = computed(() => new Set(metaDraft.value.tags));
+
+const pickedCountByGroup = computed(() => {
+  const map = new Map<string, number>();
+  const sel = selectedTagSet.value;
+  for (const g of tagGroups.value) {
+    let n = 0;
+    for (const item of g.items) {
+      if (sel.has(item.id)) n++;
+    }
+    map.set(g.key, n);
+  }
+  return map;
+});
 
 /** UI 可见已选标签（extra 存量 ID 只在底层保留，不展示） */
 const selectedTags = computed(() =>
@@ -369,9 +386,12 @@ function toggleTagOpen() {
   if (tagOpen.value) tagSearch.value = "";
 }
 
-/** 清空：只清当前可见标签；extra 存量 ID 原位保留（后端落库同样保留） */
+/** 清空：只清当前可见标签；extra 及未加载/已禁用的扩展词条 ID 原位保留 */
 function clearVisibleTags() {
-  metaDraft.value.tags = metaDraft.value.tags.filter((id) => genreById.value.get(id)?.extra);
+  metaDraft.value.tags = metaDraft.value.tags.filter((id) => {
+    const g = genreById.value.get(id);
+    return !g || g.extra;
+  });
 }
 
 function onDocMouseDown(event: MouseEvent) {
@@ -440,8 +460,8 @@ function buildMetaForm(): MetaForm {
   base.makerId = m.maker_id ?? "";
   base.releaseDate = m.release_date ?? "";
   base.rating = m.rating === null || m.rating === undefined ? "" : String(m.rating);
-  // 标签只保留词表内合法 genre_id（迁移后的库正常；异常脏值静默过滤）
-  base.tags = m.tags.filter((id) => genreName.value.has(id));
+  // 保留全部已有标签 ID（含 R18 扩展词条及未启用插件的存量 ID），避免异步词表未就绪时误删
+  base.tags = [...m.tags];
   base.illust = m.creators.illust_by.join(" / ");
   base.scenario = m.creators.scenario_by.join(" / ");
   base.voice = m.creators.voice_by.join(" / ");
@@ -463,17 +483,41 @@ function buildMetaForm(): MetaForm {
   return base;
 }
 
-/** 参与脏比较的序列化（排除手风琴展开态） */
-function serializeMeta(form: MetaForm): string {
+/** 基础信息脏检查序列化（高频输入时避免序列化长篇 details / changelog / samples） */
+function serializeBasicMeta(form: MetaForm): string {
   return JSON.stringify({
-    ...form,
+    workno: form.workno,
+    title: form.title,
+    workType: form.workType,
+    ageCategory: form.ageCategory,
+    seriesName: form.seriesName,
+    makerName: form.makerName,
+    makerId: form.makerId,
+    releaseDate: form.releaseDate,
+    rating: form.rating,
+    tags: form.tags,
+    illust: form.illust,
+    scenario: form.scenario,
+    voice: form.voice,
+    music: form.music,
+  });
+}
+
+/** 详情与媒体脏检查序列化（排除手风琴展开态） */
+function serializeHeavyMeta(form: MetaForm): string {
+  return JSON.stringify({
     details: form.details.map((d) => ({ heading: d.heading, body: d.body, images: d.images })),
+    changelog: form.changelog,
+    coverLocal: form.coverLocal,
+    coverUrl: form.coverUrl,
+    samples: form.samples,
   });
 }
 
 function resetMetaForm() {
   metaDraft.value = buildMetaForm();
-  metaSnapshot.value = serializeMeta(metaDraft.value);
+  metaBasicSnapshot.value = serializeBasicMeta(metaDraft.value);
+  metaHeavySnapshot.value = serializeHeavyMeta(metaDraft.value);
 }
 
 function splitList(text: string): string[] {
@@ -1770,8 +1814,8 @@ async function requestClose() {
                         <span class="gcount">（{{ grp.items.length }}）</span>
                         <span v-if="grp.badge" class="gscope">{{ grp.badge }}</span>
                         <span v-else-if="grp.r18" class="gscope">R18 插槽</span>
-                        <span v-if="pickedCount(grp.items) > 0" class="gpicked">
-                          已选 {{ pickedCount(grp.items) }}
+                        <span v-if="(pickedCountByGroup.get(grp.key) ?? 0) > 0" class="gpicked">
+                          已选 {{ pickedCountByGroup.get(grp.key) }}
                         </span>
                       </button>
                       <div v-if="isGroupOpen(grp.key, grp.forcedOpen)" class="earc-tag-grid">
@@ -1780,7 +1824,7 @@ async function requestClose() {
                           :key="g.id"
                           type="button"
                           class="earc-tag-chip"
-                          :class="{ on: metaDraft.tags.includes(g.id) }"
+                          :class="{ on: selectedTagSet.has(g.id) }"
                           :title="`ID ${g.id}`"
                           @click="toggleTag(g.id)"
                         >

@@ -2344,8 +2344,11 @@ pub fn open_plugin_dir(app: AppHandle) -> AppResult<()> {
 
 /// 重新扫描 `SakuPlugin/`：解析清单、应用默认启用、重建激活词表与数据源注册表。
 #[tauri::command]
-pub fn scan_plugins(state: State<'_, AppState>) -> AppResult<Vec<plugins::PluginInfo>> {
-    plugins::scan(&state.db)
+pub async fn scan_plugins(state: State<'_, AppState>) -> AppResult<Vec<plugins::PluginInfo>> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || plugins::scan(&db))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
 /// 最近一次扫描结果（不触发重新扫描）。
@@ -2356,15 +2359,18 @@ pub fn list_plugins() -> AppResult<Vec<plugins::PluginInfo>> {
 
 /// 启用 / 禁用插件：写 `settings` 后立即重新扫描以重建激活词表。
 #[tauri::command]
-pub fn set_plugin_enabled(
+pub async fn set_plugin_enabled(
     state: State<'_, AppState>,
     id: String,
     enabled: bool,
 ) -> AppResult<Vec<plugins::PluginInfo>> {
-    state
-        .db
-        .set_setting(&format!("plugin_enabled_{id}"), if enabled { "1" } else { "0" })?;
-    plugins::scan(&state.db)
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.set_setting(&format!("plugin_enabled_{id}"), if enabled { "1" } else { "0" })?;
+        plugins::scan(&db)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
 /// 保存插件 `settings_schema` 配置（JSON 字符串存 `settings` 表）。
@@ -2379,22 +2385,37 @@ pub fn set_plugin_config(
         .set_setting(&format!("plugin_config_{id}"), &config.to_string())
 }
 
-/// 检测 Python 运行环境（`plugin_python_path` 覆盖自动探测）。
+/// 检测 Python 运行环境（`plugin_python_path` 覆盖自动探测；默认走进程缓存，`refresh=true` 强制重探）。
 #[tauri::command]
-pub fn plugin_python_status(state: State<'_, AppState>) -> AppResult<plugins::PythonStatus> {
-    plugins::detect_python(&state.db)
+pub async fn plugin_python_status(
+    state: State<'_, AppState>,
+    refresh: Option<bool>,
+) -> AppResult<plugins::PythonStatus> {
+    let db = state.db.clone();
+    let fresh = refresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        if fresh {
+            plugins::detect_python_fresh(&db)
+        } else {
+            plugins::detect_python(&db)
+        }
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
 /// 自定义 Python 解释器路径（空串 = 恢复自动探测）。
 #[tauri::command]
 pub fn set_plugin_python_path(state: State<'_, AppState>, path: String) -> AppResult<()> {
-    state.db.set_setting("plugin_python_path", path.trim())
+    state.db.set_setting("plugin_python_path", path.trim())?;
+    plugins::invalidate_python_cache();
+    Ok(())
 }
 
-/// 激活词表快照（分组 + 词条 + Python 状态），供编辑弹窗与插件分组渲染。
+/// 激活词表快照（分组 + 词条），供编辑弹窗与插件分组渲染。
 #[tauri::command]
-pub fn get_active_catalog(state: State<'_, AppState>) -> AppResult<plugins::ActiveCatalogDto> {
-    plugins::active_catalog_dto(&state.db)
+pub fn get_active_catalog() -> AppResult<plugins::ActiveCatalogDto> {
+    Ok(plugins::active_catalog_dto())
 }
 
 /// 已启用插件的提供商列表（数据源胶囊动态生成用）。

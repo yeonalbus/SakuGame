@@ -13,7 +13,6 @@ import {
   onTransferState,
 } from "../api";
 import { askConfirm } from "../confirm";
-import catalog from "../../shared/catalog/catalog.json";
 import EditArchiveDialog from "../components/EditArchiveDialog.vue";
 import MetadataDialog from "../components/MetadataDialog.vue";
 import WritebackDialog from "../components/WritebackDialog.vue";
@@ -75,30 +74,8 @@ type LightboxItem =
 const meta = computed(() => detail.value?.metadata ?? null);
 const hasMetadata = computed(() => Boolean(meta.value));
 
-// v0.4.0：统一语义词表（与 Rust 侧 include_str! 共用同一份 JSON）
-const genreMeta = new Map<string, { name: string; extra: boolean }>(
-  (
-    catalog.genres as {
-      id: string;
-      name: string;
-      scope?: string;
-      is_extra_zone?: boolean;
-    }[]
-  ).map((g) => [
-    g.id,
-    { name: g.name, extra: g.scope === "extra" || Boolean(g.is_extra_zone) },
-  ]),
-);
-
-/** 库里 tags 统一存词表 id；展示时渲染为中文原名（未知 / 已迁出扩展插槽的 id 不展示） */
-const displayTags = computed(() => {
-  const out: string[] = [];
-  for (const id of meta.value?.tags ?? []) {
-    const g = genreMeta.get(id);
-    if (g && !g.extra) out.push(g.name);
-  }
-  return out;
-});
+/** 直接使用后端按当前激活词表（core ∪ 已启用插件）解析好的展示标签，与首页卡片保持单一真源 */
+const displayTags = computed(() => detail.value?.meta_tags ?? []);
 
 /** 平台原始标签（只读；仅兜未归入统一词表的零散平台词） */
 const rawTags = computed(() => meta.value?.raw_tags ?? []);

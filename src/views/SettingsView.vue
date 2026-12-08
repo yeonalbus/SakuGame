@@ -74,13 +74,19 @@ function applyPluginList(list: PluginInfo[]) {
   }
 }
 
-async function loadPlugins(scan = false) {
+async function loadPlugins(scan = false, refreshPython = false) {
   if (pluginBusy.value) return;
   pluginBusy.value = true;
   try {
-    applyPluginList(scan ? await api.scanPlugins() : await api.listPlugins());
-    pluginPython.value = await api.pluginPythonStatus();
-    customPyValue.value = pluginPython.value?.custom ? pluginPython.value.program : "";
+    const [list, py] = await Promise.all([
+      scan ? api.scanPlugins() : api.listPlugins(),
+      refreshPython || !pluginPython.value
+        ? api.pluginPythonStatus(refreshPython)
+        : Promise.resolve(pluginPython.value),
+    ]);
+    applyPluginList(list);
+    pluginPython.value = py;
+    customPyValue.value = py?.custom ? py.program : "";
   } catch (e) {
     emit("toast", errorText(e), true);
   } finally {
@@ -90,12 +96,11 @@ async function loadPlugins(scan = false) {
 
 async function enterPluginsTab() {
   tab.value = "plugins";
-  if (plugins.value.length === 0) await loadPlugins(true);
-  else if (!pluginPython.value) pluginPython.value = await api.pluginPythonStatus();
+  await loadPlugins(false, false);
 }
 
 async function rescanPlugins() {
-  await loadPlugins(true);
+  await loadPlugins(true, true);
   emit("toast", `已重新扫描：${plugins.value.length} 个插件`);
 }
 
@@ -104,7 +109,6 @@ async function togglePlugin(p: PluginInfo) {
   pluginBusy.value = true;
   try {
     applyPluginList(await api.setPluginEnabled(p.id, !p.enabled));
-    pluginPython.value = await api.pluginPythonStatus();
   } catch (e) {
     emit("toast", errorText(e), true);
   } finally {
@@ -156,7 +160,9 @@ async function openPluginDir() {
 async function applyCustomPython() {
   try {
     await api.setPluginPythonPath(customPyValue.value.trim());
-    await loadPlugins(false);
+    const py = await api.pluginPythonStatus(true);
+    pluginPython.value = py;
+    customPyValue.value = py?.custom ? py.program : "";
     emit(
       "toast",
       customPyValue.value.trim() ? "已应用自定义 Python 路径" : "已恢复自动探测 Python",

@@ -291,7 +291,6 @@ pub struct GroupInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ActiveCatalogDto {
     pub groups: Vec<GroupInfo>,
-    pub python: PythonStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -651,8 +650,8 @@ pub fn active_providers() -> Vec<ProviderDto> {
     out
 }
 
-/// 激活词表 DTO（分组 + 词条 + Python 状态），供前端「设置 - 扩展插槽」与编辑弹窗使用。
-pub fn active_catalog_dto(db: &Db) -> AppResult<ActiveCatalogDto> {
+/// 激活词表 DTO（分组 + 词条），供前端「设置 - 扩展插槽」与编辑弹窗使用。
+pub fn active_catalog_dto() -> ActiveCatalogDto {
     let catalog = crate::catalog::catalog();
     let reg = snapshot_registry();
     let mut group_order: Vec<String> = catalog
@@ -705,10 +704,7 @@ pub fn active_catalog_dto(db: &Db) -> AppResult<ActiveCatalogDto> {
         .into_iter()
         .filter_map(|key| group_map.remove(&key))
         .collect();
-    Ok(ActiveCatalogDto {
-        groups,
-        python: detect_python(db)?,
-    })
+    ActiveCatalogDto { groups }
 }
 
 fn plugin_badge(reg: &Registry, plugin_id: &str) -> String {
@@ -738,8 +734,41 @@ fn plugin_name(reg: &Registry, plugin_id: &str) -> String {
 // Python 探测
 // ---------------------------------------------------------------------------
 
+static PYTHON_CACHE: OnceLock<RwLock<Option<PythonStatus>>> = OnceLock::new();
+
+fn python_cache() -> &'static RwLock<Option<PythonStatus>> {
+    PYTHON_CACHE.get_or_init(|| RwLock::new(None))
+}
+
+/// 清空进程级 Python 探测缓存（修改自定义路径或手动刷新时调用）。
+pub fn invalidate_python_cache() {
+    if let Ok(mut guard) = python_cache().write() {
+        *guard = None;
+    }
+}
+
 /// 自动探测 Python（`python` → Windows `py -3`），支持 `settings.plugin_python_path` 覆盖。
+/// 结果缓存在进程内存中，避免每次进入设置页或搜索/抓取都重复拉起子进程。
 pub fn detect_python(db: &Db) -> AppResult<PythonStatus> {
+    if let Ok(guard) = python_cache().read() {
+        if let Some(cached) = guard.as_ref() {
+            return Ok(cached.clone());
+        }
+    }
+    let status = probe_python(db)?;
+    if let Ok(mut guard) = python_cache().write() {
+        *guard = Some(status.clone());
+    }
+    Ok(status)
+}
+
+/// 强制清空缓存并重新探测 Python 环境（用户点「重新扫描」或修改路径时使用）。
+pub fn detect_python_fresh(db: &Db) -> AppResult<PythonStatus> {
+    invalidate_python_cache();
+    detect_python(db)
+}
+
+fn probe_python(db: &Db) -> AppResult<PythonStatus> {
     let custom = db.get_setting("plugin_python_path")?.unwrap_or_default();
     let custom = custom.trim().to_string();
     let has_custom = !custom.is_empty();
@@ -772,13 +801,18 @@ pub fn detect_python(db: &Db) -> AppResult<PythonStatus> {
 }
 
 fn probe_version(program: &str, prefix: &[String]) -> Option<String> {
-    let output = Command::new(program)
-        .args(prefix)
+    let mut cmd = Command::new(program);
+    cmd.args(prefix)
         .arg("--version")
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .ok()?;
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().ok()?;
     let text = if output.stdout.is_empty() {
         String::from_utf8_lossy(&output.stderr).to_string()
     } else {
