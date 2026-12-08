@@ -19,6 +19,7 @@
 - **统一语义词表（v0.4.0 Phase A）**：词表扩为 785 条（原 DLsite 408 条保留 3 位数字 ID，Steam 通用词新增 `st_<tagid>` 377 条），按公开 5 大组 + R18 6 组统一分组；`scope` 标记 `core` / `r18` / `extra`，女性向（extra）词条彻底不在 UI 展示；Steam 通用玩法标签改为进标准词表（成人/平台噪声词按 `targets: null` 丢弃）
 - **标签无损分层保存（v0.4.0 Phase A）**：编辑档案保存时可见标签只放行 `scope != extra`，库中已有的不可见存量（女性向 / 未启用插槽）ID 原样保留，改标题或清空都不会丢失历史标签
 - **扩展插槽引擎（v0.4.0 Phase B）**：`SakuPlugin/` 一级子目录扫描 + `plugin.json` 清单解析（`capabilities.catalog` / `providers` / `settings_schema`）；插件词表与映射按启用状态动态并入激活词表（`core ∪ 插件`，ID 撞车跳过并记录）；`search` / `fetch` 经 Python 短进程 JSON CLI 执行（25s / 40s 超时强杀、`stdout` 末行 JSON、`stderr` 内存日志）；新增 `scan_plugins` / `list_plugins` / `set_plugin_enabled` / `set_plugin_config` / `plugin_python_status` / `set_plugin_python_path` / `get_active_catalog` / `get_active_providers` / `get_plugin_logs` 命令
+- **扩展插槽设置页与数据源联动（v0.4.0 Phase C）**：设置页新增「扩展插槽」区块——Python 环境状态与自定义解释器路径、插件卡片（名称 / 版本 / ID / 简介、数据源与词表能力徽章、加载错误标记、启停开关、按 `settings_schema` 动态渲染的配置抽屉、最近执行日志抽屉）、打开插件目录与重新扫描；「下载在线元数据」弹窗的数据源胶囊改为「内置 + 已启用插件 providers」动态生成，子源徽章与筛选条复用插件 `sub_sources`，粘贴链接自动匹配插件 `url_patterns` / `id_patterns`；「编辑档案」弹窗的标签词表改为运行时读取激活词表（插件启停即时生效），插件分组组头显示插件徽章
 
 ### 优化改进
 

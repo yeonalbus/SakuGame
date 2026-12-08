@@ -4949,3 +4949,295 @@ button.xs {
   background: var(--accent);
   border-color: var(--accent);
 }
+/* ---------------------------------------------------------------------------
+ * v0.4.0 扩展插槽（设置页 Phase C，对齐样板 02）
+ * ------------------------------------------------------------------------- */
+
+.sec-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sec-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+.sec-desc {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+.sec-desc code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+.sec-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Python 环境状态条 */
+.env-card {
+  margin-top: 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.env-card.warn {
+  border-color: rgba(229, 169, 60, 0.5);
+  background: rgba(229, 169, 60, 0.06);
+}
+.env-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.env-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 13px;
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 6px;
+}
+.dot.ok { background: #4caf7d; box-shadow: 0 0 0 3px rgba(76, 175, 125, 0.18); }
+.dot.warn { background: #e5a93c; box-shadow: 0 0 0 3px rgba(229, 169, 60, 0.18); }
+.env-sub {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.env-custom {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.env-custom.open { display: flex; }
+.env-custom input { flex: 1; }
+
+/* 概览汇总条 */
+.summary-strip {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-dim);
+  padding: 0 2px;
+}
+.summary-strip b { color: var(--text); font-weight: 600; }
+
+/* 插件卡片 */
+.plugin-list {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.plugin-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  transition: border-color 0.15s;
+}
+.plugin-card.enabled { border-color: #364054; }
+.plugin-card.disabled { opacity: 0.78; }
+.plugin-main {
+  padding: 14px 16px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+.plugin-info { flex: 1; min-width: 0; }
+.plugin-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.plugin-name { font-size: 14px; font-weight: 600; color: var(--text); }
+.plugin-ver {
+  font-size: 11px;
+  color: var(--text-faint);
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+.plugin-id { font-size: 11px; color: var(--text-faint); }
+.plugin-desc {
+  margin: 6px 0 10px;
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+.cap-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cap-badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-dim);
+}
+.cap-badge.src {
+  border-color: rgba(91, 140, 255, 0.35);
+  background: rgba(91, 140, 255, 0.12);
+  color: #9cb7ff;
+}
+.cap-badge.cat {
+  border-color: rgba(76, 175, 125, 0.35);
+  background: rgba(76, 175, 125, 0.12);
+  color: #8ee0b4;
+}
+.cap-badge.err {
+  border-color: rgba(224, 92, 92, 0.4);
+  background: rgba(224, 92, 92, 0.12);
+  color: #f39a9a;
+}
+.plugin-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.plugin-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Toggle 开关 */
+.switch {
+  position: relative;
+  width: 40px;
+  height: 22px;
+  border-radius: 999px;
+  background: #2b313e;
+  border: 1px solid var(--border);
+  padding: 0;
+  cursor: pointer;
+  transition: background 0.18s, border-color 0.18s;
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #c8cdd8;
+  transition: transform 0.18s, background 0.18s;
+}
+.switch.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.switch.on::after {
+  transform: translateX(18px);
+  background: #fff;
+}
+.switch:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+/* 折叠抽屉（私有配置 / 运行日志） */
+.plugin-drawer {
+  border-top: 1px solid var(--border);
+  background: rgba(28, 31, 38, 0.55);
+  padding: 12px 16px;
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+}
+.plugin-drawer.open { display: flex; }
+.schema-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 16px;
+}
+@media (max-width: 720px) {
+  .schema-grid { grid-template-columns: 1fr; }
+}
+.schema-field { display: flex; flex-direction: column; gap: 5px; }
+.schema-field.full { grid-column: 1 / -1; }
+.schema-label {
+  font-size: 12px;
+  color: var(--text-dim);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.pwd-wrap {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.pwd-wrap input { flex: 1; }
+.bool-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.drawer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 4px;
+}
+.drawer-hint { font-size: 11px; color: var(--text-faint); }
+.log-box {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-dim);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

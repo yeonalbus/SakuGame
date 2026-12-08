@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  ActiveCatalog,
+  ActiveProvider,
   AlterRef,
   AlterSummary,
   BlocklistRow,
@@ -18,6 +20,8 @@ import type {
   MissingGameRow,
   NetworkConfig,
   NewRepository,
+  PluginInfo,
+  PluginPythonStatus,
   RepositoryDeletePreview,
   RepositoryRow,
   ScanProgress,
@@ -175,6 +179,20 @@ export const api = {
     invoke<void>("update_game_metadata", { gameId, patch }),
   importGameMetaImage: (gameId: number, sourcePath: string, kind: MetaImageKind) =>
     invoke<string>("import_game_meta_image", { gameId, sourcePath, kind }),
+
+  // ---- 扩展插槽（v0.4.0 Phase C）----
+  openPluginDir: () => invoke<void>("open_plugin_dir"),
+  scanPlugins: () => invoke<PluginInfo[]>("scan_plugins"),
+  listPlugins: () => invoke<PluginInfo[]>("list_plugins"),
+  setPluginEnabled: (id: string, enabled: boolean) =>
+    invoke<PluginInfo[]>("set_plugin_enabled", { id, enabled }),
+  setPluginConfig: (id: string, config: unknown) =>
+    invoke<void>("set_plugin_config", { id, config }),
+  pluginPythonStatus: () => invoke<PluginPythonStatus>("plugin_python_status"),
+  setPluginPythonPath: (path: string) => invoke<void>("set_plugin_python_path", { path }),
+  getActiveCatalog: () => invoke<ActiveCatalog>("get_active_catalog"),
+  getActiveProviders: () => invoke<ActiveProvider[]>("get_active_providers"),
+  getPluginLogs: (id: string) => invoke<string | null>("get_plugin_logs", { id }),
 };
 
 export function onScanProgress(cb: (p: ScanProgress) => void): Promise<UnlistenFn> {

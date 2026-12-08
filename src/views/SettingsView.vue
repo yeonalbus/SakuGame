@@ -9,13 +9,15 @@ import type {
   BlocklistRow,
   CacheUsage,
   NewRepository,
+  PluginInfo,
+  PluginPythonStatus,
   RepositoryRow,
   ScanProgress,
 } from "../types";
 
 const emit = defineEmits<{ toast: [text: string, error?: boolean] }>();
 
-const tab = ref<"repos" | "network" | "blocklist" | "about">("repos");
+const tab = ref<"repos" | "network" | "blocklist" | "plugins" | "about">("repos");
 
 // ---- v0.3.0：网络与代理配置 ----
 const proxyMode = ref<"manual" | "system">("manual");
@@ -54,6 +56,125 @@ async function saveNetwork() {
     networkSaving.value = false;
   }
 }
+// ---- v0.4.0：扩展插槽 ----
+const plugins = ref<PluginInfo[]>([]);
+const pluginPython = ref<PluginPythonStatus | null>(null);
+const pluginBusy = ref(false);
+const pluginConfigs = reactive<Record<string, Record<string, unknown>>>({});
+const openDrawer = reactive<Record<string, "config" | "log" | null>>({});
+const pluginLogs = reactive<Record<string, string | null>>({});
+const customPyOpen = ref(false);
+const customPyValue = ref("");
+const pwdVisible = reactive<Record<string, boolean>>({});
+
+function applyPluginList(list: PluginInfo[]) {
+  plugins.value = list;
+  for (const p of list) {
+    pluginConfigs[p.id] = { ...(p.config ?? {}) };
+  }
+}
+
+async function loadPlugins(scan = false) {
+  if (pluginBusy.value) return;
+  pluginBusy.value = true;
+  try {
+    applyPluginList(scan ? await api.scanPlugins() : await api.listPlugins());
+    pluginPython.value = await api.pluginPythonStatus();
+    customPyValue.value = pluginPython.value?.custom ? pluginPython.value.program : "";
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    pluginBusy.value = false;
+  }
+}
+
+async function enterPluginsTab() {
+  tab.value = "plugins";
+  if (plugins.value.length === 0) await loadPlugins(true);
+  else if (!pluginPython.value) pluginPython.value = await api.pluginPythonStatus();
+}
+
+async function rescanPlugins() {
+  await loadPlugins(true);
+  emit("toast", `已重新扫描：${plugins.value.length} 个插件`);
+}
+
+async function togglePlugin(p: PluginInfo) {
+  if (pluginBusy.value) return;
+  pluginBusy.value = true;
+  try {
+    applyPluginList(await api.setPluginEnabled(p.id, !p.enabled));
+    pluginPython.value = await api.pluginPythonStatus();
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    pluginBusy.value = false;
+  }
+}
+
+function configValue(p: PluginInfo, key: string): unknown {
+  const saved = pluginConfigs[p.id];
+  if (saved && key in saved) return saved[key];
+  return p.settingsSchema.find((f) => f.key === key)?.default;
+}
+
+function setConfigValue(p: PluginInfo, key: string, value: unknown) {
+  pluginConfigs[p.id] = { ...(pluginConfigs[p.id] ?? {}), [key]: value };
+}
+
+async function savePluginConfig(p: PluginInfo) {
+  try {
+    await api.setPluginConfig(p.id, pluginConfigs[p.id] ?? {});
+    openDrawer[p.id] = null;
+    emit("toast", `已保存「${p.name}」的配置`);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
+function togglePluginDrawer(p: PluginInfo, kind: "config" | "log") {
+  const next = openDrawer[p.id] === kind ? null : kind;
+  openDrawer[p.id] = next;
+  if (next === "log") {
+    void api
+      .getPluginLogs(p.id)
+      .then((text) => {
+        pluginLogs[p.id] = text ?? "";
+      })
+      .catch((e) => emit("toast", errorText(e), true));
+  }
+}
+
+async function openPluginDir() {
+  try {
+    await api.openPluginDir();
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
+async function applyCustomPython() {
+  try {
+    await api.setPluginPythonPath(customPyValue.value.trim());
+    await loadPlugins(false);
+    emit(
+      "toast",
+      customPyValue.value.trim() ? "已应用自定义 Python 路径" : "已恢复自动探测 Python",
+    );
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
+const pluginSummary = computed(() => {
+  const enabled = plugins.value.filter((p) => p.enabled);
+  return {
+    enabled: enabled.length,
+    sources: enabled.reduce((n, p) => n + p.providers.length, 0),
+    tags: enabled.reduce((n, p) => n + (p.catalog?.tags ?? 0), 0),
+  };
+});
+
 const repos = ref<RepositoryRow[]>([]);
 const blocklist = ref<BlocklistRow[]>([]);
 const progress = ref<ScanProgress | null>(null);
@@ -428,6 +549,13 @@ onUnmounted(() => {
       >
         黑名单（{{ blocklist.length }}）
       </button>
+      <button
+        class="nav-item"
+        :class="{ active: tab === 'plugins' }"
+        @click="enterPluginsTab"
+      >
+        扩展插槽
+      </button>
       <button class="nav-item" :class="{ active: tab === 'about' }" @click="tab = 'about'">
         关于
       </button>
@@ -689,6 +817,198 @@ onUnmounted(() => {
             盘符为必填；检测与扫描时按 盘符 → IP → 主机名 的可达性依次尝试。
           </div>
           <button class="primary" @click="addRepo">确认添加</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-else-if="tab === 'plugins'">
+      <div class="section">
+        <div class="sec-head">
+          <div>
+            <h3 class="sec-title">扩展插槽</h3>
+            <p class="sec-desc">
+              插件放入 <code>SakuPlugin/</code> 后可提供额外词表与数据源；数据源通过 Python
+              短进程 JSON CLI 执行，仅在搜索 / 抓取时临时拉起。静态词表类扩展不依赖 Python。
+            </p>
+          </div>
+          <div class="sec-actions">
+            <button type="button" class="sm" @click="openPluginDir">打开插件目录</button>
+            <button type="button" class="sm primary" :disabled="pluginBusy" @click="rescanPlugins">
+              {{ pluginBusy ? "扫描中..." : "重新扫描" }}
+            </button>
+          </div>
+        </div>
+
+        <div class="env-card" :class="{ warn: !pluginPython?.available }">
+          <div class="env-top">
+            <div class="env-status">
+              <span class="dot" :class="pluginPython?.available ? 'ok' : 'warn'" />
+              <div>
+                <div>
+                  {{
+                    pluginPython?.available
+                      ? `Python ${pluginPython.version} · ${
+                          pluginPython.custom
+                            ? "自定义路径"
+                            : `系统默认（${pluginPython.program}）`
+                        }`
+                      : "未检测到 Python"
+                  }}
+                </div>
+                <div class="env-sub">
+                  {{
+                    pluginPython?.available
+                      ? "插件数据源通过短进程 JSON CLI 执行，仅在搜索或抓取时临时拉起"
+                      : "静态词表类扩展仍可使用；需要 Python 才能使用插件数据源。可在下方指定解释器路径。"
+                  }}
+                </div>
+              </div>
+            </div>
+            <button type="button" class="sm" @click="customPyOpen = !customPyOpen">
+              {{ customPyOpen ? "收起" : "自定义路径" }}
+            </button>
+          </div>
+          <div class="env-custom" :class="{ open: customPyOpen }">
+            <input
+              v-model="customPyValue"
+              class="mono"
+              type="text"
+              placeholder="例如 C:\Python311\python.exe；留空恢复自动探测"
+            />
+            <button type="button" class="sm primary" @click="applyCustomPython">应用</button>
+          </div>
+        </div>
+
+        <div class="summary-strip">
+          <span>已启用 <b>{{ pluginSummary.enabled }}</b> / {{ plugins.length }} 个插件</span>
+          <span>数据源 <b>{{ pluginSummary.sources }}</b> 个</span>
+          <span>词表扩展 <b>+{{ pluginSummary.tags }}</b> 条</span>
+        </div>
+
+        <div class="plugin-list">
+          <div
+            v-for="p in plugins"
+            :key="p.id"
+            class="plugin-card"
+            :class="p.enabled ? 'enabled' : 'disabled'"
+          >
+            <div class="plugin-main">
+              <div class="plugin-info">
+                <div class="plugin-title-row">
+                  <span class="plugin-name">{{ p.name }}</span>
+                  <span v-if="p.version" class="plugin-ver">v{{ p.version }}</span>
+                  <span class="plugin-id mono">{{ p.id }}</span>
+                  <span v-if="!p.enabled" class="cap-badge">已禁用</span>
+                  <span v-if="p.error" class="cap-badge err" :title="p.error">加载失败</span>
+                </div>
+                <div class="plugin-desc">{{ p.error ?? p.description ?? "（无简介）" }}</div>
+                <div class="cap-row">
+                  <span v-if="p.providers.length" class="cap-badge src">
+                    数据源：{{ p.providers.map((x) => x.label).join(" / ") }}
+                  </span>
+                  <span v-if="p.catalog" class="cap-badge cat">
+                    词表扩展 +{{ p.catalog.tags }}
+                  </span>
+                  <span v-if="p.catalog?.badge" class="cap-badge">{{ p.catalog.badge }}</span>
+                </div>
+              </div>
+              <div class="plugin-right">
+                <button
+                  type="button"
+                  class="switch"
+                  :class="{ on: p.enabled }"
+                  :title="p.enabled ? '点击禁用' : '点击启用'"
+                  :disabled="pluginBusy || Boolean(p.error)"
+                  @click="togglePlugin(p)"
+                />
+                <div class="plugin-tools">
+                  <button
+                    v-if="p.settingsSchema.length"
+                    type="button"
+                    class="xs"
+                    @click="togglePluginDrawer(p, 'config')"
+                  >
+                    {{ openDrawer[p.id] === "config" ? "收起配置" : "配置" }}
+                  </button>
+                  <button type="button" class="xs" @click="togglePluginDrawer(p, 'log')">
+                    {{ openDrawer[p.id] === "log" ? "收起日志" : "日志" }}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 配置抽屉：按 settings_schema 动态渲染 -->
+            <div v-if="openDrawer[p.id] === 'config'" class="plugin-drawer open">
+              <div class="schema-grid">
+                <div
+                  v-for="field in p.settingsSchema"
+                  :key="field.key"
+                  class="schema-field"
+                  :class="{ full: field.type === 'boolean' }"
+                >
+                  <div v-if="field.type === 'boolean'" class="bool-row">
+                    <span>{{ field.label }}</span>
+                    <button
+                      type="button"
+                      class="switch"
+                      :class="{ on: Boolean(configValue(p, field.key)) }"
+                      @click="setConfigValue(p, field.key, !configValue(p, field.key))"
+                    />
+                  </div>
+                  <template v-else>
+                    <label class="schema-label">{{ field.label }}</label>
+                    <div class="pwd-wrap">
+                      <input
+                        class="mono"
+                        :type="
+                          field.type === 'password' && !pwdVisible[p.id + ':' + field.key]
+                            ? 'password'
+                            : 'text'
+                        "
+                        :placeholder="field.placeholder ?? ''"
+                        :value="String(configValue(p, field.key) ?? '')"
+                        @input="
+                          setConfigValue(
+                            p,
+                            field.key,
+                            ($event.target as HTMLInputElement).value,
+                          )
+                        "
+                      />
+                      <button
+                        v-if="field.type === 'password'"
+                        type="button"
+                        class="xs"
+                        @click="
+                          pwdVisible[p.id + ':' + field.key] =
+                            !pwdVisible[p.id + ':' + field.key]
+                        "
+                      >
+                        {{ pwdVisible[p.id + ":" + field.key] ? "隐藏" : "显示" }}
+                      </button>
+                    </div>
+                  </template>
+                </div>
+              </div>
+              <div class="drawer-foot">
+                <span class="drawer-hint">
+                  配置仅保存在本机数据库 settings 表，调用插件时通过 stdin 透传
+                </span>
+                <button type="button" class="xs primary" @click="savePluginConfig(p)">
+                  保存插件配置
+                </button>
+              </div>
+            </div>
+
+            <!-- 日志抽屉 -->
+            <div v-if="openDrawer[p.id] === 'log'" class="plugin-drawer open">
+              <div class="log-box">{{ pluginLogs[p.id] || "暂无执行记录" }}</div>
+            </div>
+          </div>
+
+          <div v-if="plugins.length === 0" class="faint" style="padding: 8px 2px">
+            未发现插件：将插件文件夹放入 SakuPlugin/ 后点击「重新扫描」。
+          </div>
         </div>
       </div>
     </div>

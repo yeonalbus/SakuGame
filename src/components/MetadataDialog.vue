@@ -23,35 +23,57 @@ const emit = defineEmits<{
 }>();
 
 type DialogPhase = "search" | "loading" | "conflict";
-type SourceTab = "dlsite" | "steam" | "fanza";
-type FanzaFilter = "all" | "dl" | "mono";
 
-const SOURCE_TABS: [SourceTab, string][] = [
-  ["dlsite", "DLsite"],
-  ["steam", "Steam"],
-  ["fanza", "FANZA"],
+interface SourceOption {
+  id: string;
+  label: string;
+  builtin: boolean;
+  subSources: { id: string; badge: string }[];
+  urlPatterns: string[];
+  idPatterns: string[];
+}
+
+/** 内置数据源（Phase D2 移除 DLsite / FANZA 后仅保留 Steam） */
+const BUILTIN_SOURCES: SourceOption[] = [
+  {
+    id: "dlsite",
+    label: "DLsite",
+    builtin: true,
+    subSources: [],
+    urlPatterns: [],
+    idPatterns: [],
+  },
+  {
+    id: "steam",
+    label: "Steam",
+    builtin: true,
+    subSources: [],
+    urlPatterns: [],
+    idPatterns: [],
+  },
+  {
+    id: "fanza",
+    label: "FANZA",
+    builtin: true,
+    subSources: [
+      { id: "fanza_dl", badge: "DL" },
+      { id: "fanza_mono", badge: "通販" },
+    ],
+    urlPatterns: [],
+    idPatterns: [],
+  },
 ];
-const FANZA_FILTERS: [FanzaFilter, string][] = [
-  ["all", "全部"],
-  ["dl", "仅 DL"],
-  ["mono", "仅通販"],
-];
-const SOURCE_LABELS: Record<string, string> = {
-  dlsite: "DLsite",
-  steam: "Steam",
-  fanza: "FANZA",
-  fanza_dl: "FANZA",
-  fanza_mono: "FANZA",
-};
 
 const phase = ref<DialogPhase>("search");
-const source = ref<SourceTab>("dlsite");
+const source = ref<string>("dlsite");
+const sources = ref<SourceOption[]>([...BUILTIN_SOURCES]);
 const keyword = ref("");
 const searching = ref(false);
 const searchState = ref<"idle" | "results" | "empty" | "error">("idle");
 const searchError = ref("");
 const results = ref<MetadataSearchItem[]>([]);
-const fanzaFilter = ref<FanzaFilter>("all");
+/** 子源筛选：`all` 或具体子源 id（内置 FANZA 的 DL / 通販 或插件 sub_sources） */
+const subFilter = ref<string>("all");
 
 // Loading 态
 const activeWorkno = ref("");
@@ -67,18 +89,49 @@ const resolving = ref(false);
 
 let unlistenProgress: UnlistenFn | null = null;
 
+/** 当前数据源（含子源定义） */
+const activeSource = computed<SourceOption>(
+  () => sources.value.find((s) => s.id === source.value) ?? sources.value[0],
+);
+
+/** 动态加载插件数据源（规格 §2.4：内置 Steam + 已启用插件 providers） */
+async function loadPluginSources() {
+  try {
+    const providers = await api.getActiveProviders();
+    const extras: SourceOption[] = providers.map((p) => ({
+      id: p.id,
+      label: p.label,
+      builtin: false,
+      subSources: p.subSources ?? [],
+      urlPatterns: p.urlPatterns ?? [],
+      idPatterns: p.idPatterns ?? [],
+    }));
+    sources.value = [...BUILTIN_SOURCES, ...extras];
+  } catch {
+    sources.value = [...BUILTIN_SOURCES];
+  }
+  if (!sources.value.some((s) => s.id === source.value)) {
+    source.value = sources.value[0]?.id ?? "dlsite";
+  }
+}
+
 function sourceLabelOf(itemSource: string): string {
-  return SOURCE_LABELS[itemSource] ?? itemSource;
+  for (const s of sources.value) {
+    if (s.id === itemSource || s.subSources.some((x) => x.id === itemSource)) return s.label;
+  }
+  return itemSource;
 }
 
 function badgeOf(item: MetadataSearchItem): string {
-  if (item.source === "fanza_dl") return "[DL]";
-  if (item.source === "fanza_mono") return "[通販]";
+  for (const s of sources.value) {
+    const sub = s.subSources.find((x) => x.id === item.source);
+    if (sub) return `[${sub.badge}]`;
+  }
   return "";
 }
 
-/** 从粘贴内容识别数据源（规格 L3.2） */
-function detectSourceFromInput(text: string): SourceTab | null {
+/** 从粘贴内容识别数据源（规格 L3.2；插件 providers 的 url_patterns / id_patterns 动态匹配） */
+function detectSourceFromInput(text: string): string | null {
   if (/store\.steampowered\.com\/app\/\d+/.test(text)) return "steam";
   if (/dlsite\.com\/.*product_id\/(?:RJ|VJ|BJ)\d+/i.test(text)) return "dlsite";
   if (
@@ -87,23 +140,31 @@ function detectSourceFromInput(text: string): SourceTab | null {
   ) {
     return "fanza";
   }
+  for (const s of sources.value) {
+    if (s.builtin) continue;
+    for (const pattern of [...s.urlPatterns, ...s.idPatterns]) {
+      try {
+        if (new RegExp(pattern).test(text)) return s.id;
+      } catch {
+        /* 非法正则忽略，不阻塞识别 */
+      }
+    }
+  }
   return null;
 }
 
 const filteredResults = computed(() => {
-  if (source.value !== "fanza") return results.value;
-  if (fanzaFilter.value === "dl") return results.value.filter((r) => r.source === "fanza_dl");
-  if (fanzaFilter.value === "mono") {
-    return results.value.filter((r) => r.source === "fanza_mono");
-  }
-  return results.value;
+  const subs = activeSource.value?.subSources ?? [];
+  if (subs.length === 0 || subFilter.value === "all") return results.value;
+  return results.value.filter((r) => r.source === subFilter.value);
 });
 
-function switchSource(tab: SourceTab) {
+function switchSource(tab: string) {
   if (source.value === tab) return;
   source.value = tab;
   results.value = [];
   searchState.value = "idle";
+  subFilter.value = "all";
   // 切换数据源时保留搜索框内容（规格 L2.1）
 }
 
@@ -120,9 +181,12 @@ watch(
     choices.value = {};
     expandedFolds.value = {};
     sessionId.value = "";
-    fanzaFilter.value = "all";
-    // v0.4.0：打开即自动识别目录编号 / 清洗游戏名并预填（规格 L2.1.4）
-    void bootstrapHint();
+    subFilter.value = "all";
+    // v0.4.0：先刷新插件数据源，再自动识别目录编号 / 清洗游戏名并预填（规格 L2.1.4 / §2.4）
+    void (async () => {
+      await loadPluginSources();
+      await bootstrapHint();
+    })();
   },
 );
 
@@ -131,7 +195,7 @@ async function bootstrapHint() {
     const hint = await api.detectGameSearchHint(props.gameId);
     if (!props.open) return;
     const suggested = hint.suggested_source;
-    if (suggested === "steam" || suggested === "dlsite" || suggested === "fanza") {
+    if (suggested && sources.value.some((s) => s.id === suggested)) {
       source.value = suggested;
     }
     keyword.value = hint.query;
@@ -300,8 +364,8 @@ async function cancelConflict() {
           <span class="meta-source-pill">
             {{
               phase === "search"
-                ? "数据源：" + SOURCE_LABELS[source]
-                : activeWorkno || SOURCE_LABELS[source]
+                ? "数据源：" + activeSource.label
+                : activeWorkno || activeSource.label
             }}
           </span>
         </div>
@@ -325,37 +389,45 @@ async function cancelConflict() {
       <div v-if="phase === 'search'" class="meta-dialog-body">
         <div class="meta-source-tabs">
           <button
-            v-for="tab in SOURCE_TABS"
-            :key="tab[0]"
+            v-for="s in sources"
+            :key="s.id"
             type="button"
             class="meta-source-tab"
-            :class="{ active: source === tab[0] }"
+            :class="{ active: source === s.id }"
             :disabled="searching"
-            @click="switchSource(tab[0])"
+            @click="switchSource(s.id)"
           >
-            {{ tab[1] }}
+            {{ s.label }}
           </button>
         </div>
 
         <div v-if="source === 'steam'" class="meta-source-tip">
           Steam 搜索单次最多返回 10 条且受商店登记语种影响；若未命中可换中 / 英文名，或直接粘贴 Steam 链接 / AppID。
         </div>
-        <div v-else-if="source === 'fanza'" class="meta-filter-bar">
-          <span class="meta-filter-label">商城筛选</span>
+        <div v-if="activeSource.subSources.length" class="meta-filter-bar">
+          <span class="meta-filter-label">子源筛选</span>
           <button
-            v-for="opt in FANZA_FILTERS"
-            :key="opt[0]"
             type="button"
             class="meta-filter-chip"
-            :class="{ active: fanzaFilter === opt[0] }"
-            @click="fanzaFilter = opt[0]"
+            :class="{ active: subFilter === 'all' }"
+            @click="subFilter = 'all'"
           >
-            {{ opt[1] }}
+            全部
+          </button>
+          <button
+            v-for="sub in activeSource.subSources"
+            :key="sub.id"
+            type="button"
+            class="meta-filter-chip"
+            :class="{ active: subFilter === sub.id }"
+            @click="subFilter = sub.id"
+          >
+            仅 {{ sub.badge }}
           </button>
         </div>
 
         <div class="meta-results-box">
-          <div v-if="searching" class="meta-empty-tip">正在检索 {{ SOURCE_LABELS[source] }}...</div>
+          <div v-if="searching" class="meta-empty-tip">正在检索 {{ activeSource.label }}...</div>
           <div v-else-if="searchState === 'idle'" class="meta-empty-tip">
             <template v-if="source === 'dlsite'">
               输入 DLsite 作品编号（如 RJ01452332 / VJ011095）、作品链接或游戏关键词开始检索
@@ -363,8 +435,11 @@ async function cancelConflict() {
             <template v-else-if="source === 'steam'">
               输入 Steam AppID（如 4419990）、商店链接或游戏关键词开始检索
             </template>
-            <template v-else>
+            <template v-else-if="source === 'fanza'">
               输入 FANZA CID（如 akbs_0126）、详情链接或作品关键词开始检索（DL 版与通販版会同时搜索）
+            </template>
+            <template v-else>
+              输入作品编号、链接或关键词开始检索（数据源：{{ activeSource.label }}）
             </template>
           </div>
           <div v-else-if="searchState === 'empty'" class="meta-empty-tip">

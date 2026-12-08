@@ -6,6 +6,7 @@ import { api, errorText, formatBytes } from "../api";
 import { askConfirm } from "../confirm";
 import catalog from "../../shared/catalog/dlsite_catalog.json";
 import type {
+  ActiveGroupInfo,
   AlterSummary,
   ExecutableRow,
   ExeCandidate,
@@ -192,7 +193,7 @@ const launchSelItem = computed(() => {
 
 // ---------------------------------------------------------------------------
 // v0.4.0：统一语义词表（公开 5 大组 + R18 6 组；女性向 extra 彻底隐藏）
-// 词表与 Rust 侧 include_str! 共用同一份 JSON；分组顺序读 JSON 的 groups 字段。
+// Phase C：运行时从 get_active_catalog 读取（core ∪ 已启用插件词表），失败回退内置静态 JSON。
 // ---------------------------------------------------------------------------
 
 interface GenreMeta {
@@ -202,6 +203,14 @@ interface GenreMeta {
   extra: boolean;
   r18: boolean;
   aliases: string[];
+}
+
+interface UiGroup {
+  key: string;
+  label: string;
+  r18: boolean;
+  badge: string | null;
+  items: GenreMeta[];
 }
 
 const AGE_OPTIONS: string[] = (catalog.age_categories as { name: string }[]).map((a) => a.name);
@@ -214,7 +223,8 @@ const WORK_TYPE_NAMES = new Set(WORK_TYPES.map((w) => w.name));
 const GAME_WORK_TYPES = WORK_TYPES.filter((w) => w.isGame);
 const OTHER_WORK_TYPES = WORK_TYPES.filter((w) => !w.isGame);
 
-const GENRES: GenreMeta[] = (
+/** 内置静态词表（运行时词表不可用时的兜底） */
+const STATIC_GENRES: GenreMeta[] = (
   catalog.genres as {
     id: string;
     name: string;
@@ -231,25 +241,62 @@ const GENRES: GenreMeta[] = (
   r18: g.scope === "r18",
   aliases: g.aliases ?? [],
 }));
-const GENRE_BY_ID = new Map(GENRES.map((g) => [g.id, g]));
-const GENRE_NAME = new Map(GENRES.map((g) => [g.id, g.name]));
-/** 女性向词条（extra）不进任何可见集合 */
-const VISIBLE_GENRES = GENRES.filter((g) => !g.extra);
+const STATIC_GROUPS = (catalog as { groups?: { core?: string[]; r18?: string[] } }).groups;
+const STATIC_CORE_GROUPS = STATIC_GROUPS?.core ?? [];
+const STATIC_R18_GROUPS = STATIC_GROUPS?.r18 ?? [];
+const STATIC_R18_SET = new Set(STATIC_R18_GROUPS);
 
-const catalogGroups = (catalog as { groups?: { core?: string[]; r18?: string[] } }).groups;
-const CORE_GROUPS = catalogGroups?.core ?? [];
-const R18_GROUPS = catalogGroups?.r18 ?? [];
-const R18_GROUP_SET = new Set(R18_GROUPS);
+/** 运行时激活词表（含插件词条与分组徽章） */
+const activeGroups = ref<ActiveGroupInfo[] | null>(null);
 
-/** 统一语义分组（顺序：公开 5 大组 → R18 6 组），只保留有词条的分组 */
-const GENRE_GROUPS = [...CORE_GROUPS, ...R18_GROUPS]
-  .map((name) => ({
-    key: name,
-    label: name,
-    r18: R18_GROUP_SET.has(name),
-    items: VISIBLE_GENRES.filter((g) => g.category === name),
-  }))
-  .filter((g) => g.items.length > 0);
+async function loadActiveCatalog() {
+  try {
+    const data = await api.getActiveCatalog();
+    activeGroups.value = data.groups && data.groups.length > 0 ? data.groups : null;
+  } catch {
+    activeGroups.value = null;
+  }
+}
+
+function groupsToMeta(groups: ActiveGroupInfo[]): UiGroup[] {
+  return groups
+    .filter((g) => g.scope !== "extra" && g.tags.length > 0)
+    .map((g) => ({
+      key: g.key,
+      label: g.label,
+      r18: g.scope === "r18",
+      badge: g.badge ?? null,
+      items: g.tags.map((t) => ({
+        id: t.id,
+        name: t.name,
+        category: g.key,
+        extra: false,
+        r18: g.scope === "r18",
+        aliases: t.aliases ?? [],
+      })),
+    }));
+}
+
+const uiGroups = computed<UiGroup[]>(() => {
+  const groups = activeGroups.value;
+  if (groups && groups.length > 0) return groupsToMeta(groups);
+  return [...STATIC_CORE_GROUPS, ...STATIC_R18_GROUPS]
+    .map((name) => ({
+      key: name,
+      label: name,
+      r18: STATIC_R18_SET.has(name),
+      badge: null,
+      items: STATIC_GENRES.filter((g) => !g.extra && g.category === name),
+    }))
+    .filter((g) => g.items.length > 0);
+});
+
+/** 全部可见词条（extra 不进任何可见集合） */
+const visibleGenres = computed<GenreMeta[]>(() =>
+  uiGroups.value.flatMap((g) => g.items),
+);
+const genreById = computed(() => new Map(visibleGenres.value.map((g) => [g.id, g])));
+const genreName = computed(() => new Map(visibleGenres.value.map((g) => [g.id, g.name])));
 
 const tagSearch = ref("");
 const tagOpen = ref(false);
@@ -261,7 +308,7 @@ const searchHits = computed<Set<string> | null>(() => {
   const q = tagSearch.value.trim().toLowerCase();
   if (!q) return null;
   const hit = new Set<string>();
-  for (const g of VISIBLE_GENRES) {
+  for (const g of visibleGenres.value) {
     if (g.name.toLowerCase().includes(q) || g.aliases.some((a) => a.toLowerCase().includes(q))) {
       hit.add(g.id);
     }
@@ -277,12 +324,13 @@ const tagGroups = computed(() => {
         key: "search",
         label: `搜索结果（${hits.size}）`,
         r18: false,
-        items: VISIBLE_GENRES.filter((g) => hits.has(g.id)),
+        badge: null as string | null,
+        items: visibleGenres.value.filter((g) => hits.has(g.id)),
         forcedOpen: true,
       },
     ];
   }
-  return GENRE_GROUPS.map((g) => ({ ...g, forcedOpen: false }));
+  return uiGroups.value.map((g) => ({ ...g, forcedOpen: false }));
 });
 
 function isGroupOpen(key: string, forced: boolean): boolean {
@@ -300,18 +348,20 @@ function pickedCount(items: GenreMeta[]): number {
 /** UI 可见已选标签（extra 存量 ID 只在底层保留，不展示） */
 const selectedTags = computed(() =>
   metaDraft.value.tags
-    .map((id) => ({ id, meta: GENRE_BY_ID.get(id) }))
+    .map((id) => ({ id, meta: genreById.value.get(id) }))
     .filter((t): t is { id: string; meta: GenreMeta } => t.meta !== undefined && !t.meta.extra)
     .map((t) => ({ id: t.id, name: t.meta.name })),
 );
 
 const triggerPills = computed(() => selectedTags.value.slice(0, 3));
 const overflowCount = computed(() => Math.max(0, selectedTags.value.length - 3));
-const hasR18Groups = computed(() => GENRE_GROUPS.some((g) => g.r18));
+const coreGroupCount = computed(() => uiGroups.value.filter((g) => !g.r18).length);
+const r18GroupCount = computed(() => uiGroups.value.filter((g) => g.r18).length);
+const hasR18Groups = computed(() => r18GroupCount.value > 0);
 const footHint = computed(() =>
   hasR18Groups.value
-    ? `公开通用词表（${CORE_GROUPS.length} 组）+ R18 扩展词表（${R18_GROUPS.length} 组）`
-    : `公开通用词表（${CORE_GROUPS.length} 组）`,
+    ? `公开通用词表（${coreGroupCount.value} 组）+ R18 扩展词表（${r18GroupCount.value} 组）`
+    : `公开通用词表（${coreGroupCount.value} 组）`,
 );
 
 function toggleTagOpen() {
@@ -321,7 +371,7 @@ function toggleTagOpen() {
 
 /** 清空：只清当前可见标签；extra 存量 ID 原位保留（后端落库同样保留） */
 function clearVisibleTags() {
-  metaDraft.value.tags = metaDraft.value.tags.filter((id) => GENRE_BY_ID.get(id)?.extra);
+  metaDraft.value.tags = metaDraft.value.tags.filter((id) => genreById.value.get(id)?.extra);
 }
 
 function onDocMouseDown(event: MouseEvent) {
@@ -391,7 +441,7 @@ function buildMetaForm(): MetaForm {
   base.releaseDate = m.release_date ?? "";
   base.rating = m.rating === null || m.rating === undefined ? "" : String(m.rating);
   // 标签只保留词表内合法 genre_id（迁移后的库正常；异常脏值静默过滤）
-  base.tags = m.tags.filter((id) => GENRE_NAME.has(id));
+  base.tags = m.tags.filter((id) => genreName.value.has(id));
   base.illust = m.creators.illust_by.join(" / ");
   base.scenario = m.creators.scenario_by.join(" / ");
   base.voice = m.creators.voice_by.join(" / ");
@@ -938,7 +988,10 @@ async function loadAlter(id: number) {
 watch(
   () => props.open,
   (v) => {
-    if (v) resetFromDetail();
+    if (v) {
+      void loadActiveCatalog();
+      resetFromDetail();
+    }
   },
   { immediate: true },
 );
@@ -1715,7 +1768,8 @@ async function requestClose() {
                       <button type="button" class="earc-tag-group-head" @click="toggleGroup(grp.key)">
                         <span>{{ isGroupOpen(grp.key, grp.forcedOpen) ? "▾" : "▸" }} {{ grp.label }}</span>
                         <span class="gcount">（{{ grp.items.length }}）</span>
-                        <span v-if="grp.r18" class="gscope">R18 插槽</span>
+                        <span v-if="grp.badge" class="gscope">{{ grp.badge }}</span>
+                        <span v-else-if="grp.r18" class="gscope">R18 插槽</span>
                         <span v-if="pickedCount(grp.items) > 0" class="gpicked">
                           已选 {{ pickedCount(grp.items) }}
                         </span>

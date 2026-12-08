@@ -462,3 +462,89 @@ export interface VideoAvailability {
   local_ok: boolean;
   title: string | null;
 }
+
+// ---------------------------------------------------------------------------
+// v0.4.0 扩展插槽（Phase C）
+// ---------------------------------------------------------------------------
+
+export interface PluginSubSource {
+  id: string;
+  badge: string;
+}
+
+export interface PluginProviderInfo {
+  id: string;
+  label: string;
+  pluginId: string;
+  subSources: PluginSubSource[];
+}
+
+export interface PluginCatalogInfo {
+  badge: string;
+  tags: number;
+  mappings: number;
+}
+
+export interface PluginSettingDef {
+  key: string;
+  label: string;
+  /** text | password | boolean */
+  type: string;
+  default: unknown;
+  placeholder?: string;
+}
+
+export interface PluginInfo {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  dir: string;
+  enabled: boolean;
+  error: string | null;
+  catalog: PluginCatalogInfo | null;
+  providers: PluginProviderInfo[];
+  settingsSchema: PluginSettingDef[];
+  config: Record<string, unknown>;
+}
+
+export interface PluginPythonStatus {
+  available: boolean;
+  program: string;
+  prefixArgs: string[];
+  version: string;
+  custom: boolean;
+}
+
+export interface ActiveTagInfo {
+  id: string;
+  name: string;
+  plugin: string | null;
+  aliases: string[];
+}
+
+export interface ActiveGroupInfo {
+  key: string;
+  label: string;
+  /** core | r18 */
+  scope: string;
+  pluginId: string | null;
+  badge: string | null;
+  tags: ActiveTagInfo[];
+}
+
+export interface ActiveCatalog {
+  groups: ActiveGroupInfo[];
+  python: PluginPythonStatus;
+}
+
+export interface ActiveProvider {
+  id: string;
+  label: string;
+  pluginId: string;
+  pluginName: string;
+  badge: string | null;
+  subSources: PluginSubSource[];
+  urlPatterns: string[];
+  idPatterns: string[];
+}
