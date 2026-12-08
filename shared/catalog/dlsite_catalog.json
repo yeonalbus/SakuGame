@@ -1,7 +1,25 @@
 {
+ "schema_version": 2,
  "version": "0.4.0",
  "generated_at": "2026-11-24",
  "source": "https://www.dlsite.com/{maniax,home,girls}/fs/=/api_access/1",
+ "groups": {
+  "core": [
+   "玩法与机制",
+   "题材与世界观",
+   "美术与视角",
+   "氛围与叙事",
+   "模式与特性"
+  ],
+  "r18": [
+   "角色",
+   "制服/衣着/职业",
+   "外貌/身体特征",
+   "玩法/H倾向",
+   "物品/道具",
+   "R-18G/猎奇"
+  ]
+ },
  "age_categories": [
   {
    "id": "general",
@@ -230,7 +248,8 @@
  "genres": [
   {
    "id": "049",
-   "category": "偏好/需求",
+   "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "着衣/穿衣",
    "compliance_name": "着衣/穿衣",
@@ -245,7 +264,8 @@
   },
   {
    "id": "050",
-   "category": "偏好/需求",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "走光",
    "compliance_name": "走光",
@@ -259,7 +279,8 @@
   },
   {
    "id": "051",
-   "category": "偏好/需求",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "萌",
    "compliance_name": "萌",
@@ -273,7 +294,8 @@
   },
   {
    "id": "052",
-   "category": "偏好/需求",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "燃",
    "compliance_name": "燃",
@@ -289,7 +311,8 @@
   },
   {
    "id": "053",
-   "category": "偏好/需求",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "健全",
    "compliance_name": "健全",
@@ -302,7 +325,8 @@
   },
   {
    "id": "055",
-   "category": "偏好/需求",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "感动",
    "compliance_name": "感动",
@@ -318,7 +342,8 @@
   },
   {
    "id": "056",
-   "category": "偏好/需求",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "治愈",
    "compliance_name": "治愈",
@@ -332,7 +357,8 @@
   },
   {
    "id": "057",
-   "category": "偏好/需求",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "平淡/冷淡",
    "compliance_name": "平淡/冷淡",
@@ -352,7 +378,8 @@
   },
   {
    "id": "058",
-   "category": "偏好/需求",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "皆大欢喜",
    "compliance_name": "皆大欢喜",
@@ -366,7 +393,8 @@
   },
   {
    "id": "060",
-   "category": "偏好/需求",
+   "category": "模式与特性",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "女性视角",
    "compliance_name": "女性视角",
@@ -380,7 +408,8 @@
   },
   {
    "id": "061",
-   "category": "偏好/需求",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "致郁",
    "compliance_name": "致郁",
@@ -396,7 +425,8 @@
   },
   {
    "id": "062",
-   "category": "偏好/需求",
+   "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "腿/足",
    "compliance_name": "腿/足",
@@ -412,7 +442,8 @@
   },
   {
    "id": "063",
-   "category": "偏好/需求",
+   "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "臀部/屁股",
    "compliance_name": "臀部/屁股",
@@ -430,7 +461,8 @@
   },
   {
    "id": "064",
-   "category": "偏好/需求",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "癖好/性趣",
    "compliance_name": "癖好/性趣",
@@ -446,7 +478,8 @@
   },
   {
    "id": "065",
-   "category": "偏好/需求",
+   "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "胸部/奶子",
    "compliance_name": "胸部/奶子",
@@ -462,7 +495,8 @@
   },
   {
    "id": "066",
-   "category": "偏好/需求",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "特殊癖好/变态",
    "compliance_name": "特殊癖好/变态",
@@ -482,7 +516,8 @@
   },
   {
    "id": "068",
-   "category": "偏好/需求",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "淫语",
    "compliance_name": "淫语",
@@ -496,7 +531,8 @@
   },
   {
    "id": "069",
-   "category": "偏好/需求",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "大量汁/液",
    "compliance_name": "大量汁/液",
@@ -516,7 +552,8 @@
   },
   {
    "id": "070",
-   "category": "偏好/需求",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "连续高潮",
    "compliance_name": "连续高潮",
@@ -530,7 +567,8 @@
   },
   {
    "id": "071",
-   "category": "偏好/需求",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "断面图",
    "compliance_name": "断面图",
@@ -544,7 +582,8 @@
   },
   {
    "id": "073",
-   "category": "偏好/需求",
+   "category": "美术与视角",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "动画",
    "compliance_name": "动画",
@@ -558,7 +597,8 @@
   },
   {
    "id": "296",
-   "category": "偏好/需求",
+   "category": "模式与特性",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "系列作品",
    "compliance_name": "系列作品",
@@ -572,7 +612,8 @@
   },
   {
    "id": "309",
-   "category": "偏好/需求",
+   "category": "模式与特性",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "选集",
    "compliance_name": "选集",
@@ -586,7 +627,8 @@
   },
   {
    "id": "310",
-   "category": "偏好/需求",
+   "category": "模式与特性",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "评论",
    "compliance_name": "评论",
@@ -600,7 +642,8 @@
   },
   {
    "id": "311",
-   "category": "偏好/需求",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "触摸/抚摸",
    "compliance_name": "触摸/抚摸",
@@ -618,7 +661,8 @@
   },
   {
    "id": "312",
-   "category": "偏好/需求",
+   "category": "玩法与机制",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "换装",
    "compliance_name": "换装",
@@ -634,7 +678,8 @@
   },
   {
    "id": "314",
-   "category": "偏好/需求",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "暗示音声",
    "compliance_name": "暗示音声",
@@ -652,7 +697,8 @@
   },
   {
    "id": "431",
-   "category": "偏好/需求",
+   "category": "美术与视角",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "像素",
    "compliance_name": "像素",
@@ -668,7 +714,8 @@
   },
   {
    "id": "432",
-   "category": "偏好/需求",
+   "category": "模式与特性",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "女主人公",
    "compliance_name": "女主人公",
@@ -681,8 +728,9 @@
   },
   {
    "id": "433",
-   "category": "偏好/需求",
-   "is_extra_zone": false,
+   "category": "extra",
+   "scope": "extra",
+   "is_extra_zone": true,
    "name": "无逆转",
    "compliance_name": "无逆转",
    "ja_name": "逆転無し",
@@ -695,7 +743,8 @@
   },
   {
    "id": "496",
-   "category": "偏好/需求",
+   "category": "模式与特性",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "双声道立体声/人头麦",
    "compliance_name": "双声道立体声/人头麦",
@@ -713,7 +762,8 @@
   },
   {
    "id": "497",
-   "category": "偏好/需求",
+   "category": "模式与特性",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "ASMR",
    "compliance_name": "ASMR",
@@ -725,7 +775,8 @@
   },
   {
    "id": "502",
-   "category": "偏好/需求",
+   "category": "模式与特性",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "男主人公",
    "compliance_name": "男主人公",
@@ -738,7 +789,8 @@
   },
   {
    "id": "507",
-   "category": "偏好/需求",
+   "category": "模式与特性",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "技术书",
    "compliance_name": "技术书",
@@ -752,7 +804,8 @@
   },
   {
    "id": "508",
-   "category": "偏好/需求",
+   "category": "玩法与机制",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "TRPG",
    "compliance_name": "TRPG",
@@ -764,7 +817,8 @@
   },
   {
    "id": "509",
-   "category": "偏好/需求",
+   "category": "美术与视角",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "3D作品",
    "compliance_name": "3D作品",
@@ -777,7 +831,8 @@
   },
   {
    "id": "510",
-   "category": "偏好/需求",
+   "category": "玩法与机制",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "RPG制作大师",
    "compliance_name": "RPG制作大师",
@@ -791,7 +846,8 @@
   },
   {
    "id": "512",
-   "category": "偏好/需求",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "东方Project",
    "compliance_name": "东方Project",
@@ -805,7 +861,8 @@
   },
   {
    "id": "513",
-   "category": "偏好/需求",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "VTuber",
    "compliance_name": "VTuber",
@@ -817,7 +874,8 @@
   },
   {
    "id": "515",
-   "category": "偏好/需求",
+   "category": "模式与特性",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "总集篇",
    "compliance_name": "总集篇",
@@ -831,7 +889,8 @@
   },
   {
    "id": "516",
-   "category": "偏好/需求",
+   "category": "玩法与机制",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "TRPGシナリオ",
    "compliance_name": "TRPGシナリオ",
@@ -843,7 +902,8 @@
   },
   {
    "id": "517",
-   "category": "偏好/需求",
+   "category": "模式与特性",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "TRPGリプレイ集",
    "compliance_name": "TRPGリプレイ集",
@@ -855,7 +915,8 @@
   },
   {
    "id": "518",
-   "category": "偏好/需求",
+   "category": "玩法与机制",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "TRPGルールブック",
    "compliance_name": "TRPGルールブック",
@@ -867,7 +928,8 @@
   },
   {
    "id": "533",
-   "category": "偏好/需求",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "战斗H",
    "compliance_name": "战斗H",
@@ -881,7 +943,8 @@
   },
   {
    "id": "640",
-   "category": "偏好/需求",
+   "category": "玩法与机制",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "RPGBakin",
    "compliance_name": "RPGBakin",
@@ -893,7 +956,8 @@
   },
   {
    "id": "651",
-   "category": "偏好/需求",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "敬语",
    "compliance_name": "敬语",
@@ -908,6 +972,7 @@
   {
    "id": "255",
    "category": "物品/道具",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "眼镜",
    "compliance_name": "眼镜",
@@ -922,6 +987,7 @@
   {
    "id": "256",
    "category": "物品/道具",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "项圈/锁链/拘束道具",
    "compliance_name": "项圈/锁链/拘束道具",
@@ -945,6 +1011,7 @@
   {
    "id": "257",
    "category": "物品/道具",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "道具/异物",
    "compliance_name": "道具/异物",
@@ -962,6 +1029,7 @@
   {
    "id": "258",
    "category": "物品/道具",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "袜子",
    "compliance_name": "袜子",
@@ -976,6 +1044,7 @@
   {
    "id": "260",
    "category": "物品/道具",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "耳环/装饰品",
    "compliance_name": "耳环/装饰品",
@@ -996,6 +1065,7 @@
   {
    "id": "262",
    "category": "物品/道具",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "鞭子/绳子/蜡烛",
    "compliance_name": "鞭子/绳子/蜡烛",
@@ -1019,6 +1089,7 @@
   {
    "id": "263",
    "category": "物品/道具",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "玩具",
    "compliance_name": "玩具",
@@ -1033,6 +1104,7 @@
   {
    "id": "265",
    "category": "物品/道具",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "药物",
    "compliance_name": "药物",
@@ -1047,6 +1119,7 @@
   {
    "id": "266",
    "category": "物品/道具",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "润滑液",
    "compliance_name": "润滑液",
@@ -1061,6 +1134,7 @@
   {
    "id": "299",
    "category": "物品/道具",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "尿布/尿不湿",
    "compliance_name": "尿布/尿不湿",
@@ -1077,6 +1151,7 @@
   {
    "id": "206",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "少女",
    "compliance_name": "少女",
@@ -1090,6 +1165,7 @@
   {
    "id": "207",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "萝",
    "compliance_name": "萝",
@@ -1104,6 +1180,7 @@
   {
    "id": "208",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "娃娃脸/婴儿肥",
    "compliance_name": "娃娃脸/婴儿肥",
@@ -1120,6 +1197,7 @@
   {
    "id": "209",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "年上",
    "compliance_name": "年上",
@@ -1133,6 +1211,7 @@
   {
    "id": "210",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "少年",
    "compliance_name": "少年",
@@ -1146,6 +1225,7 @@
   {
    "id": "211",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "正太",
    "compliance_name": "正太",
@@ -1160,6 +1240,7 @@
   {
    "id": "212",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "妹妹",
    "compliance_name": "妹妹",
@@ -1174,6 +1255,7 @@
   {
    "id": "213",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "母亲",
    "compliance_name": "母亲",
@@ -1188,6 +1270,7 @@
   {
    "id": "214",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "义妹",
    "compliance_name": "义妹",
@@ -1202,6 +1285,7 @@
   {
    "id": "215",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "女儿",
    "compliance_name": "女儿",
@@ -1216,6 +1300,7 @@
   {
    "id": "216",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "义母",
    "compliance_name": "义母",
@@ -1230,6 +1315,7 @@
   {
    "id": "217",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "义姐",
    "compliance_name": "义姐",
@@ -1244,6 +1330,7 @@
   {
    "id": "218",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "熟女",
    "compliance_name": "熟女",
@@ -1259,6 +1346,7 @@
   {
    "id": "219",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "人妻",
    "compliance_name": "人妻",
@@ -1272,6 +1360,7 @@
   {
    "id": "220",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "姐姐",
    "compliance_name": "姐姐",
@@ -1289,6 +1378,7 @@
   {
    "id": "221",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "已婚者",
    "compliance_name": "已婚者",
@@ -1303,6 +1393,7 @@
   {
    "id": "222",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "青梅竹马",
    "compliance_name": "青梅竹马",
@@ -1317,6 +1408,7 @@
   {
    "id": "223",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "双胞胎",
    "compliance_name": "双胞胎",
@@ -1331,6 +1423,7 @@
   {
    "id": "224",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "保健医生/校医",
    "compliance_name": "保健医生/校医",
@@ -1347,6 +1440,7 @@
   {
    "id": "225",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "女医生",
    "compliance_name": "女医生",
@@ -1361,6 +1455,7 @@
   {
    "id": "226",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "女教师",
    "compliance_name": "女教师",
@@ -1375,6 +1470,7 @@
   {
    "id": "227",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "教师",
    "compliance_name": "教师",
@@ -1389,6 +1485,7 @@
   {
    "id": "230",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "白领/上班族",
    "compliance_name": "白领/上班族",
@@ -1405,6 +1502,7 @@
   {
    "id": "231",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "牛郎",
    "compliance_name": "牛郎",
@@ -1419,6 +1517,7 @@
   {
    "id": "232",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "OL",
    "compliance_name": "OL",
@@ -1432,6 +1531,7 @@
   {
    "id": "233",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "战士",
    "compliance_name": "战士",
@@ -1446,6 +1546,7 @@
   {
    "id": "234",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "女王/公主",
    "compliance_name": "女王/公主",
@@ -1466,6 +1567,7 @@
   {
    "id": "235",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "精灵/妖精",
    "compliance_name": "精灵/妖精",
@@ -1485,6 +1587,7 @@
   {
    "id": "237",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "天使/恶魔",
    "compliance_name": "天使/恶魔",
@@ -1504,6 +1607,7 @@
   {
    "id": "239",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "幽灵",
    "compliance_name": "幽灵",
@@ -1518,6 +1622,7 @@
   {
    "id": "240",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "魔法少女",
    "compliance_name": "魔法少女",
@@ -1531,6 +1636,7 @@
   {
    "id": "241",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "魔法师/魔女",
    "compliance_name": "魔法师/魔女",
@@ -1550,6 +1656,7 @@
   {
    "id": "242",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "大小姐",
    "compliance_name": "大小姐",
@@ -1564,6 +1671,7 @@
   {
    "id": "243",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "妖怪",
    "compliance_name": "妖怪",
@@ -1577,6 +1685,7 @@
   {
    "id": "244",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "人妖",
    "compliance_name": "人妖",
@@ -1591,6 +1700,7 @@
   {
    "id": "246",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "天然呆",
    "compliance_name": "天然呆",
@@ -1605,6 +1715,7 @@
   {
    "id": "248",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "知识分子",
    "compliance_name": "知识分子",
@@ -1619,6 +1730,7 @@
   {
    "id": "249",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "拟人化",
    "compliance_name": "拟人化",
@@ -1633,6 +1745,7 @@
   {
    "id": "251",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "野兽/兽化",
    "compliance_name": "野兽/兽化",
@@ -1654,6 +1767,7 @@
   {
    "id": "254",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "机器人/仿生人",
    "compliance_name": "机器人/仿生人",
@@ -1674,6 +1788,7 @@
   {
    "id": "268",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "姐妹",
    "compliance_name": "姐妹",
@@ -1688,6 +1803,7 @@
   {
    "id": "269",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "变身女主",
    "compliance_name": "变身女主",
@@ -1702,6 +1818,7 @@
   {
    "id": "272",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "黑社会/黑手党",
    "compliance_name": "黑社会/黑手党",
@@ -1722,6 +1839,7 @@
   {
    "id": "274",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "哥哥",
    "compliance_name": "哥哥",
@@ -1736,6 +1854,7 @@
   {
    "id": "275",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "弟弟",
    "compliance_name": "弟弟",
@@ -1750,6 +1869,7 @@
   {
    "id": "276",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "父亲",
    "compliance_name": "父亲",
@@ -1764,6 +1884,7 @@
   {
    "id": "278",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "健气受",
    "compliance_name": "健气受",
@@ -1778,6 +1899,7 @@
   {
    "id": "279",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "年下攻",
    "compliance_name": "年下攻",
@@ -1792,6 +1914,7 @@
   {
    "id": "281",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "同学/同事",
    "compliance_name": "同学/同事",
@@ -1812,6 +1935,7 @@
   {
    "id": "282",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "强气受",
    "compliance_name": "强气受",
@@ -1826,6 +1950,7 @@
   {
    "id": "283",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "帝王攻",
    "compliance_name": "帝王攻",
@@ -1840,6 +1965,7 @@
   {
    "id": "284",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "警察/刑警",
    "compliance_name": "警察/刑警",
@@ -1859,6 +1985,7 @@
   {
    "id": "285",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "前辈/后辈",
    "compliance_name": "前辈/后辈",
@@ -1879,6 +2006,7 @@
   {
    "id": "286",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "调皮受",
    "compliance_name": "调皮受",
@@ -1893,6 +2021,7 @@
   {
    "id": "287",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "废柴攻",
    "compliance_name": "废柴攻",
@@ -1907,6 +2036,7 @@
   {
    "id": "288",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "主从/主仆",
    "compliance_name": "主从/主仆",
@@ -1923,6 +2053,7 @@
   {
    "id": "289",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "诱受",
    "compliance_name": "诱受",
@@ -1937,6 +2068,7 @@
   {
    "id": "290",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "高冷攻",
    "compliance_name": "高冷攻",
@@ -1951,6 +2083,7 @@
   {
    "id": "291",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "大叔受",
    "compliance_name": "大叔受",
@@ -1965,6 +2098,7 @@
   {
    "id": "292",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "高冷受",
    "compliance_name": "高冷受",
@@ -1979,6 +2113,7 @@
   {
    "id": "293",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "管家/执事",
    "compliance_name": "管家/执事",
@@ -1995,6 +2130,7 @@
   {
    "id": "303",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "伪娘",
    "compliance_name": "伪娘",
@@ -2009,6 +2145,7 @@
   {
    "id": "304",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "大叔",
    "compliance_name": "",
@@ -2022,6 +2159,7 @@
   {
    "id": "315",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "亲姐姐",
    "compliance_name": "亲姐姐",
@@ -2036,6 +2174,7 @@
   {
    "id": "316",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "病娇",
    "compliance_name": "病娇",
@@ -2050,6 +2189,7 @@
   {
    "id": "317",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "人外娘/魔物娘",
    "compliance_name": "人外娘/魔物娘",
@@ -2068,7 +2208,8 @@
   },
   {
    "id": "399",
-   "category": "角色",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "青年",
    "compliance_name": "青年",
@@ -2082,6 +2223,7 @@
   {
    "id": "400",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "学生",
    "compliance_name": "学生",
@@ -2095,6 +2237,7 @@
   {
    "id": "401",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "蓝领/工人",
    "compliance_name": "蓝领/工人",
@@ -2111,6 +2254,7 @@
   {
    "id": "405",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "摔角手/格斗家",
    "compliance_name": "摔角手/格斗家",
@@ -2131,6 +2275,7 @@
   {
    "id": "409",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "艺人/偶像/模特",
    "compliance_name": "艺人/偶像/模特",
@@ -2154,6 +2299,7 @@
   {
    "id": "411",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "体育系/运动员",
    "compliance_name": "体育系/运动员",
@@ -2175,6 +2321,7 @@
   {
    "id": "412",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "外国人",
    "compliance_name": "外国人",
@@ -2188,6 +2335,7 @@
   {
    "id": "413",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "海王/花花公子",
    "compliance_name": "海王/花花公子",
@@ -2206,6 +2354,7 @@
   {
    "id": "414",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "僵尸/丧尸",
    "compliance_name": "僵尸/丧尸",
@@ -2222,6 +2371,7 @@
   {
    "id": "415",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "辣妹",
    "compliance_name": "辣妹",
@@ -2236,6 +2386,7 @@
   {
    "id": "416",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "婊子",
    "compliance_name": "婊子",
@@ -2252,6 +2403,7 @@
   {
    "id": "419",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "不良/混混",
    "compliance_name": "不良/混混",
@@ -2270,7 +2422,8 @@
   },
   {
    "id": "422",
-   "category": "角色",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "高傲男",
    "compliance_name": "高傲男",
@@ -2285,6 +2438,7 @@
   {
    "id": "423",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "叔父/义父",
    "compliance_name": "叔父/义父",
@@ -2304,6 +2458,7 @@
   {
    "id": "424",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "上司",
    "compliance_name": "上司",
@@ -2316,7 +2471,8 @@
   },
   {
    "id": "425",
-   "category": "角色",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "阿拉伯",
    "compliance_name": "阿拉伯",
@@ -2330,7 +2486,8 @@
   },
   {
    "id": "427",
-   "category": "角色",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "王子殿下/王子系",
    "compliance_name": "王子殿下/王子系",
@@ -2350,6 +2507,7 @@
   {
    "id": "486",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "寡妇",
    "compliance_name": "寡妇",
@@ -2364,6 +2522,7 @@
   {
    "id": "505",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "女忍者",
    "compliance_name": "女忍者",
@@ -2378,6 +2537,7 @@
   {
    "id": "506",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "魅魔/淫魔",
    "compliance_name": "魅魔/淫魔",
@@ -2396,7 +2556,8 @@
   },
   {
    "id": "520",
-   "category": "角色",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "反派千金",
    "compliance_name": "反派千金",
@@ -2411,6 +2572,7 @@
   {
    "id": "525",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "雌小鬼",
    "compliance_name": "雌小鬼",
@@ -2425,6 +2587,7 @@
   {
    "id": "531",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "萝老太婆",
    "compliance_name": "萝老太婆",
@@ -2438,7 +2601,8 @@
   },
   {
    "id": "537",
-   "category": "角色",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "男性胸部",
    "compliance_name": "男性胸部",
@@ -2454,7 +2618,8 @@
   },
   {
    "id": "538",
-   "category": "角色",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "妈妈",
    "compliance_name": "妈妈",
@@ -2468,7 +2633,8 @@
   },
   {
    "id": "541",
-   "category": "角色",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "兽人",
    "compliance_name": "兽人",
@@ -2482,7 +2648,8 @@
   },
   {
    "id": "650",
-   "category": "角色",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "亲哥哥",
    "compliance_name": "亲哥哥",
@@ -2496,7 +2663,8 @@
   },
   {
    "id": "656",
-   "category": "角色",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "雌哥哥",
    "compliance_name": "雌哥哥",
@@ -2511,6 +2679,7 @@
   {
    "id": "660",
    "category": "角色",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "阴郁系",
    "compliance_name": "阴郁系",
@@ -2524,7 +2693,8 @@
   },
   {
    "id": "662",
-   "category": "角色",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "人外",
    "compliance_name": "人外",
@@ -2538,6 +2708,7 @@
   {
    "id": "074",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "制服",
    "compliance_name": "制服",
@@ -2551,6 +2722,7 @@
   {
    "id": "075",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "水手服",
    "compliance_name": "水手服",
@@ -2565,6 +2737,7 @@
   {
    "id": "076",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "体操服",
    "compliance_name": "体操服",
@@ -2579,6 +2752,7 @@
   {
    "id": "077",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "泳装",
    "compliance_name": "泳装",
@@ -2593,6 +2767,7 @@
   {
    "id": "078",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "女仆",
    "compliance_name": "女仆",
@@ -2607,6 +2782,7 @@
   {
    "id": "079",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "护士",
    "compliance_name": "护士",
@@ -2621,6 +2797,7 @@
   {
    "id": "080",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "巫女",
    "compliance_name": "巫女",
@@ -2634,6 +2811,7 @@
   {
    "id": "081",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "军服",
    "compliance_name": "军服",
@@ -2648,6 +2826,7 @@
   {
    "id": "082",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "内衣",
    "compliance_name": "内衣",
@@ -2662,6 +2841,7 @@
   {
    "id": "083",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "内裤",
    "compliance_name": "内裤",
@@ -2676,6 +2856,7 @@
   {
    "id": "085",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "哥特萝莉",
    "compliance_name": "哥特萝莉",
@@ -2690,6 +2871,7 @@
   {
    "id": "086",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "Cosplay/角色扮演",
    "compliance_name": "Cosplay/角色扮演",
@@ -2705,6 +2887,7 @@
   {
    "id": "087",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "拘束服",
    "compliance_name": "拘束服",
@@ -2719,6 +2902,7 @@
   {
    "id": "088",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "校园体操服",
    "compliance_name": "校园体操服",
@@ -2735,6 +2919,7 @@
   {
    "id": "090",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "迷你裙",
    "compliance_name": "迷你裙",
@@ -2749,6 +2934,7 @@
   {
    "id": "091",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "浴衣/和服",
    "compliance_name": "浴衣/和服",
@@ -2768,6 +2954,7 @@
   {
    "id": "092",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "围裙",
    "compliance_name": "围裙",
@@ -2782,6 +2969,7 @@
   {
    "id": "093",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "胶衣",
    "compliance_name": "胶衣",
@@ -2796,6 +2984,7 @@
   {
    "id": "094",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "紧身衣/舞蹈服",
    "compliance_name": "紧身衣/舞蹈服",
@@ -2812,6 +3001,7 @@
   {
    "id": "096",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "修女",
    "compliance_name": "修女",
@@ -2828,6 +3018,7 @@
   {
    "id": "098",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "侍女",
    "compliance_name": "侍女",
@@ -2842,6 +3033,7 @@
   {
    "id": "099",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "兔女郎",
    "compliance_name": "兔女郎",
@@ -2856,6 +3048,7 @@
   {
    "id": "100",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "紧身裤/运动短裤",
    "compliance_name": "紧身裤/运动短裤",
@@ -2872,6 +3065,7 @@
   {
    "id": "101",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "过膝袜",
    "compliance_name": "过膝袜",
@@ -2886,6 +3080,7 @@
   {
    "id": "102",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "丝袜",
    "compliance_name": "丝袜",
@@ -2900,6 +3095,7 @@
   {
    "id": "104",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "死库水/校园泳装",
    "compliance_name": "死库水/校园泳装",
@@ -2916,6 +3112,7 @@
   {
    "id": "105",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "西装",
    "compliance_name": "西装",
@@ -2930,6 +3127,7 @@
   {
    "id": "107",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "吊带袜",
    "compliance_name": "吊带袜",
@@ -2944,6 +3142,7 @@
   {
    "id": "111",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "女装",
    "compliance_name": "女装",
@@ -2957,6 +3156,7 @@
   {
    "id": "318",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "社长",
    "compliance_name": "社长",
@@ -2971,6 +3171,7 @@
   {
    "id": "319",
    "category": "制服/衣着/职业",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "医生",
    "compliance_name": "医生",
@@ -2984,7 +3185,8 @@
   },
   {
    "id": "001",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "学校/学园",
    "compliance_name": "学校/学园",
@@ -3003,7 +3205,8 @@
   },
   {
    "id": "002",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "办公室/职场",
    "compliance_name": "办公室/职场",
@@ -3023,7 +3226,8 @@
   },
   {
    "id": "003",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "室外",
    "compliance_name": "室外",
@@ -3037,7 +3241,8 @@
   },
   {
    "id": "004",
-   "category": "剧情/系统",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "亲热/甜蜜",
    "compliance_name": "亲热/甜蜜",
@@ -3057,7 +3262,8 @@
   },
   {
    "id": "005",
-   "category": "剧情/系统",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "搞笑",
    "compliance_name": "搞笑",
@@ -3073,7 +3279,8 @@
   },
   {
    "id": "006",
-   "category": "剧情/系统",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "颓废/背德",
    "compliance_name": "颓废/背德",
@@ -3094,7 +3301,8 @@
   },
   {
    "id": "007",
-   "category": "剧情/系统",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "喜剧",
    "compliance_name": "喜剧",
@@ -3108,7 +3316,8 @@
   },
   {
    "id": "008",
-   "category": "剧情/系统",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "日常/生活",
    "compliance_name": "日常/生活",
@@ -3125,7 +3334,8 @@
   },
   {
    "id": "009",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "军事",
    "compliance_name": "军事",
@@ -3139,7 +3349,8 @@
   },
   {
    "id": "010",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "科幻",
    "compliance_name": "科幻",
@@ -3152,7 +3363,8 @@
   },
   {
    "id": "011",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "运动/体育",
    "compliance_name": "运动/体育",
@@ -3168,7 +3380,8 @@
   },
   {
    "id": "012",
-   "category": "剧情/系统",
+   "category": "玩法与机制",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "格斗",
    "compliance_name": "格斗",
@@ -3184,7 +3397,8 @@
   },
   {
    "id": "013",
-   "category": "剧情/系统",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "温馨",
    "compliance_name": "温馨",
@@ -3198,7 +3412,8 @@
   },
   {
    "id": "014",
-   "category": "剧情/系统",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "情侣/恋人",
    "compliance_name": "情侣/恋人",
@@ -3214,7 +3429,8 @@
   },
   {
    "id": "015",
-   "category": "剧情/系统",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "严肃/沉重",
    "compliance_name": "严肃/沉重",
@@ -3230,7 +3446,8 @@
   },
   {
    "id": "016",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "奇幻",
    "compliance_name": "奇幻",
@@ -3244,7 +3461,8 @@
   },
   {
    "id": "017",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "历史/古风",
    "compliance_name": "历史/古风",
@@ -3264,7 +3482,8 @@
   },
   {
    "id": "019",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "恐怖",
    "compliance_name": "恐怖",
@@ -3278,7 +3497,8 @@
   },
   {
    "id": "020",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "女子搏斗",
    "compliance_name": "女子搏斗",
@@ -3292,7 +3512,8 @@
   },
   {
    "id": "022",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "悬疑",
    "compliance_name": "悬疑",
@@ -3306,7 +3527,8 @@
   },
   {
    "id": "024",
-   "category": "剧情/系统",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "暴力",
    "compliance_name": "暴力",
@@ -3320,7 +3542,8 @@
   },
   {
    "id": "026",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "超自然现象",
    "compliance_name": "超自然现象",
@@ -3334,8 +3557,9 @@
   },
   {
    "id": "027",
-   "category": "剧情/系统",
-   "is_extra_zone": false,
+   "category": "extra",
+   "scope": "extra",
+   "is_extra_zone": true,
    "name": "TL",
    "compliance_name": "TL",
    "ja_name": "",
@@ -3347,7 +3571,8 @@
   },
   {
    "id": "028",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "年龄差",
    "compliance_name": "年龄差",
@@ -3361,7 +3586,8 @@
   },
   {
    "id": "029",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "魔法",
    "compliance_name": "魔法",
@@ -3374,7 +3600,8 @@
   },
   {
    "id": "031",
-   "category": "剧情/系统",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "同居",
    "compliance_name": "同居",
@@ -3387,7 +3614,8 @@
   },
   {
    "id": "032",
-   "category": "剧情/系统",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "纯爱",
    "compliance_name": "纯爱",
@@ -3401,8 +3629,9 @@
   },
   {
    "id": "033",
-   "category": "剧情/系统",
-   "is_extra_zone": false,
+   "category": "extra",
+   "scope": "extra",
+   "is_extra_zone": true,
    "name": "耽美",
    "compliance_name": "耽美",
    "ja_name": "耽美",
@@ -3416,7 +3645,8 @@
   },
   {
    "id": "034",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "战场",
    "compliance_name": "战场",
@@ -3432,7 +3662,8 @@
   },
   {
    "id": "035",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "失禁",
    "compliance_name": "失禁",
@@ -3446,8 +3677,9 @@
   },
   {
    "id": "037",
-   "category": "剧情/系统",
-   "is_extra_zone": false,
+   "category": "extra",
+   "scope": "extra",
+   "is_extra_zone": true,
    "name": "BL",
    "compliance_name": "BL",
    "ja_name": "",
@@ -3459,7 +3691,8 @@
   },
   {
    "id": "040",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "侵犯受",
    "compliance_name": "侵犯受",
@@ -3473,7 +3706,8 @@
   },
   {
    "id": "042",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "总攻",
    "compliance_name": "总攻",
@@ -3487,7 +3721,8 @@
   },
   {
    "id": "043",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "强气攻",
    "compliance_name": "强气攻",
@@ -3501,7 +3736,8 @@
   },
   {
    "id": "044",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "总受",
    "compliance_name": "总受",
@@ -3515,7 +3751,8 @@
   },
   {
    "id": "046",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "后宫",
    "compliance_name": "后宫",
@@ -3529,8 +3766,9 @@
   },
   {
    "id": "047",
-   "category": "剧情/系统",
-   "is_extra_zone": false,
+   "category": "extra",
+   "scope": "extra",
+   "is_extra_zone": true,
    "name": "男同性恋",
    "compliance_name": "男同性恋",
    "ja_name": "やおい",
@@ -3543,7 +3781,8 @@
   },
   {
    "id": "048",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "被NTR(苦主视角)",
    "compliance_name": "被NTR(苦主视角)",
@@ -3557,7 +3796,8 @@
   },
   {
    "id": "059",
-   "category": "剧情/系统",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "傲娇",
    "compliance_name": "傲娇",
@@ -3571,7 +3811,8 @@
   },
   {
    "id": "158",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "百合",
    "compliance_name": "百合",
@@ -3586,7 +3827,8 @@
   },
   {
    "id": "245",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "性转换(TS)",
    "compliance_name": "性转换(TS)",
@@ -3602,7 +3844,8 @@
   },
   {
    "id": "250",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "女体化",
    "compliance_name": "女体化",
@@ -3615,7 +3858,8 @@
   },
   {
    "id": "298",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "推理",
    "compliance_name": "推理",
@@ -3629,7 +3873,8 @@
   },
   {
    "id": "300",
-   "category": "剧情/系统",
+   "category": "R-18G/猎奇",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "丸吞",
    "compliance_name": "丸吞",
@@ -3643,7 +3888,8 @@
   },
   {
    "id": "301",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "电车",
    "compliance_name": "电车",
@@ -3657,7 +3903,8 @@
   },
   {
    "id": "302",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "NTR(黄毛视角)",
    "compliance_name": "NTR(黄毛视角)",
@@ -3671,7 +3918,8 @@
   },
   {
    "id": "308",
-   "category": "剧情/系统",
+   "category": "题材与世界观",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "料理/美食",
    "compliance_name": "料理/美食",
@@ -3690,7 +3938,8 @@
   },
   {
    "id": "327",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "女性向漫画",
    "compliance_name": "女性向漫画",
@@ -3703,7 +3952,8 @@
   },
   {
    "id": "420",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "逆后宫",
    "compliance_name": "逆后宫",
@@ -3717,7 +3967,8 @@
   },
   {
    "id": "426",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "男子怀孕/分娩",
    "compliance_name": "男子怀孕/分娩",
@@ -3737,7 +3988,8 @@
   },
   {
    "id": "437",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "初体验",
    "compliance_name": "初体验",
@@ -3751,7 +4003,8 @@
   },
   {
    "id": "438",
-   "category": "剧情/系统",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "婚前同居",
    "compliance_name": "婚前同居",
@@ -3765,7 +4018,8 @@
   },
   {
    "id": "440",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "出轨",
    "compliance_name": "出轨",
@@ -3781,7 +4035,8 @@
   },
   {
    "id": "441",
-   "category": "剧情/系统",
+   "category": "模式与特性",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "非虚构/纪实",
    "compliance_name": "非虚构/纪实",
@@ -3801,7 +4056,8 @@
   },
   {
    "id": "442",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "掏耳",
    "compliance_name": "掏耳",
@@ -3815,7 +4071,8 @@
   },
   {
    "id": "443",
-   "category": "剧情/系统",
+   "category": "模式与特性",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "附身",
    "compliance_name": "附身",
@@ -3829,7 +4086,8 @@
   },
   {
    "id": "444",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "时间停止",
    "compliance_name": "时间停止",
@@ -3843,7 +4101,8 @@
   },
   {
    "id": "445",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "石化",
    "compliance_name": "石化",
@@ -3856,7 +4115,8 @@
   },
   {
    "id": "446",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "卖春/援交",
    "compliance_name": "卖春/援交",
@@ -3875,7 +4135,8 @@
   },
   {
    "id": "447",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "风俗/泡泡浴",
    "compliance_name": "风俗/泡泡浴",
@@ -3895,7 +4156,8 @@
   },
   {
    "id": "448",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "色诱",
    "compliance_name": "色诱",
@@ -3911,7 +4173,8 @@
   },
   {
    "id": "450",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "少年漫画",
    "compliance_name": "少年漫画",
@@ -3925,7 +4188,8 @@
   },
   {
    "id": "451",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "少女漫画",
    "compliance_name": "少女漫画",
@@ -3939,7 +4203,8 @@
   },
   {
    "id": "452",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "青年漫画",
    "compliance_name": "青年漫画",
@@ -3953,7 +4218,8 @@
   },
   {
    "id": "453",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "女性漫画",
    "compliance_name": "女性漫画",
@@ -3967,7 +4233,8 @@
   },
   {
    "id": "454",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "动物/宠物",
    "compliance_name": "动物/宠物",
@@ -3987,7 +4254,8 @@
   },
   {
    "id": "455",
-   "category": "剧情/系统",
+   "category": "氛围与叙事",
+   "scope": "core",
    "is_extra_zone": false,
    "name": "爱情喜剧",
    "compliance_name": "爱情喜剧",
@@ -4003,7 +4271,8 @@
   },
   {
    "id": "493",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "ABO世界观",
    "compliance_name": "ABO世界观",
@@ -4017,7 +4286,8 @@
   },
   {
    "id": "494",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "浪漫",
    "compliance_name": "浪漫",
@@ -4031,7 +4301,8 @@
   },
   {
    "id": "495",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "睡奸/迷奸",
    "compliance_name": "睡奸/迷奸",
@@ -4047,7 +4318,8 @@
   },
   {
    "id": "504",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "姐姐×正太",
    "compliance_name": "姐姐×正太",
@@ -4061,7 +4333,8 @@
   },
   {
    "id": "519",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "异世界转生",
    "compliance_name": "异世界转生",
@@ -4075,7 +4348,8 @@
   },
   {
    "id": "526",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "沉迷快乐/快乐堕落",
    "compliance_name": "沉迷快乐/快乐堕落",
@@ -4091,7 +4365,8 @@
   },
   {
    "id": "529",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "故意被NTR/绿奴",
    "compliance_name": "故意被NTR/绿奴",
@@ -4107,7 +4382,8 @@
   },
   {
    "id": "530",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "逆NTR",
    "compliance_name": "逆NTR",
@@ -4120,7 +4396,8 @@
   },
   {
    "id": "532",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "逆肛交",
    "compliance_name": "逆肛交",
@@ -4134,7 +4411,8 @@
   },
   {
    "id": "534",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "正太×姐姐",
    "compliance_name": "正太×姐姐",
@@ -4148,7 +4426,8 @@
   },
   {
    "id": "535",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "Dom/Sub世界观",
    "compliance_name": "Dom/Sub世界观",
@@ -4166,7 +4445,8 @@
   },
   {
    "id": "536",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "女性主导",
    "compliance_name": "女性主导",
@@ -4180,7 +4460,8 @@
   },
   {
    "id": "539",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "体型差",
    "compliance_name": "体型差",
@@ -4194,7 +4475,8 @@
   },
   {
    "id": "540",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "婴儿PLAY",
    "compliance_name": "婴儿PLAY",
@@ -4208,7 +4490,8 @@
   },
   {
    "id": "636",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "陪睡",
    "compliance_name": "陪睡",
@@ -4222,7 +4505,8 @@
   },
   {
    "id": "639",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "助眠",
    "compliance_name": "助眠",
@@ -4236,7 +4520,8 @@
   },
   {
    "id": "642",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "感官屏蔽",
    "compliance_name": "感官屏蔽",
@@ -4250,7 +4535,8 @@
   },
   {
    "id": "643",
-   "category": "剧情/系统",
+   "category": "R-18G/猎奇",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "人格排泄",
    "compliance_name": "人格排泄",
@@ -4263,7 +4549,8 @@
   },
   {
    "id": "644",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "BSS/暗恋被抢",
    "compliance_name": "BSS/暗恋被抢",
@@ -4279,7 +4566,8 @@
   },
   {
    "id": "645",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "换偶",
    "compliance_name": "换偶",
@@ -4293,7 +4581,8 @@
   },
   {
    "id": "648",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "淫纹",
    "compliance_name": "淫纹",
@@ -4309,7 +4598,8 @@
   },
   {
    "id": "653",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "双向暗恋",
    "compliance_name": "双向暗恋",
@@ -4323,7 +4613,8 @@
   },
   {
    "id": "655",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "Cake/Fork世界观",
    "compliance_name": "Cake/Fork世界观",
@@ -4339,7 +4630,8 @@
   },
   {
    "id": "658",
-   "category": "剧情/系统",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "受方主导",
    "compliance_name": "受方主导",
@@ -4353,7 +4645,8 @@
   },
   {
    "id": "659",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "按摩",
    "compliance_name": "按摩",
@@ -4367,7 +4660,8 @@
   },
   {
    "id": "661",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "常识改变",
    "compliance_name": "常识改变",
@@ -4381,8 +4675,9 @@
   },
   {
    "id": "663",
-   "category": "剧情/系统",
-   "is_extra_zone": false,
+   "category": "extra",
+   "scope": "extra",
+   "is_extra_zone": true,
    "name": "男性间接触",
    "compliance_name": "男性间接触",
    "ja_name": "男性間接触",
@@ -4395,7 +4690,8 @@
   },
   {
    "id": "664",
-   "category": "剧情/系统",
+   "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "女性间接触",
    "compliance_name": "女性间接触",
@@ -4410,6 +4706,7 @@
   {
    "id": "112",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "正常玩法",
    "compliance_name": "正常玩法",
@@ -4424,6 +4721,7 @@
   {
    "id": "113",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "强X",
    "compliance_name": "强X",
@@ -4438,6 +4736,7 @@
   {
    "id": "114",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "命令/强迫",
    "compliance_name": "命令/强迫",
@@ -4457,6 +4756,7 @@
   {
    "id": "115",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "反向奸",
    "compliance_name": "反向奸",
@@ -4471,6 +4771,7 @@
   {
    "id": "116",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "多P/乱交",
    "compliance_name": "多P/乱交",
@@ -4488,6 +4789,7 @@
   {
    "id": "117",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "放置PLAY",
    "compliance_name": "放置PLAY",
@@ -4502,6 +4804,7 @@
   {
    "id": "118",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "蕾丝/女同",
    "compliance_name": "蕾丝/女同",
@@ -4520,6 +4823,7 @@
   {
    "id": "119",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "GAY/男同",
    "compliance_name": "GAY/男同",
@@ -4538,6 +4842,7 @@
   {
    "id": "120",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "近亲",
    "compliance_name": "骨科",
@@ -4553,6 +4858,7 @@
   {
    "id": "121",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "多人运动",
    "compliance_name": "多人运动",
@@ -4567,6 +4873,7 @@
   {
    "id": "122",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "乳交",
    "compliance_name": "乳交",
@@ -4581,6 +4888,7 @@
   {
    "id": "123",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "通奸/和奸",
    "compliance_name": "通奸/和奸",
@@ -4597,6 +4905,7 @@
   {
    "id": "124",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "手交",
    "compliance_name": "手交",
@@ -4611,6 +4920,7 @@
   {
    "id": "125",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "足交",
    "compliance_name": "足交",
@@ -4625,6 +4935,7 @@
   {
    "id": "126",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "外射",
    "compliance_name": "外射",
@@ -4639,6 +4950,7 @@
   {
    "id": "127",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "颜射",
    "compliance_name": "颜射",
@@ -4653,6 +4965,7 @@
   {
    "id": "128",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "内射/中出",
    "compliance_name": "内射/中出",
@@ -4669,6 +4982,7 @@
   {
    "id": "129",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "怀孕",
    "compliance_name": "怀孕",
@@ -4687,6 +5001,7 @@
   {
    "id": "130",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "母乳",
    "compliance_name": "母乳",
@@ -4700,6 +5015,7 @@
   {
    "id": "131",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "挤奶",
    "compliance_name": "挤奶",
@@ -4714,6 +5030,7 @@
   {
    "id": "132",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "分娩",
    "compliance_name": "分娩",
@@ -4728,6 +5045,7 @@
   {
    "id": "133",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "产卵",
    "compliance_name": "产卵",
@@ -4742,6 +5060,7 @@
   {
    "id": "134",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "凌辱",
    "compliance_name": "羞辱",
@@ -4757,6 +5076,7 @@
   {
    "id": "135",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "自慰",
    "compliance_name": "自慰",
@@ -4771,6 +5091,7 @@
   {
    "id": "136",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "SM",
    "compliance_name": "SM",
@@ -4783,6 +5104,7 @@
   {
    "id": "137",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "捆绑/紧缚",
    "compliance_name": "捆绑/紧缚",
@@ -4799,6 +5121,7 @@
   {
    "id": "138",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "口交",
    "compliance_name": "口交",
@@ -4815,6 +5138,7 @@
   {
    "id": "139",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "偷偷摸摸",
    "compliance_name": "偷偷摸摸",
@@ -4829,6 +5153,7 @@
   {
    "id": "140",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "调教",
    "compliance_name": "教育",
@@ -4844,6 +5169,7 @@
   {
    "id": "142",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "淫乱",
    "compliance_name": "淫乱",
@@ -4859,6 +5185,7 @@
   {
    "id": "143",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "露出",
    "compliance_name": "露出",
@@ -4872,6 +5199,7 @@
   {
    "id": "144",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "言语刺激",
    "compliance_name": "言语刺激",
@@ -4886,6 +5214,7 @@
   {
    "id": "145",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "室外性交/野战",
    "compliance_name": "室外性交/野战",
@@ -4902,6 +5231,7 @@
   {
    "id": "146",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "拘束",
    "compliance_name": "拘束",
@@ -4915,6 +5245,7 @@
   {
    "id": "147",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "奴仆",
    "compliance_name": "奴仆",
@@ -4929,6 +5260,7 @@
   {
    "id": "148",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "灌肠",
    "compliance_name": "灌肠",
@@ -4943,6 +5275,7 @@
   {
    "id": "149",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "羞耻/耻辱",
    "compliance_name": "羞耻/耻辱",
@@ -4963,6 +5296,7 @@
   {
    "id": "151",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "限制自由",
    "compliance_name": "限制自由",
@@ -4977,6 +5311,7 @@
   {
    "id": "152",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "挑逗/调情",
    "compliance_name": "挑逗/调情",
@@ -4993,6 +5328,7 @@
   {
    "id": "153",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "挠痒痒",
    "compliance_name": "挠痒痒",
@@ -5007,6 +5343,7 @@
   {
    "id": "154",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "造孽",
    "compliance_name": "造孽",
@@ -5021,6 +5358,7 @@
   {
    "id": "155",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "偷拍/盗摄",
    "compliance_name": "偷拍/盗摄",
@@ -5039,6 +5377,7 @@
   {
    "id": "156",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "男性受",
    "compliance_name": "男性受",
@@ -5053,6 +5392,7 @@
   {
    "id": "157",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "暗示",
    "compliance_name": "暗示",
@@ -5070,6 +5410,7 @@
   {
    "id": "159",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "放尿/小便",
    "compliance_name": "放尿/小便",
@@ -5089,6 +5430,7 @@
   {
    "id": "160",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "肛交",
    "compliance_name": "肛交",
@@ -5103,6 +5445,7 @@
   {
    "id": "162",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "触手",
    "compliance_name": "触手",
@@ -5116,6 +5459,7 @@
   {
    "id": "163",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "兽X",
    "compliance_name": "兽X",
@@ -5130,6 +5474,7 @@
   {
    "id": "164",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "机械X",
    "compliance_name": "机械X",
@@ -5144,6 +5489,7 @@
   {
    "id": "165",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "扩张",
    "compliance_name": "扩张",
@@ -5160,6 +5506,7 @@
   {
    "id": "270",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "下克上",
    "compliance_name": "下克上",
@@ -5172,7 +5519,8 @@
   },
   {
    "id": "271",
-   "category": "玩法/H倾向",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "攻受互换",
    "compliance_name": "攻受互换",
@@ -5187,6 +5535,7 @@
   {
    "id": "295",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "软色情",
    "compliance_name": "软色情",
@@ -5201,6 +5550,7 @@
   {
    "id": "323",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "高潮脸/阿黑颜",
    "compliance_name": "高潮脸/阿黑颜",
@@ -5219,6 +5569,7 @@
   {
    "id": "324",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "异种X",
    "compliance_name": "异种X",
@@ -5233,6 +5584,7 @@
   {
    "id": "325",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "恶堕",
    "compliance_name": "恶堕",
@@ -5247,6 +5599,7 @@
   {
    "id": "326",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "洗脑",
    "compliance_name": "精神支配",
@@ -5261,6 +5614,7 @@
   {
    "id": "461",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "尿道",
    "compliance_name": "尿道",
@@ -5273,7 +5627,8 @@
   },
   {
    "id": "462",
-   "category": "玩法/H倾向",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "直男/直女",
    "compliance_name": "直男/直女",
@@ -5292,6 +5647,7 @@
   {
    "id": "463",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "双性恋",
    "compliance_name": "双性恋",
@@ -5306,6 +5662,7 @@
   {
    "id": "464",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "打屁股",
    "compliance_name": "打屁股",
@@ -5320,6 +5677,7 @@
   {
    "id": "465",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "路人大叔",
    "compliance_name": "路人大叔",
@@ -5334,6 +5692,7 @@
   {
    "id": "487",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "深喉口交(男主导)",
    "compliance_name": "深喉口交(男主导)",
@@ -5348,6 +5707,7 @@
   {
    "id": "488",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "口内射精/口爆",
    "compliance_name": "口内射精/口爆",
@@ -5363,6 +5723,7 @@
   {
    "id": "489",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "吞精/食精",
    "compliance_name": "吞精/食精",
@@ -5380,7 +5741,8 @@
   },
   {
    "id": "499",
-   "category": "玩法/H倾向",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "舔阴",
    "compliance_name": "舔阴",
@@ -5395,6 +5757,7 @@
   {
    "id": "500",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "舔耳",
    "compliance_name": "舔耳",
@@ -5409,6 +5772,7 @@
   {
    "id": "501",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "潮吹",
    "compliance_name": "潮吹",
@@ -5425,6 +5789,7 @@
   {
    "id": "503",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "低语",
    "compliance_name": "低语",
@@ -5439,6 +5804,7 @@
   {
    "id": "514",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "自慰辅助",
    "compliance_name": "自慰辅助",
@@ -5452,7 +5818,8 @@
   },
   {
    "id": "521",
-   "category": "玩法/H倾向",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "执着攻",
    "compliance_name": "执着攻",
@@ -5466,7 +5833,8 @@
   },
   {
    "id": "522",
-   "category": "玩法/H倾向",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "雌堕",
    "compliance_name": "雌堕",
@@ -5481,6 +5849,7 @@
   {
    "id": "523",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "乳头刺激",
    "compliance_name": "乳头刺激",
@@ -5495,6 +5864,7 @@
   {
    "id": "524",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "哦吼淫叫",
    "compliance_name": "哦吼淫叫",
@@ -5509,6 +5879,7 @@
   {
    "id": "527",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "阴蒂刺激",
    "compliance_name": "阴蒂刺激",
@@ -5523,6 +5894,7 @@
   {
    "id": "528",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "无插入/无正戏",
    "compliance_name": "无插入/无正戏",
@@ -5538,7 +5910,8 @@
   },
   {
    "id": "635",
-   "category": "玩法/H倾向",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "Cuntboy",
    "compliance_name": "Cuntboy",
@@ -5552,6 +5925,7 @@
   {
    "id": "637",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "亲吻",
    "compliance_name": "亲吻",
@@ -5566,6 +5940,7 @@
   {
    "id": "638",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "吹耳朵",
    "compliance_name": "吹耳朵",
@@ -5580,6 +5955,7 @@
   {
    "id": "641",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "打嗝",
    "compliance_name": "打嗝",
@@ -5594,6 +5970,7 @@
   {
    "id": "646",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "龟头刺激",
    "compliance_name": "龟头刺激",
@@ -5608,6 +5985,7 @@
   {
    "id": "647",
    "category": "玩法/H倾向",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "乳房膨胀",
    "compliance_name": "乳房膨胀",
@@ -5621,7 +5999,8 @@
   },
   {
    "id": "649",
-   "category": "玩法/H倾向",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "模仿娇喘",
    "compliance_name": "模仿娇喘",
@@ -5635,7 +6014,8 @@
   },
   {
    "id": "652",
-   "category": "玩法/H倾向",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "溺爱",
    "compliance_name": "溺爱",
@@ -5649,7 +6029,8 @@
   },
   {
    "id": "654",
-   "category": "玩法/H倾向",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "平趴后入",
    "compliance_name": "平趴后入",
@@ -5663,7 +6044,8 @@
   },
   {
    "id": "657",
-   "category": "玩法/H倾向",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "结肠刺激",
    "compliance_name": "结肠刺激",
@@ -5678,6 +6060,7 @@
   {
    "id": "166",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "短发",
    "compliance_name": "短发",
@@ -5692,6 +6075,7 @@
   {
    "id": "167",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "长发",
    "compliance_name": "长发",
@@ -5706,6 +6090,7 @@
   {
    "id": "170",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "金发",
    "compliance_name": "金发",
@@ -5720,6 +6105,7 @@
   {
    "id": "171",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "黑发",
    "compliance_name": "黑发",
@@ -5734,6 +6120,7 @@
   {
    "id": "173",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "单马尾",
    "compliance_name": "单马尾",
@@ -5748,6 +6135,7 @@
   {
    "id": "174",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "双马尾",
    "compliance_name": "双马尾",
@@ -5762,6 +6150,7 @@
   {
    "id": "175",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "猫耳",
    "compliance_name": "猫耳",
@@ -5776,6 +6165,7 @@
   {
    "id": "176",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "兽耳",
    "compliance_name": "兽耳",
@@ -5790,6 +6180,7 @@
   {
    "id": "177",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "高挑",
    "compliance_name": "高挑",
@@ -5804,6 +6195,7 @@
   {
    "id": "178",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "苗条",
    "compliance_name": "苗条",
@@ -5818,6 +6210,7 @@
   {
    "id": "179",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "丰满",
    "compliance_name": "丰满",
@@ -5834,6 +6227,7 @@
   {
    "id": "181",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "肌肉",
    "compliance_name": "肌肉",
@@ -5848,6 +6242,7 @@
   {
    "id": "182",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "巨乳/爆乳",
    "compliance_name": "巨乳/爆乳",
@@ -5863,6 +6258,7 @@
   {
    "id": "183",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "贫乳/微乳",
    "compliance_name": "贫乳/微乳",
@@ -5880,6 +6276,7 @@
   {
    "id": "184",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "复乳/怪乳/超乳",
    "compliance_name": "复乳/怪乳/超乳",
@@ -5901,6 +6298,7 @@
   {
    "id": "185",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "乳头/乳晕",
    "compliance_name": "乳头/乳晕",
@@ -5921,6 +6319,7 @@
   {
    "id": "186",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "西瓜肚/孕妇",
    "compliance_name": "西瓜肚/孕妇",
@@ -5939,6 +6338,7 @@
   {
    "id": "187",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "平胸/飞机场",
    "compliance_name": "平胸/飞机场",
@@ -5955,6 +6355,7 @@
   {
    "id": "188",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "白虎/无阴毛",
    "compliance_name": "白虎/无阴毛",
@@ -5971,6 +6372,7 @@
   {
    "id": "189",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "阴毛/腋毛",
    "compliance_name": "阴毛/腋毛",
@@ -5990,6 +6392,7 @@
   {
    "id": "190",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "扶她",
    "compliance_name": "扶她",
@@ -6006,6 +6409,7 @@
   {
    "id": "191",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "巨根",
    "compliance_name": "巨根",
@@ -6019,6 +6423,7 @@
   {
    "id": "192",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "童贞/处男",
    "compliance_name": "童贞/处男",
@@ -6035,6 +6440,7 @@
   {
    "id": "193",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "处女",
    "compliance_name": "处女",
@@ -6049,6 +6455,7 @@
   {
    "id": "194",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "巨大化",
    "compliance_name": "巨大化",
@@ -6062,6 +6469,7 @@
   {
    "id": "196",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "方言",
    "compliance_name": "方言",
@@ -6075,6 +6483,7 @@
   {
    "id": "197",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "男性自称少女/仆娘",
    "compliance_name": "男性自称少女/仆娘",
@@ -6091,6 +6500,7 @@
   {
    "id": "198",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "无表情",
    "compliance_name": "无表情",
@@ -6107,6 +6517,7 @@
   {
    "id": "321",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "褐皮/晒痕",
    "compliance_name": "褐皮/晒痕",
@@ -6127,6 +6538,7 @@
   {
    "id": "322",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "包茎",
    "compliance_name": "包茎",
@@ -6139,7 +6551,8 @@
   },
   {
    "id": "472",
-   "category": "外貌/身体特征",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "健壮",
    "compliance_name": "健壮",
@@ -6154,6 +6567,7 @@
   {
    "id": "473",
    "category": "外貌/身体特征",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "微胖/肥胖",
    "compliance_name": "微胖/肥胖",
@@ -6173,7 +6587,8 @@
   },
   {
    "id": "478",
-   "category": "外貌/身体特征",
+   "category": "extra",
+   "scope": "extra",
    "is_extra_zone": true,
    "name": "短发",
    "compliance_name": "短发",
@@ -6188,6 +6603,7 @@
   {
    "id": "161",
    "category": "R-18G/猎奇",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "粪便/排泄物",
    "compliance_name": "粪便/排泄物",
@@ -6204,6 +6620,7 @@
   {
    "id": "199",
    "category": "R-18G/猎奇",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "猎奇",
    "compliance_name": "猎奇",
@@ -6220,6 +6637,7 @@
   {
    "id": "200",
    "category": "R-18G/猎奇",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "人体改造",
    "compliance_name": "人体改造",
@@ -6233,6 +6651,7 @@
   {
    "id": "201",
    "category": "R-18G/猎奇",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "拷打",
    "compliance_name": "拷打",
@@ -6247,6 +6666,7 @@
   {
    "id": "202",
    "category": "R-18G/猎奇",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "拳交",
    "compliance_name": "拳交",
@@ -6263,6 +6683,7 @@
   {
    "id": "203",
    "category": "R-18G/猎奇",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "乳头交",
    "compliance_name": "乳头交",
@@ -6277,6 +6698,7 @@
   {
    "id": "204",
    "category": "R-18G/猎奇",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "血液/流血",
    "compliance_name": "血液/流血",
@@ -6294,6 +6716,7 @@
   {
    "id": "205",
    "category": "R-18G/猎奇",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "疯狂",
    "compliance_name": "疯狂",
@@ -6308,6 +6731,7 @@
   {
    "id": "313",
    "category": "R-18G/猎奇",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "虐待/ryona",
    "compliance_name": "虐待/ryona",
@@ -6326,6 +6750,7 @@
   {
    "id": "484",
    "category": "R-18G/猎奇",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "腹击",
    "compliance_name": "腹击",
@@ -6340,6 +6765,7 @@
   {
    "id": "490",
    "category": "R-18G/猎奇",
+   "scope": "r18",
    "is_extra_zone": false,
    "name": "虫X",
    "compliance_name": "虫X",
@@ -6350,6 +6776,4153 @@
     "虫えっち",
     "Insect Sex"
    ]
+  },
+  {
+   "id": "st_9",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "策略",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_19",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "动作",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_21",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "冒险",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_122",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "角色扮演",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_128",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "大型多人在线",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_492",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "独立",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_597",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "休闲",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_599",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "模拟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_699",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "竞速",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1616",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "火车",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1621",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "音乐",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1625",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "平台游戏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1628",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "类银河战士恶魔城",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1637",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "狗",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1643",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "建造",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1644",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "驾驶",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1645",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "塔防",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1646",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "砍杀",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1647",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "西部",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1651",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "讽刺",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1654",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "放松",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1659",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "僵尸",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1662",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "生存",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1663",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "第一人称射击",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1664",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "解谜",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1665",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "三消",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1666",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "卡牌游戏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1669",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "可模组化",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1670",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "4X",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1671",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "超级英雄",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1673",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "外星人",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1674",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "打字",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1676",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "即时战略",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1677",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "回合制",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1680",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "劫掠",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1681",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "海盗",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1685",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "合作",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1687",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "潜行",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1688",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "忍者",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1693",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "经典",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1695",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "开放世界",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1697",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "第三人称",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1698",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "指向点击",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1702",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "制作",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1708",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "战术",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1710",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "超现实",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1714",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "迷幻",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1716",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "类 Rogue",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1717",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "六角格棋盘",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1718",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "多人在线战术竞技",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1720",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "迷宫探索",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1723",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "动作即时战略",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1730",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "推箱子",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1732",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "体素",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1734",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "快节奏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1738",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "隐藏物体",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1741",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "回合战略",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1742",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "剧情丰富",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1746",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "篮球",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1751",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "漫画",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1752",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "节奏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1753",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "滑板",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1754",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "大型多人在线角色扮演",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1755",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "太空",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1756",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "好评原声音轨",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1759",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "永久死亡",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1770",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "棋盘游戏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1773",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "街机",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1774",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "射击",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1775",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "玩家对战",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1776",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "谍战",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1777",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "蒸汽朋克",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3796",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "小说改编",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3798",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "横向滚屏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3799",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "视觉小说",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3810",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "沙盒",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3813",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "即时战术",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3814",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "第三人称射击",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3834",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "探索",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3835",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "后末日",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3839",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "第一人称",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3841",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "本地合作",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3843",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "在线合作",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3854",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "故事架构丰富 ",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3859",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "多人",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3871",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "2D",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3877",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "精确平台",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3878",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "竞技",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3916",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "老式",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3934",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "沉浸式",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3952",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "哥特",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3955",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "角色动作",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3959",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "轻度 Rogue",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3965",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "史诗级",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3968",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "物理",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_3993",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "战斗",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4004",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "复古",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4026",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "低容错",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4036",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "跑酷",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4046",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "龙",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4085",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "动漫",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4094",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "极简主义",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4102",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "战斗竞速",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4106",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "动作冒险",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4115",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "赛博朋克",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4136",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "欢乐",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4137",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "超人类主义",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4145",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "电影式",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4150",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "二战",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4155",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "职业导向",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4158",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "清版动作",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4161",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "即时",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4166",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "氛围",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4172",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "中世纪",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4175",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "拟真",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4182",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "单人",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4184",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "棋类",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4190",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "欲罢不能",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4195",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "卡通风格",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4202",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "贸易",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4231",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "动作角色扮演",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4234",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "短篇",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4236",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "刷宝",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4242",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "剧集",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4252",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "风格化",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4255",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "清版射击",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4291",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "太空飞船",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4295",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "未来",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4305",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "彩色",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4325",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "回合制战斗",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4328",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "城市营造",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4342",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "黑暗",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4345",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "鲜血",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4364",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "大战略",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4400",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "抽象",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4434",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "日系角色扮演",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4474",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "电脑角色扮演",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4486",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "自选历险体验",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4508",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "合作战役",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4520",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "农场管理",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4535",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "矮人",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4559",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "快速反应事件",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4562",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "卡通",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4598",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "架空历史",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4604",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "黑暗奇幻",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4608",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "剑术",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4637",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "俯视射击",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4684",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "战争游戏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4695",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "经济",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4711",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "重玩价值",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4726",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "可爱",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4736",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "2D 格斗",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4747",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "角色自定义",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4758",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "双摇杆射击",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4777",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "华丽格斗",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4791",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "俯视",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4821",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "机甲",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4835",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "六自由度",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4840",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "4 人本地",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4845",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "资本主义",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4852",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "斯诺克",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4878",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "谐仿",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4885",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "弹幕射击",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4947",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "爱情",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4975",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "2.5D",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_4994",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "海战",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5030",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "反乌托邦",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5055",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "电竞",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5125",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "程序生成",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5154",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "竞分",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5160",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "恐龙",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5179",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "冷战",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5186",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "心理",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5230",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "续作",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5300",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "上帝模拟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5348",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "模组",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5350",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "阖家",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5363",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "破坏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5372",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "阴谋",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5379",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "2D 平台",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5382",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "一战",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5390",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "时间竞速",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5395",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "3D 平台",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5411",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "唯美",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5502",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "黑客",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5537",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "平台解谜",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5547",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "竞技场射击",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5613",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "推理",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5652",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "收集马拉松",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5673",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "现代",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5708",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "重制",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5711",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "团队导向",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5727",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "棒球",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5752",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "机器人",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5765",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "枪械改装",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5794",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "科学",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5796",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "子弹时间",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5851",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "等角视角",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5900",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "步行模拟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5914",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "网球",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5923",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "黑色幽默",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5941",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "重启",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_5981",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "采矿",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6041",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "马匹",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6052",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "黑色",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6054",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "精灵",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6129",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "逻辑",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6214",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "鸟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6276",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "库存管理",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6310",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "外交",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6378",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "犯罪",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6426",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "选择取向",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6506",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "3D 格斗",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6621",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "弹球",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6625",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "时空操控",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6691",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "90 年代",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6702",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "火星",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6730",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "玩家对战环境",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6815",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "手绘",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6835",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "扑克",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6869",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "非线性",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6910",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "海军",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6948",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "罗马",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_6971",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "多结局",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7038",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "高尔夫",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7107",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "即时含暂停",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7108",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "社交聚会",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7178",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "社交聚会游戏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7250",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "线性",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7309",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "滑雪",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7328",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "保龄球",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7332",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "基地建设",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7368",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "本地多人",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7423",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "狙击手",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7432",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "洛夫克拉夫特式",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7481",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "控制器",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7556",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "骰子",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7569",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "网格导向动作",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7622",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "越野",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7702",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "叙事",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7743",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "80 年代",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7926",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "人工智能",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_7948",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "原声音轨",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_8093",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "小游戏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_8122",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "关卡编辑",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_8253",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "基于音乐的程序生成",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_8369",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "调查",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_8666",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "奔跑",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_8945",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "资源管理",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_9157",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "水底",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_9204",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "沉浸式模拟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_9271",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "集换式卡牌游戏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_9541",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "恶魔",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_9551",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "恋爱模拟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_9564",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "狩猎",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_9592",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "动态旁白",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_9626",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "动物",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_9803",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "雪",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_10235",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "生活模拟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_10383",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "交通运输",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_10397",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "网络梗",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_10437",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "益智问答",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_10617",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "武士",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_10679",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "时空旅行",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_10695",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "团队角色扮演",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_10816",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "分屏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_11014",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "互动小说",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_11095",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "Boss Rush",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_11104",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "车辆作战",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_11333",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "恶人主角",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_11634",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "维京人",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_12057",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "教程",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_12190",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "拳击",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_12472",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "管理",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_12686",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "吸血鬼",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_13070",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "纸牌",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_13276",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "坦克",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_13382",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "射箭",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_13577",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "航海",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_13782",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "试验性",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_14139",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "回合制战术",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_14720",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "怀旧",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_14906",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "蓄意操控困难",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_15045",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "飞行",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_15277",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "哲理",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_15564",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "钓鱼",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_15868",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "摩托车越野",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_15954",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "无声主角",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_16094",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "神话",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_16250",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "赌博",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_16598",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "太空模拟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_16689",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "时间管理",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_17015",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "狼人",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_17305",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "策略角色扮演",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_17337",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "旅鼠",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_17389",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "桌上游戏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_17770",
+   "category": "模式与特性",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "异步多人",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_17894",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "猫",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_18594",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "全动态影像",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_19568",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "骑车",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_19780",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "潜水艇",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_20486",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "狼",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_21006",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "地下",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_21725",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "战术角色扮演",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_22602",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "农业",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_22955",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "迷你高尔夫",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_23491",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "清洁",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_24003",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "文字游戏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_25959",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "武侠",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_26921",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "政治模拟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_28444",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "单板滑雪",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_29482",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "类魂系列",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_30358",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "自然",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_31275",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "基于文字",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_32322",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "牌组构建",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_33572",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "麻将",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_35079",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "工作模拟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_37376",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "下落方块",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_42089",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "突发惊吓",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_42152",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "对话丰富",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_42804",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "动作类 Rogue",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_44868",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "LGBTQ+",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_46348",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "动物园",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_47827",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "摔角",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_49213",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "英式橄榄球",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_52406",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "邪教",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_56690",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "轨道射击",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_61357",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "电子音乐",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_71389",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "拼字",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_87918",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "农场模拟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_91114",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "商店管理",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_96359",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "滑行",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_97070",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "刺客",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_97376",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "温馨惬意",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_117648",
+   "category": "美术与视角",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "8-bit 音乐",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_123332",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "自行车",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_129761",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "ATV",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_158638",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "板球",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_176981",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "大逃杀",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_180368",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "信仰",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_189941",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "器乐",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_198631",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "不可思议迷宫",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_198913",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "摩托车",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_220585",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "殖民模拟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_252854",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "自行车越野",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_255534",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "自动化",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_323922",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "无双",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_324176",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "冰球",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_337964",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "摇滚乐",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_353880",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "刷宝射击游戏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_454187",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "传统类 Rogue",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_507423",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "狐狸",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_552282",
+   "category": "氛围与叙事",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "治愈系",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_560542",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "增量",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_615955",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "挂机游戏",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_620519",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "英雄射击",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_723991",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "逆弹幕射击",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_745697",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "社交推理",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_760247",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "仙侠",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_769306",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "密室逃脱",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_791774",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "卡牌战斗",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_847164",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "排球",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_889937",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "装饰",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_916648",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "生物收集",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1023537",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "复古射击",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1084988",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "自走棋",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1091588",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "牌组构建式类 Rogue",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1100686",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "疫病爆发模拟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1100687",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "汽车模拟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1100688",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "医疗模拟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1100689",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "开放世界生存制作",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1199779",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "撤离射击",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1220528",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "爱好模拟",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1239876",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "整理",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1254546",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "足球",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1254552",
+   "category": "玩法与机制",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "美式橄榄球",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
+  },
+  {
+   "id": "st_1352486",
+   "category": "题材与世界观",
+   "scope": "core",
+   "is_extra_zone": false,
+   "name": "水豚",
+   "compliance_name": "",
+   "ja_name": "",
+   "en_name": "",
+   "aliases": []
   }
  ]
 }

@@ -39,14 +39,19 @@ pub struct WorkType {
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct Genre {
-    /// DLsite 官方 `genre_id`，已补零至 3 位（如 `"326"`）
+    /// 词条 ID：原 DLsite 3 位数字（如 `"326"`）或 v0.4.0 新增 Steam 词条 `st_<tagid>`（如 `"st_1628"`）
     pub id: String,
-    /// 官方 8 大类之一（中文大类名，如 `玩法/H倾向`）
+    /// 语义分组名：公开 5 大组之一（玩法与机制 / 题材与世界观 / 美术与视角 / 氛围与叙事 / 模式与特性）
+    /// 或 R18 6 组之一（角色 / 制服·衣着·职业 / 外貌·身体特征 / 玩法·H倾向 / 物品·道具 / R-18G·猎奇）；
+    /// `scope == "extra"` 时为 `"extra"`
     pub category: String,
-    /// 仅 `girls` 区独有的 47 项（UI 折叠分组）
+    /// 词条可见范围：`core` 公开本体通用词 / `r18` R18 扩展插槽词 / `extra` 女性向词（UI 彻底隐藏）
+    #[serde(default = "default_scope")]
+    pub scope: String,
+    /// 仅 `girls/bl` 区独有的女性向词条（UI 彻底隐藏，历史数据原样保留）
     #[serde(default)]
     pub is_extra_zone: bool,
-    /// 展示名（DLsite 原名，如「洗脑」）
+    /// 展示名（DLsite 原名 / Steam 官方中文名，如「洗脑」）
     pub name: String,
     /// 中文站现行名（部分已被合规化，如「精神支配」）
     #[serde(default)]
@@ -58,6 +63,10 @@ pub struct Genre {
     /// 可检索别名（原名 / 合规名 / 日文 / 英文 + 按 `/`·`・` 拆分的子串）
     #[serde(default)]
     pub aliases: Vec<String>,
+}
+
+fn default_scope() -> String {
+    "core".to_string()
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,7 +133,7 @@ impl Catalog {
         })
     }
 
-    /// 8 大类的官方展示顺序。
+    /// 语义分组在词表中首次出现的顺序（公开 5 大组在前、R18 6 组在后；`extra` 词条归入 `extra` 组名）。
     pub fn category_order(&self) -> &[String] {
         &self.category_order
     }
@@ -185,10 +194,41 @@ impl Catalog {
         out
     }
 
-    /// `genre_id` 列表 → 展示名列表（未知 id 原样保留）。
+    /// 归一化标签列表（仅放行 UI 可见词条，`scope != "extra"`）：
+    /// 转 `genre_id`、去重、丢弃词表外项与女性向词条（规格 §2.1.1-3 可见 ID 白名单校验）。
+    pub fn normalize_tag_list_visible(&self, items: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::with_capacity(items.len());
+        for item in items {
+            let Some(genre) = self.resolve(item) else {
+                continue;
+            };
+            if genre.scope == "extra" {
+                continue;
+            }
+            if !out.iter().any(|x| x == &genre.id) {
+                out.push(genre.id.clone());
+            }
+        }
+        out
+    }
+
+    /// 词条 `scope`（`core` / `r18` / `extra`；未知 id 返回 `None`）。
+    pub fn scope_of(&self, id: &str) -> Option<&str> {
+        self.genre(id).map(|g| g.scope.as_str())
+    }
+
+    /// 是否属于 UI 彻底隐藏的词条（`scope == "extra"`；未知 id 不视为隐藏）。
+    pub fn is_hidden_tag(&self, id: &str) -> bool {
+        self.genre(id).map(|g| g.scope == "extra").unwrap_or(false)
+    }
+
+    /// `genre_id` 列表 → 展示名列表（未知 id 原样保留；`extra` 女性向词条不展示）。
     pub fn display_tag_list(&self, ids: &[String]) -> Vec<String> {
         let mut out: Vec<String> = Vec::with_capacity(ids.len());
         for id in ids {
+            if self.is_hidden_tag(id) {
+                continue;
+            }
             let name = self.display_name_or_raw(id);
             if !out.iter().any(|x| x == &name) {
                 out.push(name);
@@ -481,14 +521,32 @@ mod tests {
     #[test]
     fn catalog_counts_match_spec() {
         let c = catalog();
-        assert_eq!(c.genres.len(), 408, "官方标签应为 408 项");
-        assert_eq!(c.genres.iter().filter(|g| g.is_extra_zone).count(), 47, "girls/bl 专属应为 47 项");
+        // v0.4.0：原 DLsite 408 项（core 63 / r18 292 / extra 53）+ Steam st_<tagid> 377 项 = 785 项
+        assert_eq!(c.genres.len(), 785, "词表应为 408 项 DLsite + 377 项 Steam");
+        assert_eq!(c.genres.iter().filter(|g| g.scope == "core").count(), 440);
+        assert_eq!(c.genres.iter().filter(|g| g.scope == "r18").count(), 292);
+        assert_eq!(c.genres.iter().filter(|g| g.is_extra_zone).count(), 53, "女性向词条应为 53 项");
         assert_eq!(c.work_types.len(), 25, "作品类型应为 25 项");
         assert_eq!(c.work_types.iter().filter(|w| w.is_game).count(), 11, "游戏大类应为 11 项");
         assert_eq!(c.age_categories.len(), 3, "年龄分级应为 3 项");
-        assert_eq!(c.category_order().len(), 8, "官方标签应为 8 大类");
-        assert_eq!(c.category_order().first().map(|s| s.as_str()), Some("偏好/需求"));
-        assert_eq!(c.category_order().last().map(|s| s.as_str()), Some("R-18G/猎奇"));
+        // 统一语义分组：公开 5 大组 + R18 6 组 + extra
+        let order = c.category_order();
+        for name in [
+            "玩法与机制",
+            "题材与世界观",
+            "美术与视角",
+            "氛围与叙事",
+            "模式与特性",
+            "角色",
+            "制服/衣着/职业",
+            "外貌/身体特征",
+            "玩法/H倾向",
+            "物品/道具",
+            "R-18G/猎奇",
+            "extra",
+        ] {
+            assert!(order.iter().any(|x| x == name), "缺少语义分组 {name}");
+        }
     }
 
     #[test]
@@ -580,7 +638,7 @@ mod tests {
         for table in [&m.fanza_dl, &m.fanza_mono, &m.steam] {
             for (sid, entry) in table {
                 for target in entry.targets.iter().flatten() {
-                    assert!(c.genre(target).is_some(), "`{sid}` 的 target `{target}` 不在 408 项词表内");
+                    assert!(c.genre(target).is_some(), "`{sid}` 的 target `{target}` 不在词表内");
                 }
             }
         }
@@ -598,10 +656,10 @@ mod tests {
         assert!(got.tags.is_empty());
         assert!(got.raw_tags.is_empty());
 
-        // 明确无对应（targets: []）→ raw_tags
+        // Steam 通用玩法词（v0.4.0 起 targets 为 st_ 自映射）→ 进 tags
         let got = merge_platform_tags(PlatformSource::Steam, &pairs(&[("122", "角色扮演")]));
-        assert!(got.tags.is_empty(), "Steam 122 禁止映射到 DLsite 标签");
-        assert_eq!(got.raw_tags, vec!["角色扮演"]);
+        assert_eq!(got.tags, vec!["st_122"]);
+        assert!(got.raw_tags.is_empty());
 
         // 未收录 id → 保守兜底进 raw_tags
         let got = merge_platform_tags(PlatformSource::Steam, &pairs(&[("999999", "自定义玩法")]));
@@ -725,7 +783,7 @@ mod tests {
             ("3964", "像素图形"),
         ]);
         let merged = merge_platform_tags(PlatformSource::Steam, &raw);
-        assert_eq!(merged.tags, vec!["431"], "像素图形 → 431 像素");
-        assert_eq!(merged.raw_tags, vec!["色情内容", "动漫色情", "回合制战斗"]);
+        assert_eq!(merged.tags, vec!["st_4325", "431"], "Steam 玩法词自映射 + 像素图形 → 431");
+        assert!(merged.raw_tags.is_empty(), "成人词按 targets:null 口径直接丢弃，不进 raw_tags");
     }
 }

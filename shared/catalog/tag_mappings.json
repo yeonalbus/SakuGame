@@ -1944,55 +1944,73 @@
  "steam": {
   "9": {
    "raw": "策略",
-   "targets": []
+   "targets": [
+    "st_9"
+   ]
   },
   "19": {
    "raw": "动作",
-   "targets": []
+   "targets": [
+    "st_19"
+   ]
   },
   "21": {
    "raw": "冒险",
-   "targets": []
+   "targets": [
+    "st_21"
+   ]
   },
   "84": {
    "raw": "设计与插画",
-   "targets": []
+   "targets": null
   },
   "87": {
    "raw": "实用工具",
-   "targets": []
+   "targets": null
   },
   "113": {
    "raw": "免费开玩",
-   "targets": []
+   "targets": null
   },
   "122": {
    "raw": "角色扮演",
-   "targets": []
+   "targets": [
+    "st_122"
+   ]
   },
   "128": {
    "raw": "大型多人在线",
-   "targets": []
+   "targets": [
+    "st_128"
+   ]
   },
   "492": {
    "raw": "独立",
-   "targets": []
+   "targets": [
+    "st_492"
+   ]
   },
   "493": {
    "raw": "抢先体验",
-   "targets": []
+   "targets": null
   },
   "597": {
    "raw": "休闲",
-   "targets": []
+   "targets": [
+    "st_597"
+   ]
   },
   "599": {
    "raw": "模拟",
-   "targets": []
+   "targets": [
+    "st_599"
+   ]
   },
   "699": {
    "raw": "竞速",
-   "targets": []
+   "targets": [
+    "st_699"
+   ]
   },
   "701": {
    "raw": "体育",
@@ -2002,101 +2020,135 @@
   },
   "784": {
    "raw": "视频制作",
-   "targets": []
+   "targets": null
   },
   "809": {
    "raw": "照片编辑",
-   "targets": []
+   "targets": null
   },
   "872": {
    "raw": "动画制作和建模",
-   "targets": []
+   "targets": null
   },
   "1027": {
    "raw": "音频制作",
-   "targets": []
+   "targets": null
   },
   "1036": {
    "raw": "教育",
-   "targets": []
+   "targets": null
   },
   "1445": {
    "raw": "软件培训",
-   "targets": []
+   "targets": null
   },
   "1616": {
    "raw": "火车",
-   "targets": []
+   "targets": [
+    "st_1616"
+   ]
   },
   "1621": {
    "raw": "音乐",
-   "targets": []
+   "targets": [
+    "st_1621"
+   ]
   },
   "1625": {
    "raw": "平台游戏",
-   "targets": []
+   "targets": [
+    "st_1625"
+   ]
   },
   "1628": {
    "raw": "类银河战士恶魔城",
-   "targets": []
+   "targets": [
+    "st_1628"
+   ]
   },
   "1637": {
    "raw": "狗",
-   "targets": []
+   "targets": [
+    "st_1637"
+   ]
   },
   "1643": {
    "raw": "建造",
-   "targets": []
+   "targets": [
+    "st_1643"
+   ]
   },
   "1644": {
    "raw": "驾驶",
-   "targets": []
+   "targets": [
+    "st_1644"
+   ]
   },
   "1645": {
    "raw": "塔防",
-   "targets": []
+   "targets": [
+    "st_1645"
+   ]
   },
   "1646": {
    "raw": "砍杀",
-   "targets": []
+   "targets": [
+    "st_1646"
+   ]
   },
   "1647": {
    "raw": "西部",
-   "targets": []
+   "targets": [
+    "st_1647"
+   ]
   },
   "1651": {
    "raw": "讽刺",
-   "targets": []
+   "targets": [
+    "st_1651"
+   ]
   },
   "1654": {
    "raw": "放松",
-   "targets": []
+   "targets": [
+    "st_1654"
+   ]
   },
   "1659": {
    "raw": "僵尸",
    "targets": [
-    "414"
+    "st_1659"
    ]
   },
   "1662": {
    "raw": "生存",
-   "targets": []
+   "targets": [
+    "st_1662"
+   ]
   },
   "1663": {
    "raw": "第一人称射击",
-   "targets": []
+   "targets": [
+    "st_1663"
+   ]
   },
   "1664": {
    "raw": "解谜",
-   "targets": []
+   "targets": [
+    "st_1664"
+   ]
   },
   "1665": {
    "raw": "三消",
-   "targets": []
+   "targets": [
+    "st_1665"
+   ]
   },
   "1666": {
    "raw": "卡牌游戏",
-   "targets": []
+   "targets": [
+    "st_1666"
+   ]
   },
   "1667": {
    "raw": "恐怖",
@@ -2106,31 +2158,45 @@
   },
   "1669": {
    "raw": "可模组化",
-   "targets": []
+   "targets": [
+    "st_1669"
+   ]
   },
   "1670": {
    "raw": "4X",
-   "targets": []
+   "targets": [
+    "st_1670"
+   ]
   },
   "1671": {
    "raw": "超级英雄",
-   "targets": []
+   "targets": [
+    "st_1671"
+   ]
   },
   "1673": {
    "raw": "外星人",
-   "targets": []
+   "targets": [
+    "st_1673"
+   ]
   },
   "1674": {
    "raw": "打字",
-   "targets": []
+   "targets": [
+    "st_1674"
+   ]
   },
   "1676": {
    "raw": "即时战略",
-   "targets": []
+   "targets": [
+    "st_1676"
+   ]
   },
   "1677": {
    "raw": "回合制",
-   "targets": []
+   "targets": [
+    "st_1677"
+   ]
   },
   "1678": {
    "raw": "战争",
@@ -2140,11 +2206,15 @@
   },
   "1680": {
    "raw": "劫掠",
-   "targets": []
+   "targets": [
+    "st_1680"
+   ]
   },
   "1681": {
    "raw": "海盗",
-   "targets": []
+   "targets": [
+    "st_1681"
+   ]
   },
   "1684": {
    "raw": "奇幻",
@@ -2154,59 +2224,87 @@
   },
   "1685": {
    "raw": "合作",
-   "targets": []
+   "targets": [
+    "st_1685"
+   ]
   },
   "1687": {
    "raw": "潜行",
-   "targets": []
+   "targets": [
+    "st_1687"
+   ]
   },
   "1688": {
    "raw": "忍者",
-   "targets": []
+   "targets": [
+    "st_1688"
+   ]
   },
   "1693": {
    "raw": "经典",
-   "targets": []
+   "targets": [
+    "st_1693"
+   ]
   },
   "1695": {
    "raw": "开放世界",
-   "targets": []
+   "targets": [
+    "st_1695"
+   ]
   },
   "1697": {
    "raw": "第三人称",
-   "targets": []
+   "targets": [
+    "st_1697"
+   ]
   },
   "1698": {
    "raw": "指向点击",
-   "targets": []
+   "targets": [
+    "st_1698"
+   ]
   },
   "1702": {
    "raw": "制作",
-   "targets": []
+   "targets": [
+    "st_1702"
+   ]
   },
   "1708": {
    "raw": "战术",
-   "targets": []
+   "targets": [
+    "st_1708"
+   ]
   },
   "1710": {
    "raw": "超现实",
-   "targets": []
+   "targets": [
+    "st_1710"
+   ]
   },
   "1714": {
    "raw": "迷幻",
-   "targets": []
+   "targets": [
+    "st_1714"
+   ]
   },
   "1716": {
    "raw": "类 Rogue",
-   "targets": []
+   "targets": [
+    "st_1716"
+   ]
   },
   "1717": {
    "raw": "六角格棋盘",
-   "targets": []
+   "targets": [
+    "st_1717"
+   ]
   },
   "1718": {
    "raw": "多人在线战术竞技",
-   "targets": []
+   "targets": [
+    "st_1718"
+   ]
   },
   "1719": {
    "raw": "喜剧",
@@ -2216,7 +2314,9 @@
   },
   "1720": {
    "raw": "迷宫探索",
-   "targets": []
+   "targets": [
+    "st_1720"
+   ]
   },
   "1721": {
    "raw": "心理恐怖",
@@ -2226,31 +2326,45 @@
   },
   "1723": {
    "raw": "动作即时战略",
-   "targets": []
+   "targets": [
+    "st_1723"
+   ]
   },
   "1730": {
    "raw": "推箱子",
-   "targets": []
+   "targets": [
+    "st_1730"
+   ]
   },
   "1732": {
    "raw": "体素",
-   "targets": []
+   "targets": [
+    "st_1732"
+   ]
   },
   "1734": {
    "raw": "快节奏",
-   "targets": []
+   "targets": [
+    "st_1734"
+   ]
   },
   "1738": {
    "raw": "隐藏物体",
-   "targets": []
+   "targets": [
+    "st_1738"
+   ]
   },
   "1741": {
    "raw": "回合战略",
-   "targets": []
+   "targets": [
+    "st_1741"
+   ]
   },
   "1742": {
    "raw": "剧情丰富",
-   "targets": []
+   "targets": [
+    "st_1742"
+   ]
   },
   "1743": {
    "raw": "格斗",
@@ -2260,127 +2374,189 @@
   },
   "1746": {
    "raw": "篮球",
-   "targets": []
+   "targets": [
+    "st_1746"
+   ]
   },
   "1751": {
    "raw": "漫画",
-   "targets": []
+   "targets": [
+    "st_1751"
+   ]
   },
   "1752": {
    "raw": "节奏",
-   "targets": []
+   "targets": [
+    "st_1752"
+   ]
   },
   "1753": {
    "raw": "滑板",
-   "targets": []
+   "targets": [
+    "st_1753"
+   ]
   },
   "1754": {
    "raw": "大型多人在线角色扮演",
-   "targets": []
+   "targets": [
+    "st_1754"
+   ]
   },
   "1755": {
    "raw": "太空",
-   "targets": []
+   "targets": [
+    "st_1755"
+   ]
   },
   "1756": {
    "raw": "好评原声音轨",
-   "targets": []
+   "targets": [
+    "st_1756"
+   ]
   },
   "1759": {
    "raw": "永久死亡",
-   "targets": []
+   "targets": [
+    "st_1759"
+   ]
   },
   "1770": {
    "raw": "棋盘游戏",
-   "targets": []
+   "targets": [
+    "st_1770"
+   ]
   },
   "1773": {
    "raw": "街机",
-   "targets": []
+   "targets": [
+    "st_1773"
+   ]
   },
   "1774": {
    "raw": "射击",
-   "targets": []
+   "targets": [
+    "st_1774"
+   ]
   },
   "1775": {
    "raw": "玩家对战",
-   "targets": []
+   "targets": [
+    "st_1775"
+   ]
   },
   "1776": {
    "raw": "谍战",
-   "targets": []
+   "targets": [
+    "st_1776"
+   ]
   },
   "1777": {
    "raw": "蒸汽朋克",
-   "targets": []
+   "targets": [
+    "st_1777"
+   ]
   },
   "3796": {
    "raw": "小说改编",
-   "targets": []
+   "targets": [
+    "st_3796"
+   ]
   },
   "3798": {
    "raw": "横向滚屏",
-   "targets": []
+   "targets": [
+    "st_3798"
+   ]
   },
   "3799": {
    "raw": "视觉小说",
-   "targets": []
+   "targets": [
+    "st_3799"
+   ]
   },
   "3810": {
    "raw": "沙盒",
-   "targets": []
+   "targets": [
+    "st_3810"
+   ]
   },
   "3813": {
    "raw": "即时战术",
-   "targets": []
+   "targets": [
+    "st_3813"
+   ]
   },
   "3814": {
    "raw": "第三人称射击",
-   "targets": []
+   "targets": [
+    "st_3814"
+   ]
   },
   "3834": {
    "raw": "探索",
-   "targets": []
+   "targets": [
+    "st_3834"
+   ]
   },
   "3835": {
    "raw": "后末日",
-   "targets": []
+   "targets": [
+    "st_3835"
+   ]
   },
   "3839": {
    "raw": "第一人称",
-   "targets": []
+   "targets": [
+    "st_3839"
+   ]
   },
   "3841": {
    "raw": "本地合作",
-   "targets": []
+   "targets": [
+    "st_3841"
+   ]
   },
   "3843": {
    "raw": "在线合作",
-   "targets": []
+   "targets": [
+    "st_3843"
+   ]
   },
   "3854": {
    "raw": "故事架构丰富 ",
-   "targets": []
+   "targets": [
+    "st_3854"
+   ]
   },
   "3859": {
    "raw": "多人",
-   "targets": []
+   "targets": [
+    "st_3859"
+   ]
   },
   "3871": {
    "raw": "2D",
-   "targets": []
+   "targets": [
+    "st_3871"
+   ]
   },
   "3877": {
    "raw": "精确平台",
-   "targets": []
+   "targets": [
+    "st_3877"
+   ]
   },
   "3878": {
    "raw": "竞技",
-   "targets": []
+   "targets": [
+    "st_3878"
+   ]
   },
   "3916": {
    "raw": "老式",
-   "targets": []
+   "targets": [
+    "st_3916"
+   ]
   },
   "3920": {
    "raw": "烹饪",
@@ -2390,7 +2566,9 @@
   },
   "3934": {
    "raw": "沉浸式",
-   "targets": []
+   "targets": [
+    "st_3934"
+   ]
   },
   "3942": {
    "raw": "科幻",
@@ -2400,15 +2578,21 @@
   },
   "3952": {
    "raw": "哥特",
-   "targets": []
+   "targets": [
+    "st_3952"
+   ]
   },
   "3955": {
    "raw": "角色动作",
-   "targets": []
+   "targets": [
+    "st_3955"
+   ]
   },
   "3959": {
    "raw": "轻度 Rogue",
-   "targets": []
+   "targets": [
+    "st_3959"
+   ]
   },
   "3964": {
    "raw": "像素图形",
@@ -2418,11 +2602,15 @@
   },
   "3965": {
    "raw": "史诗级",
-   "targets": []
+   "targets": [
+    "st_3965"
+   ]
   },
   "3968": {
    "raw": "物理",
-   "targets": []
+   "targets": [
+    "st_3968"
+   ]
   },
   "3978": {
    "raw": "生存恐怖",
@@ -2438,23 +2626,33 @@
   },
   "3993": {
    "raw": "战斗",
-   "targets": []
+   "targets": [
+    "st_3993"
+   ]
   },
   "4004": {
    "raw": "复古",
-   "targets": []
+   "targets": [
+    "st_4004"
+   ]
   },
   "4026": {
    "raw": "低容错",
-   "targets": []
+   "targets": [
+    "st_4026"
+   ]
   },
   "4036": {
    "raw": "跑酷",
-   "targets": []
+   "targets": [
+    "st_4036"
+   ]
   },
   "4046": {
    "raw": "龙",
-   "targets": []
+   "targets": [
+    "st_4046"
+   ]
   },
   "4057": {
    "raw": "魔法",
@@ -2470,55 +2668,81 @@
   },
   "4085": {
    "raw": "动漫",
-   "targets": []
+   "targets": [
+    "st_4085"
+   ]
   },
   "4094": {
    "raw": "极简主义",
-   "targets": []
+   "targets": [
+    "st_4094"
+   ]
   },
   "4102": {
    "raw": "战斗竞速",
-   "targets": []
+   "targets": [
+    "st_4102"
+   ]
   },
   "4106": {
    "raw": "动作冒险",
-   "targets": []
+   "targets": [
+    "st_4106"
+   ]
   },
   "4115": {
    "raw": "赛博朋克",
-   "targets": []
+   "targets": [
+    "st_4115"
+   ]
   },
   "4136": {
    "raw": "欢乐",
-   "targets": []
+   "targets": [
+    "st_4136"
+   ]
   },
   "4137": {
    "raw": "超人类主义",
-   "targets": []
+   "targets": [
+    "st_4137"
+   ]
   },
   "4145": {
    "raw": "电影式",
-   "targets": []
+   "targets": [
+    "st_4145"
+   ]
   },
   "4150": {
    "raw": "二战",
-   "targets": []
+   "targets": [
+    "st_4150"
+   ]
   },
   "4155": {
    "raw": "职业导向",
-   "targets": []
+   "targets": [
+    "st_4155"
+   ]
   },
   "4158": {
    "raw": "清版动作",
-   "targets": []
+   "targets": [
+    "st_4158"
+   ]
   },
   "4161": {
    "raw": "即时",
-   "targets": []
+   "targets": [
+    "st_4161"
+   ]
   },
   "4166": {
    "raw": "氛围",
-   "targets": []
+   "targets": [
+    "st_4166"
+   ]
   },
   "4168": {
    "raw": "军事",
@@ -2528,23 +2752,33 @@
   },
   "4172": {
    "raw": "中世纪",
-   "targets": []
+   "targets": [
+    "st_4172"
+   ]
   },
   "4175": {
    "raw": "拟真",
-   "targets": []
+   "targets": [
+    "st_4175"
+   ]
   },
   "4182": {
    "raw": "单人",
-   "targets": []
+   "targets": [
+    "st_4182"
+   ]
   },
   "4184": {
    "raw": "棋类",
-   "targets": []
+   "targets": [
+    "st_4184"
+   ]
   },
   "4190": {
    "raw": "欲罢不能",
-   "targets": []
+   "targets": [
+    "st_4190"
+   ]
   },
   "4191": {
    "raw": "3D",
@@ -2554,119 +2788,177 @@
   },
   "4195": {
    "raw": "卡通风格",
-   "targets": []
+   "targets": [
+    "st_4195"
+   ]
   },
   "4202": {
    "raw": "贸易",
-   "targets": []
+   "targets": [
+    "st_4202"
+   ]
   },
   "4231": {
    "raw": "动作角色扮演",
-   "targets": []
+   "targets": [
+    "st_4231"
+   ]
   },
   "4234": {
    "raw": "短篇",
-   "targets": []
+   "targets": [
+    "st_4234"
+   ]
   },
   "4236": {
    "raw": "刷宝",
-   "targets": []
+   "targets": [
+    "st_4236"
+   ]
   },
   "4242": {
    "raw": "剧集",
-   "targets": []
+   "targets": [
+    "st_4242"
+   ]
   },
   "4252": {
    "raw": "风格化",
-   "targets": []
+   "targets": [
+    "st_4252"
+   ]
   },
   "4255": {
    "raw": "清版射击",
-   "targets": []
+   "targets": [
+    "st_4255"
+   ]
   },
   "4291": {
    "raw": "太空飞船",
-   "targets": []
+   "targets": [
+    "st_4291"
+   ]
   },
   "4295": {
    "raw": "未来",
-   "targets": []
+   "targets": [
+    "st_4295"
+   ]
   },
   "4305": {
    "raw": "彩色",
-   "targets": []
+   "targets": [
+    "st_4305"
+   ]
   },
   "4325": {
    "raw": "回合制战斗",
-   "targets": []
+   "targets": [
+    "st_4325"
+   ]
   },
   "4328": {
    "raw": "城市营造",
-   "targets": []
+   "targets": [
+    "st_4328"
+   ]
   },
   "4342": {
    "raw": "黑暗",
-   "targets": []
+   "targets": [
+    "st_4342"
+   ]
   },
   "4345": {
    "raw": "鲜血",
-   "targets": []
+   "targets": [
+    "st_4345"
+   ]
   },
   "4364": {
    "raw": "大战略",
-   "targets": []
+   "targets": [
+    "st_4364"
+   ]
   },
   "4400": {
    "raw": "抽象",
-   "targets": []
+   "targets": [
+    "st_4400"
+   ]
   },
   "4434": {
    "raw": "日系角色扮演",
-   "targets": []
+   "targets": [
+    "st_4434"
+   ]
   },
   "4474": {
    "raw": "电脑角色扮演",
-   "targets": []
+   "targets": [
+    "st_4474"
+   ]
   },
   "4486": {
    "raw": "自选历险体验",
-   "targets": []
+   "targets": [
+    "st_4486"
+   ]
   },
   "4508": {
    "raw": "合作战役",
-   "targets": []
+   "targets": [
+    "st_4508"
+   ]
   },
   "4520": {
    "raw": "农场管理",
-   "targets": []
+   "targets": [
+    "st_4520"
+   ]
   },
   "4535": {
    "raw": "矮人",
-   "targets": []
+   "targets": [
+    "st_4535"
+   ]
   },
   "4559": {
    "raw": "快速反应事件",
-   "targets": []
+   "targets": [
+    "st_4559"
+   ]
   },
   "4562": {
    "raw": "卡通",
-   "targets": []
+   "targets": [
+    "st_4562"
+   ]
   },
   "4598": {
    "raw": "架空历史",
-   "targets": []
+   "targets": [
+    "st_4598"
+   ]
   },
   "4604": {
    "raw": "黑暗奇幻",
-   "targets": []
+   "targets": [
+    "st_4604"
+   ]
   },
   "4608": {
    "raw": "剑术",
-   "targets": []
+   "targets": [
+    "st_4608"
+   ]
   },
   "4637": {
    "raw": "俯视射击",
-   "targets": []
+   "targets": [
+    "st_4637"
+   ]
   },
   "4667": {
    "raw": "暴力",
@@ -2676,173 +2968,251 @@
   },
   "4684": {
    "raw": "战争游戏",
-   "targets": []
+   "targets": [
+    "st_4684"
+   ]
   },
   "4695": {
    "raw": "经济",
-   "targets": []
+   "targets": [
+    "st_4695"
+   ]
   },
   "4711": {
    "raw": "重玩价值",
-   "targets": []
+   "targets": [
+    "st_4711"
+   ]
   },
   "4726": {
    "raw": "可爱",
-   "targets": []
+   "targets": [
+    "st_4726"
+   ]
   },
   "4736": {
    "raw": "2D 格斗",
-   "targets": []
+   "targets": [
+    "st_4736"
+   ]
   },
   "4747": {
    "raw": "角色自定义",
-   "targets": []
+   "targets": [
+    "st_4747"
+   ]
   },
   "4758": {
    "raw": "双摇杆射击",
-   "targets": []
+   "targets": [
+    "st_4758"
+   ]
   },
   "4777": {
    "raw": "华丽格斗",
-   "targets": []
+   "targets": [
+    "st_4777"
+   ]
   },
   "4791": {
    "raw": "俯视",
-   "targets": []
+   "targets": [
+    "st_4791"
+   ]
   },
   "4821": {
    "raw": "机甲",
-   "targets": []
+   "targets": [
+    "st_4821"
+   ]
   },
   "4835": {
    "raw": "六自由度",
-   "targets": []
+   "targets": [
+    "st_4835"
+   ]
   },
   "4840": {
    "raw": "4 人本地",
-   "targets": []
+   "targets": [
+    "st_4840"
+   ]
   },
   "4845": {
    "raw": "资本主义",
-   "targets": []
+   "targets": [
+    "st_4845"
+   ]
   },
   "4852": {
    "raw": "斯诺克",
-   "targets": []
+   "targets": [
+    "st_4852"
+   ]
   },
   "4878": {
    "raw": "谐仿",
-   "targets": []
+   "targets": [
+    "st_4878"
+   ]
   },
   "4885": {
    "raw": "弹幕射击",
-   "targets": []
+   "targets": [
+    "st_4885"
+   ]
   },
   "4947": {
    "raw": "爱情",
    "targets": [
-    "494"
+    "st_4947"
    ]
   },
   "4975": {
    "raw": "2.5D",
-   "targets": []
+   "targets": [
+    "st_4975"
+   ]
   },
   "4994": {
    "raw": "海战",
-   "targets": []
+   "targets": [
+    "st_4994"
+   ]
   },
   "5030": {
    "raw": "反乌托邦",
-   "targets": []
+   "targets": [
+    "st_5030"
+   ]
   },
   "5055": {
    "raw": "电竞",
-   "targets": []
+   "targets": [
+    "st_5055"
+   ]
   },
   "5125": {
    "raw": "程序生成",
-   "targets": []
+   "targets": [
+    "st_5125"
+   ]
   },
   "5154": {
    "raw": "竞分",
-   "targets": []
+   "targets": [
+    "st_5154"
+   ]
   },
   "5160": {
    "raw": "恐龙",
-   "targets": []
+   "targets": [
+    "st_5160"
+   ]
   },
   "5179": {
    "raw": "冷战",
-   "targets": []
+   "targets": [
+    "st_5179"
+   ]
   },
   "5186": {
    "raw": "心理",
-   "targets": []
+   "targets": [
+    "st_5186"
+   ]
   },
   "5230": {
    "raw": "续作",
-   "targets": []
+   "targets": [
+    "st_5230"
+   ]
   },
   "5300": {
    "raw": "上帝模拟",
-   "targets": []
+   "targets": [
+    "st_5300"
+   ]
   },
   "5348": {
    "raw": "模组",
-   "targets": []
+   "targets": [
+    "st_5348"
+   ]
   },
   "5350": {
    "raw": "阖家",
-   "targets": []
+   "targets": [
+    "st_5350"
+   ]
   },
   "5363": {
    "raw": "破坏",
-   "targets": []
+   "targets": [
+    "st_5363"
+   ]
   },
   "5372": {
    "raw": "阴谋",
-   "targets": []
+   "targets": [
+    "st_5372"
+   ]
   },
   "5379": {
    "raw": "2D 平台",
-   "targets": []
+   "targets": [
+    "st_5379"
+   ]
   },
   "5382": {
    "raw": "一战",
-   "targets": []
+   "targets": [
+    "st_5382"
+   ]
   },
   "5390": {
    "raw": "时间竞速",
-   "targets": []
+   "targets": [
+    "st_5390"
+   ]
   },
   "5395": {
    "raw": "3D 平台",
-   "targets": []
+   "targets": [
+    "st_5395"
+   ]
   },
   "5407": {
    "raw": "标杆测试",
-   "targets": []
+   "targets": null
   },
   "5411": {
    "raw": "唯美",
-   "targets": []
+   "targets": [
+    "st_5411"
+   ]
   },
   "5432": {
    "raw": "编程",
-   "targets": []
+   "targets": null
   },
   "5502": {
    "raw": "黑客",
-   "targets": []
+   "targets": [
+    "st_5502"
+   ]
   },
   "5537": {
    "raw": "平台解谜",
-   "targets": []
+   "targets": [
+    "st_5537"
+   ]
   },
   "5547": {
    "raw": "竞技场射击",
-   "targets": []
+   "targets": [
+    "st_5547"
+   ]
   },
   "5608": {
    "raw": "情感",
@@ -2852,23 +3222,33 @@
   },
   "5613": {
    "raw": "推理",
-   "targets": []
+   "targets": [
+    "st_5613"
+   ]
   },
   "5652": {
    "raw": "收集马拉松",
-   "targets": []
+   "targets": [
+    "st_5652"
+   ]
   },
   "5673": {
    "raw": "现代",
-   "targets": []
+   "targets": [
+    "st_5673"
+   ]
   },
   "5708": {
    "raw": "重制",
-   "targets": []
+   "targets": [
+    "st_5708"
+   ]
   },
   "5711": {
    "raw": "团队导向",
-   "targets": []
+   "targets": [
+    "st_5711"
+   ]
   },
   "5716": {
    "raw": "悬疑",
@@ -2878,131 +3258,187 @@
   },
   "5727": {
    "raw": "棒球",
-   "targets": []
+   "targets": [
+    "st_5727"
+   ]
   },
   "5752": {
    "raw": "机器人",
    "targets": [
-    "254"
+    "st_5752"
    ]
   },
   "5765": {
    "raw": "枪械改装",
-   "targets": []
+   "targets": [
+    "st_5765"
+   ]
   },
   "5794": {
    "raw": "科学",
-   "targets": []
+   "targets": [
+    "st_5794"
+   ]
   },
   "5796": {
    "raw": "子弹时间",
-   "targets": []
+   "targets": [
+    "st_5796"
+   ]
   },
   "5851": {
    "raw": "等角视角",
-   "targets": []
+   "targets": [
+    "st_5851"
+   ]
   },
   "5900": {
    "raw": "步行模拟",
-   "targets": []
+   "targets": [
+    "st_5900"
+   ]
   },
   "5914": {
    "raw": "网球",
-   "targets": []
+   "targets": [
+    "st_5914"
+   ]
   },
   "5923": {
    "raw": "黑色幽默",
-   "targets": []
+   "targets": [
+    "st_5923"
+   ]
   },
   "5941": {
    "raw": "重启",
-   "targets": []
+   "targets": [
+    "st_5941"
+   ]
   },
   "5981": {
    "raw": "采矿",
-   "targets": []
+   "targets": [
+    "st_5981"
+   ]
   },
   "6041": {
    "raw": "马匹",
-   "targets": []
+   "targets": [
+    "st_6041"
+   ]
   },
   "6052": {
    "raw": "黑色",
-   "targets": []
+   "targets": [
+    "st_6052"
+   ]
   },
   "6054": {
    "raw": "精灵",
    "targets": [
-    "235"
+    "st_6054"
    ]
   },
   "6129": {
    "raw": "逻辑",
-   "targets": []
+   "targets": [
+    "st_6129"
+   ]
   },
   "6214": {
    "raw": "鸟",
-   "targets": []
+   "targets": [
+    "st_6214"
+   ]
   },
   "6276": {
    "raw": "库存管理",
-   "targets": []
+   "targets": [
+    "st_6276"
+   ]
   },
   "6310": {
    "raw": "外交",
-   "targets": []
+   "targets": [
+    "st_6310"
+   ]
   },
   "6378": {
    "raw": "犯罪",
-   "targets": []
+   "targets": [
+    "st_6378"
+   ]
   },
   "6426": {
    "raw": "选择取向",
-   "targets": []
+   "targets": [
+    "st_6426"
+   ]
   },
   "6506": {
    "raw": "3D 格斗",
-   "targets": []
+   "targets": [
+    "st_6506"
+   ]
   },
   "6621": {
    "raw": "弹球",
-   "targets": []
+   "targets": [
+    "st_6621"
+   ]
   },
   "6625": {
    "raw": "时空操控",
-   "targets": []
+   "targets": [
+    "st_6625"
+   ]
   },
   "6650": {
    "raw": "裸露",
-   "targets": []
+   "targets": null
   },
   "6691": {
    "raw": "90 年代",
-   "targets": []
+   "targets": [
+    "st_6691"
+   ]
   },
   "6702": {
    "raw": "火星",
-   "targets": []
+   "targets": [
+    "st_6702"
+   ]
   },
   "6730": {
    "raw": "玩家对战环境",
-   "targets": []
+   "targets": [
+    "st_6730"
+   ]
   },
   "6815": {
    "raw": "手绘",
-   "targets": []
+   "targets": [
+    "st_6815"
+   ]
   },
   "6835": {
    "raw": "扑克",
-   "targets": []
+   "targets": [
+    "st_6835"
+   ]
   },
   "6869": {
    "raw": "非线性",
-   "targets": []
+   "targets": [
+    "st_6869"
+   ]
   },
   "6910": {
    "raw": "海军",
-   "targets": []
+   "targets": [
+    "st_6910"
+   ]
   },
   "6915": {
    "raw": "武术",
@@ -3012,27 +3448,39 @@
   },
   "6948": {
    "raw": "罗马",
-   "targets": []
+   "targets": [
+    "st_6948"
+   ]
   },
   "6971": {
    "raw": "多结局",
-   "targets": []
+   "targets": [
+    "st_6971"
+   ]
   },
   "7038": {
    "raw": "高尔夫",
-   "targets": []
+   "targets": [
+    "st_7038"
+   ]
   },
   "7107": {
    "raw": "即时含暂停",
-   "targets": []
+   "targets": [
+    "st_7107"
+   ]
   },
   "7108": {
    "raw": "社交聚会",
-   "targets": []
+   "targets": [
+    "st_7108"
+   ]
   },
   "7178": {
    "raw": "社交聚会游戏",
-   "targets": []
+   "targets": [
+    "st_7178"
+   ]
   },
   "7208": {
    "raw": "女性主角",
@@ -3042,167 +3490,237 @@
   },
   "7250": {
    "raw": "线性",
-   "targets": []
+   "targets": [
+    "st_7250"
+   ]
   },
   "7309": {
    "raw": "滑雪",
-   "targets": []
+   "targets": [
+    "st_7309"
+   ]
   },
   "7328": {
    "raw": "保龄球",
-   "targets": []
+   "targets": [
+    "st_7328"
+   ]
   },
   "7332": {
    "raw": "基地建设",
-   "targets": []
+   "targets": [
+    "st_7332"
+   ]
   },
   "7368": {
    "raw": "本地多人",
-   "targets": []
+   "targets": [
+    "st_7368"
+   ]
   },
   "7423": {
    "raw": "狙击手",
-   "targets": []
+   "targets": [
+    "st_7423"
+   ]
   },
   "7432": {
    "raw": "洛夫克拉夫特式",
-   "targets": []
+   "targets": [
+    "st_7432"
+   ]
   },
   "7481": {
    "raw": "控制器",
-   "targets": []
+   "targets": [
+    "st_7481"
+   ]
   },
   "7556": {
    "raw": "骰子",
-   "targets": []
+   "targets": [
+    "st_7556"
+   ]
   },
   "7569": {
    "raw": "网格导向动作",
-   "targets": []
+   "targets": [
+    "st_7569"
+   ]
   },
   "7622": {
    "raw": "越野",
-   "targets": []
+   "targets": [
+    "st_7622"
+   ]
   },
   "7702": {
    "raw": "叙事",
-   "targets": []
+   "targets": [
+    "st_7702"
+   ]
   },
   "7743": {
    "raw": "80 年代",
-   "targets": []
+   "targets": [
+    "st_7743"
+   ]
   },
   "7926": {
    "raw": "人工智能",
-   "targets": []
+   "targets": [
+    "st_7926"
+   ]
   },
   "7948": {
    "raw": "原声音轨",
-   "targets": []
+   "targets": [
+    "st_7948"
+   ]
   },
   "8013": {
    "raw": "软件",
-   "targets": []
+   "targets": null
   },
   "8075": {
    "raw": "TrackIR",
-   "targets": []
+   "targets": null
   },
   "8093": {
    "raw": "小游戏",
-   "targets": []
+   "targets": [
+    "st_8093"
+   ]
   },
   "8122": {
    "raw": "关卡编辑",
-   "targets": []
+   "targets": [
+    "st_8122"
+   ]
   },
   "8253": {
    "raw": "基于音乐的程序生成",
-   "targets": []
+   "targets": [
+    "st_8253"
+   ]
   },
   "8369": {
    "raw": "调查",
-   "targets": []
+   "targets": [
+    "st_8369"
+   ]
   },
   "8666": {
    "raw": "奔跑",
-   "targets": []
+   "targets": [
+    "st_8666"
+   ]
   },
   "8945": {
    "raw": "资源管理",
-   "targets": []
+   "targets": [
+    "st_8945"
+   ]
   },
   "9130": {
    "raw": "动漫色情",
-   "targets": []
+   "targets": null
   },
   "9157": {
    "raw": "水底",
-   "targets": []
+   "targets": [
+    "st_9157"
+   ]
   },
   "9204": {
    "raw": "沉浸式模拟",
-   "targets": []
+   "targets": [
+    "st_9204"
+   ]
   },
   "9271": {
    "raw": "集换式卡牌游戏",
-   "targets": []
+   "targets": [
+    "st_9271"
+   ]
   },
   "9541": {
    "raw": "恶魔",
    "targets": [
-    "237"
+    "st_9541"
    ]
   },
   "9551": {
    "raw": "恋爱模拟",
-   "targets": []
+   "targets": [
+    "st_9551"
+   ]
   },
   "9564": {
    "raw": "狩猎",
-   "targets": []
+   "targets": [
+    "st_9564"
+   ]
   },
   "9592": {
    "raw": "动态旁白",
-   "targets": []
+   "targets": [
+    "st_9592"
+   ]
   },
   "9626": {
    "raw": "动物",
    "targets": [
-    "454"
+    "st_9626"
    ]
   },
   "9803": {
    "raw": "雪",
-   "targets": []
+   "targets": [
+    "st_9803"
+   ]
   },
   "10235": {
    "raw": "生活模拟",
-   "targets": []
+   "targets": [
+    "st_10235"
+   ]
   },
   "10383": {
    "raw": "交通运输",
-   "targets": []
+   "targets": [
+    "st_10383"
+   ]
   },
   "10397": {
    "raw": "网络梗",
-   "targets": []
+   "targets": [
+    "st_10397"
+   ]
   },
   "10437": {
    "raw": "益智问答",
-   "targets": []
+   "targets": [
+    "st_10437"
+   ]
   },
   "10617": {
    "raw": "武士",
-   "targets": []
+   "targets": [
+    "st_10617"
+   ]
   },
   "10679": {
    "raw": "时空旅行",
-   "targets": []
+   "targets": [
+    "st_10679"
+   ]
   },
   "10695": {
    "raw": "团队角色扮演",
-   "targets": []
+   "targets": [
+    "st_10695"
+   ]
   },
   "10808": {
    "raw": "灵异",
@@ -3212,159 +3730,231 @@
   },
   "10816": {
    "raw": "分屏",
-   "targets": []
+   "targets": [
+    "st_10816"
+   ]
   },
   "11014": {
    "raw": "互动小说",
-   "targets": []
+   "targets": [
+    "st_11014"
+   ]
   },
   "11095": {
    "raw": "Boss Rush",
-   "targets": []
+   "targets": [
+    "st_11095"
+   ]
   },
   "11104": {
    "raw": "车辆作战",
-   "targets": []
+   "targets": [
+    "st_11104"
+   ]
   },
   "11123": {
    "raw": "仅鼠标",
-   "targets": []
+   "targets": null
   },
   "11333": {
    "raw": "恶人主角",
-   "targets": []
+   "targets": [
+    "st_11333"
+   ]
   },
   "11634": {
    "raw": "维京人",
-   "targets": []
+   "targets": [
+    "st_11634"
+   ]
   },
   "12057": {
    "raw": "教程",
-   "targets": []
+   "targets": [
+    "st_12057"
+   ]
   },
   "12095": {
    "raw": "色情内容",
-   "targets": []
+   "targets": null
   },
   "12190": {
    "raw": "拳击",
-   "targets": []
+   "targets": [
+    "st_12190"
+   ]
   },
   "12472": {
    "raw": "管理",
-   "targets": []
+   "targets": [
+    "st_12472"
+   ]
   },
   "12686": {
    "raw": "吸血鬼",
-   "targets": []
+   "targets": [
+    "st_12686"
+   ]
   },
   "13070": {
    "raw": "纸牌",
-   "targets": []
+   "targets": [
+    "st_13070"
+   ]
   },
   "13276": {
    "raw": "坦克",
-   "targets": []
+   "targets": [
+    "st_13276"
+   ]
   },
   "13382": {
    "raw": "射箭",
-   "targets": []
+   "targets": [
+    "st_13382"
+   ]
   },
   "13577": {
    "raw": "航海",
-   "targets": []
+   "targets": [
+    "st_13577"
+   ]
   },
   "13782": {
    "raw": "试验性",
-   "targets": []
+   "targets": [
+    "st_13782"
+   ]
   },
   "13906": {
    "raw": "游戏开发",
-   "targets": []
+   "targets": null
   },
   "14139": {
    "raw": "回合制战术",
-   "targets": []
+   "targets": [
+    "st_14139"
+   ]
   },
   "14720": {
    "raw": "怀旧",
-   "targets": []
+   "targets": [
+    "st_14720"
+   ]
   },
   "14906": {
    "raw": "蓄意操控困难",
-   "targets": []
+   "targets": [
+    "st_14906"
+   ]
   },
   "15045": {
    "raw": "飞行",
-   "targets": []
+   "targets": [
+    "st_15045"
+   ]
   },
   "15277": {
    "raw": "哲理",
-   "targets": []
+   "targets": [
+    "st_15277"
+   ]
   },
   "15564": {
    "raw": "钓鱼",
-   "targets": []
+   "targets": [
+    "st_15564"
+   ]
   },
   "15868": {
    "raw": "摩托车越野",
-   "targets": []
+   "targets": [
+    "st_15868"
+   ]
   },
   "15954": {
    "raw": "无声主角",
-   "targets": []
+   "targets": [
+    "st_15954"
+   ]
   },
   "16094": {
    "raw": "神话",
-   "targets": []
+   "targets": [
+    "st_16094"
+   ]
   },
   "16250": {
    "raw": "赌博",
-   "targets": []
+   "targets": [
+    "st_16250"
+   ]
   },
   "16598": {
    "raw": "太空模拟",
-   "targets": []
+   "targets": [
+    "st_16598"
+   ]
   },
   "16689": {
    "raw": "时间管理",
-   "targets": []
+   "targets": [
+    "st_16689"
+   ]
   },
   "17015": {
    "raw": "狼人",
-   "targets": []
+   "targets": [
+    "st_17015"
+   ]
   },
   "17305": {
    "raw": "策略角色扮演",
-   "targets": []
+   "targets": [
+    "st_17305"
+   ]
   },
   "17337": {
    "raw": "旅鼠",
-   "targets": []
+   "targets": [
+    "st_17337"
+   ]
   },
   "17389": {
    "raw": "桌上游戏",
-   "targets": []
+   "targets": [
+    "st_17389"
+   ]
   },
   "17770": {
    "raw": "异步多人",
-   "targets": []
+   "targets": [
+    "st_17770"
+   ]
   },
   "17894": {
    "raw": "猫",
-   "targets": []
+   "targets": [
+    "st_17894"
+   ]
   },
   "18594": {
    "raw": "全动态影像",
-   "targets": []
+   "targets": [
+    "st_18594"
+   ]
   },
   "19568": {
    "raw": "骑车",
-   "targets": []
+   "targets": [
+    "st_19568"
+   ]
   },
   "19780": {
    "raw": "潜水艇",
-   "targets": []
+   "targets": [
+    "st_19780"
+   ]
   },
   "19995": {
    "raw": "黑色喜剧",
@@ -3374,347 +3964,499 @@
   },
   "20486": {
    "raw": "狼",
-   "targets": []
+   "targets": [
+    "st_20486"
+   ]
   },
   "21006": {
    "raw": "地下",
-   "targets": []
+   "targets": [
+    "st_21006"
+   ]
   },
   "21635": {
    "raw": "语言学习",
-   "targets": []
+   "targets": null
   },
   "21725": {
    "raw": "战术角色扮演",
-   "targets": []
+   "targets": [
+    "st_21725"
+   ]
   },
   "21978": {
    "raw": "虚拟现实",
-   "targets": []
+   "targets": null
   },
   "22602": {
    "raw": "农业",
-   "targets": []
+   "targets": [
+    "st_22602"
+   ]
   },
   "22955": {
    "raw": "迷你高尔夫",
-   "targets": []
+   "targets": [
+    "st_22955"
+   ]
   },
   "23491": {
    "raw": "清洁",
-   "targets": []
+   "targets": [
+    "st_23491"
+   ]
   },
   "24003": {
    "raw": "文字游戏",
-   "targets": []
+   "targets": [
+    "st_24003"
+   ]
   },
   "25085": {
    "raw": "触控",
-   "targets": []
+   "targets": null
   },
   "25959": {
    "raw": "武侠",
-   "targets": []
+   "targets": [
+    "st_25959"
+   ]
   },
   "26921": {
    "raw": "政治模拟",
-   "targets": []
+   "targets": [
+    "st_26921"
+   ]
   },
   "27758": {
    "raw": "声控",
-   "targets": []
+   "targets": null
   },
   "28444": {
    "raw": "单板滑雪",
-   "targets": []
+   "targets": [
+    "st_28444"
+   ]
   },
   "29482": {
    "raw": "类魂系列",
-   "targets": []
+   "targets": [
+    "st_29482"
+   ]
   },
   "30358": {
    "raw": "自然",
-   "targets": []
+   "targets": [
+    "st_30358"
+   ]
   },
   "31275": {
    "raw": "基于文字",
-   "targets": []
+   "targets": [
+    "st_31275"
+   ]
   },
   "31579": {
    "raw": "少女游戏",
-   "targets": []
+   "targets": null
   },
   "32322": {
    "raw": "牌组构建",
-   "targets": []
+   "targets": [
+    "st_32322"
+   ]
   },
   "33572": {
    "raw": "麻将",
-   "targets": []
+   "targets": [
+    "st_33572"
+   ]
   },
   "35079": {
    "raw": "工作模拟",
-   "targets": []
+   "targets": [
+    "st_35079"
+   ]
   },
   "37376": {
    "raw": "下落方块",
-   "targets": []
+   "targets": [
+    "st_37376"
+   ]
   },
   "42089": {
    "raw": "突发惊吓",
-   "targets": []
+   "targets": [
+    "st_42089"
+   ]
   },
   "42152": {
    "raw": "对话丰富",
-   "targets": []
+   "targets": [
+    "st_42152"
+   ]
   },
   "42804": {
    "raw": "动作类 Rogue",
-   "targets": []
+   "targets": [
+    "st_42804"
+   ]
   },
   "44868": {
    "raw": "LGBTQ+",
-   "targets": []
+   "targets": [
+    "st_44868"
+   ]
   },
   "46348": {
    "raw": "动物园",
-   "targets": []
+   "targets": [
+    "st_46348"
+   ]
   },
   "47827": {
    "raw": "摔角",
-   "targets": []
+   "targets": [
+    "st_47827"
+   ]
   },
   "49213": {
    "raw": "英式橄榄球",
-   "targets": []
+   "targets": [
+    "st_49213"
+   ]
   },
   "52406": {
    "raw": "邪教",
-   "targets": []
+   "targets": [
+    "st_52406"
+   ]
   },
   "56690": {
    "raw": "轨道射击",
-   "targets": []
+   "targets": [
+    "st_56690"
+   ]
   },
   "61357": {
    "raw": "电子音乐",
-   "targets": []
+   "targets": [
+    "st_61357"
+   ]
   },
   "71389": {
    "raw": "拼字",
-   "targets": []
+   "targets": [
+    "st_71389"
+   ]
   },
   "87918": {
    "raw": "农场模拟",
-   "targets": []
+   "targets": [
+    "st_87918"
+   ]
   },
   "91114": {
    "raw": "商店管理",
-   "targets": []
+   "targets": [
+    "st_91114"
+   ]
   },
   "96359": {
    "raw": "滑行",
-   "targets": []
+   "targets": [
+    "st_96359"
+   ]
   },
   "97070": {
    "raw": "刺客",
-   "targets": []
+   "targets": [
+    "st_97070"
+   ]
   },
   "97376": {
    "raw": "温馨惬意",
-   "targets": []
+   "targets": [
+    "st_97376"
+   ]
   },
   "117648": {
    "raw": "8-bit 音乐",
-   "targets": []
+   "targets": [
+    "st_117648"
+   ]
   },
   "123332": {
    "raw": "自行车",
-   "targets": []
+   "targets": [
+    "st_123332"
+   ]
   },
   "129761": {
    "raw": "ATV",
-   "targets": []
+   "targets": [
+    "st_129761"
+   ]
   },
   "150626": {
    "raw": "游戏相关",
-   "targets": []
+   "targets": null
   },
   "158638": {
    "raw": "板球",
-   "targets": []
+   "targets": [
+    "st_158638"
+   ]
   },
   "176981": {
    "raw": "大逃杀",
-   "targets": []
+   "targets": [
+    "st_176981"
+   ]
   },
   "180368": {
    "raw": "信仰",
-   "targets": []
+   "targets": [
+    "st_180368"
+   ]
   },
   "189941": {
    "raw": "器乐",
-   "targets": []
+   "targets": [
+    "st_189941"
+   ]
   },
   "198631": {
    "raw": "不可思议迷宫",
-   "targets": []
+   "targets": [
+    "st_198631"
+   ]
   },
   "198913": {
    "raw": "摩托车",
-   "targets": []
+   "targets": [
+    "st_198913"
+   ]
   },
   "220585": {
    "raw": "殖民模拟",
-   "targets": []
+   "targets": [
+    "st_220585"
+   ]
   },
   "252854": {
    "raw": "自行车越野",
-   "targets": []
+   "targets": [
+    "st_252854"
+   ]
   },
   "255534": {
    "raw": "自动化",
-   "targets": []
+   "targets": [
+    "st_255534"
+   ]
   },
   "323922": {
    "raw": "无双",
-   "targets": []
+   "targets": [
+    "st_323922"
+   ]
   },
   "324176": {
    "raw": "冰球",
-   "targets": []
+   "targets": [
+    "st_324176"
+   ]
   },
   "337964": {
    "raw": "摇滚乐",
-   "targets": []
+   "targets": [
+    "st_337964"
+   ]
   },
   "353880": {
    "raw": "刷宝射击游戏",
-   "targets": []
+   "targets": [
+    "st_353880"
+   ]
   },
   "454187": {
    "raw": "传统类 Rogue",
-   "targets": []
+   "targets": [
+    "st_454187"
+   ]
   },
   "507423": {
    "raw": "狐狸",
-   "targets": []
+   "targets": [
+    "st_507423"
+   ]
   },
   "552282": {
    "raw": "治愈系",
-   "targets": []
+   "targets": [
+    "st_552282"
+   ]
   },
   "560542": {
    "raw": "增量",
-   "targets": []
+   "targets": [
+    "st_560542"
+   ]
   },
   "603297": {
    "raw": "硬件",
-   "targets": []
+   "targets": null
   },
   "615955": {
    "raw": "挂机游戏",
-   "targets": []
+   "targets": [
+    "st_615955"
+   ]
   },
   "620519": {
    "raw": "英雄射击",
-   "targets": []
+   "targets": [
+    "st_620519"
+   ]
   },
   "723991": {
    "raw": "逆弹幕射击",
-   "targets": []
+   "targets": [
+    "st_723991"
+   ]
   },
   "745697": {
    "raw": "社交推理",
-   "targets": []
+   "targets": [
+    "st_745697"
+   ]
   },
   "760247": {
    "raw": "仙侠",
-   "targets": []
+   "targets": [
+    "st_760247"
+   ]
   },
   "769306": {
    "raw": "密室逃脱",
-   "targets": []
+   "targets": [
+    "st_769306"
+   ]
   },
   "776177": {
    "raw": "360 全景视频",
-   "targets": []
+   "targets": null
   },
   "791774": {
    "raw": "卡牌战斗",
-   "targets": []
+   "targets": [
+    "st_791774"
+   ]
   },
   "847164": {
    "raw": "排球",
-   "targets": []
+   "targets": [
+    "st_847164"
+   ]
   },
   "856791": {
    "raw": "非对称 VR",
-   "targets": []
+   "targets": null
   },
   "889937": {
    "raw": "装饰",
-   "targets": []
+   "targets": [
+    "st_889937"
+   ]
   },
   "916648": {
    "raw": "生物收集",
-   "targets": []
+   "targets": [
+    "st_916648"
+   ]
   },
   "1023537": {
    "raw": "复古射击",
-   "targets": []
+   "targets": [
+    "st_1023537"
+   ]
   },
   "1084988": {
    "raw": "自走棋",
-   "targets": []
+   "targets": [
+    "st_1084988"
+   ]
   },
   "1091588": {
    "raw": "牌组构建式类 Rogue",
-   "targets": []
+   "targets": [
+    "st_1091588"
+   ]
   },
   "1100686": {
    "raw": "疫病爆发模拟",
-   "targets": []
+   "targets": [
+    "st_1100686"
+   ]
   },
   "1100687": {
    "raw": "汽车模拟",
-   "targets": []
+   "targets": [
+    "st_1100687"
+   ]
   },
   "1100688": {
    "raw": "医疗模拟",
-   "targets": []
+   "targets": [
+    "st_1100688"
+   ]
   },
   "1100689": {
    "raw": "开放世界生存制作",
-   "targets": []
+   "targets": [
+    "st_1100689"
+   ]
   },
   "1199779": {
    "raw": "撤离射击",
-   "targets": []
+   "targets": [
+    "st_1199779"
+   ]
   },
   "1220528": {
    "raw": "爱好模拟",
-   "targets": []
+   "targets": [
+    "st_1220528"
+   ]
   },
   "1239876": {
    "raw": "整理",
-   "targets": []
+   "targets": [
+    "st_1239876"
+   ]
   },
   "1254546": {
    "raw": "足球",
-   "targets": []
+   "targets": [
+    "st_1254546"
+   ]
   },
   "1254552": {
    "raw": "美式橄榄球",
-   "targets": []
+   "targets": [
+    "st_1254552"
+   ]
   },
   "1320952": {
    "raw": "桌面伴侣",
-   "targets": []
+   "targets": null
   },
   "1352486": {
    "raw": "水豚",
-   "targets": []
+   "targets": [
+    "st_1352486"
+   ]
   }
  }
 }
