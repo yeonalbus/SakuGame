@@ -50,6 +50,7 @@ impl Db {
             conn.execute("ALTER TABLE repositories ADD COLUMN cache_slot INTEGER", [])?;
         }
         ensure_v21_columns(&conn)?;
+        ensure_v9_columns(&conn)?;
         if !table_has_column(&conn, "games", "missing_resolved")? {
             conn.execute(
                 "ALTER TABLE games ADD COLUMN missing_resolved INTEGER NOT NULL DEFAULT 0",
@@ -141,7 +142,8 @@ impl Db {
 /// v6（v0.3.0）：追加 game_metadata（在线元数据），默认初始化网络设置。
 /// v7：games 追加 missing_resolved（失效弹窗「已找回」划线标记）。
 /// v8（v0.4.0）：game_metadata 追加 raw_tags_json；存量 tags_json 一次性归一化为词表 genre_id。
-pub const SCHEMA_VERSION: i32 = 8;
+/// v9（v0.5.0）：game_versions 追加 play_count / play_duration_secs（游玩次数与累计时长）。
+pub const SCHEMA_VERSION: i32 = 9;
 
 /// 仓库根级目录排除名单默认值（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）
 pub const DEFAULT_ROOT_EXCLUDED_DIRS: &str = r##"["#recycle","@eaDir","#snapshot","$RECYCLE.BIN","System Volume Information","lost+found",".Trash*",".DS_Store"]"##;
@@ -509,6 +511,25 @@ fn ensure_v21_columns(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// v8 → v9 补列：`game_versions.play_count / play_duration_secs`（游玩次数 / 累计时长，秒）。
+///
+/// 走列探测 + ALTER，新库老库共用一条幂等路径；既有行默认补 0，历史统计不会被清空。
+fn ensure_v9_columns(conn: &Connection) -> AppResult<()> {
+    let adds: [(&str, &str); 2] = [
+        ("game_versions", "play_count"),
+        ("game_versions", "play_duration_secs"),
+    ];
+    for (table, column) in adds {
+        if !table_has_column(conn, table, column)? {
+            conn.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"),
+                [],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// 给缺 UUID 的历史行补 UUID v4（v2.1 首次启动时一次性完成）
 fn backfill_v21_uuids(conn: &Connection) -> AppResult<()> {
     for (table, column) in [("games", "game_uuid"), ("game_versions", "version_uuid")] {
@@ -616,7 +637,7 @@ mod tests {
         let (db, dir) = temp_db("meta");
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("8")
+            Some("9")
         );
         db.with(|c| {
             assert!(table_has_column(c, "games", "missing_resolved")?);
@@ -683,11 +704,91 @@ mod tests {
             Some("1")
         );
 
-        // 二次打开：标记已写入，不重复迁移；schema_version 已升到 8
+        // 二次打开：标记已写入，不重复迁移；schema_version 已升到 9
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("8")
+            Some("9")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v8 旧库（game_versions 无 play_count / play_duration_secs）
+    /// → v9 迁移：补两列、默认 0、既有行与数据不丢、二次打开幂等
+    #[test]
+    fn migrate_v8_adds_play_columns() {
+        let dir = std::env::temp_dir().join(format!("sakugame_db_v8_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v8.db");
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+                 CREATE TABLE repositories(id INTEGER PRIMARY KEY, name TEXT, share_name TEXT,
+                    relative_root TEXT, active_locator TEXT, created_at TEXT, last_scan_at TEXT,
+                    is_offline INTEGER NOT NULL DEFAULT 0, cache_slot INTEGER);
+                 CREATE TABLE games(id INTEGER PRIMARY KEY, repository_id INTEGER,
+                    relative_path TEXT, layout TEXT, display_name TEXT, game_code TEXT,
+                    cover_path TEXT, size_bytes INTEGER, selected_version_id INTEGER,
+                    status TEXT, created_at TEXT, updated_at TEXT,
+                    missing_resolved INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE game_versions(
+                    id INTEGER PRIMARY KEY, game_id INTEGER, relative_path TEXT,
+                    version_label TEXT, display_name TEXT, note TEXT, game_type TEXT,
+                    size_bytes INTEGER, source TEXT, status TEXT, created_at TEXT,
+                    updated_at TEXT, version_uuid TEXT, last_known_path TEXT,
+                    anchor_hash TEXT, user_path TEXT);
+                 INSERT INTO repositories(id,name,relative_root,created_at) VALUES(1,'R','','x');
+                 INSERT INTO games(id,repository_id,relative_path,layout,display_name,size_bytes,
+                    status,created_at,updated_at) VALUES(1,1,'G','standard','G',0,'ok','x','x');
+                 INSERT INTO game_versions(id,game_id,relative_path,version_label,display_name,
+                    game_type,size_bytes,source,status,created_at,updated_at)
+                    VALUES(1,1,'G/Ver','Ver','Ver','folder',0,'scan','ok','x','x');",
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        db.with(|c| {
+            assert!(table_has_column(c, "game_versions", "play_count")?);
+            assert!(table_has_column(c, "game_versions", "play_duration_secs")?);
+            let (count, secs): (i64, i64) = c.query_row(
+                "SELECT play_count, play_duration_secs FROM game_versions WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!((count, secs), (0, 0), "历史行默认补 0");
+            let n: i64 = c.query_row("SELECT COUNT(*) FROM game_versions", [], |r| r.get(0))?;
+            assert_eq!(n, 1, "既有行不得丢失");
+            Ok(())
+        })
+        .unwrap();
+
+        // 二次打开：列已存在，不重复 ALTER；统计值原样保留
+        db.with(|c| {
+            c.execute(
+                "UPDATE game_versions SET play_count=7, play_duration_secs=1234 WHERE id=1",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let db2 = Db::open(&path).unwrap();
+        db2.with(|c| {
+            let (count, secs): (i64, i64) = c.query_row(
+                "SELECT play_count, play_duration_secs FROM game_versions WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!((count, secs), (7, 1234));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            db2.get_setting("schema_version").unwrap().as_deref(),
+            Some("9")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

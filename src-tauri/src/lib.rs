@@ -9,17 +9,18 @@ pub mod error;
 pub mod locator;
 pub mod metadata;
 pub mod models;
+pub mod play_monitor;
 pub mod plugins;
 pub mod scanner;
 pub mod state;
 pub mod store;
 pub mod transfer;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -36,6 +37,11 @@ pub fn run() {
             // v0.4.0：扫描 SakuPlugin/ 并重建激活词表 / 数据源注册表（失败不阻断启动）
             let _ = plugins::scan(&db);
             let state = state::AppState::new(db);
+            // v0.5.0：注入 play://state 事件出口并启动游玩监控 supervisor（无会话时休眠）
+            let play_app = app.handle().clone();
+            state.play.attach(std::sync::Arc::new(move |ev| {
+                let _ = play_app.emit(play_monitor::EVENT_STATE, ev);
+            }));
             let engine = state.transfer.clone();
             app.manage(state);
             transfer::spawn_scheduler(engine, app.handle().clone());
@@ -51,6 +57,7 @@ pub fn run() {
             commands::get_game,
             commands::update_game,
             commands::update_version,
+            commands::update_version_play_stats,
             commands::set_selected_version,
             commands::set_selected_executable,
             commands::list_executable_candidates,
@@ -117,6 +124,15 @@ pub fn run() {
             commands::get_active_providers,
             commands::get_plugin_logs,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        // v0.5.0：退出钩子 —— 游玩中会话的剩余增量必须在退出前 flush 落库
+        if let tauri::RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<state::AppState>() {
+                state.play.flush_all_on_exit();
+            }
+        }
+    });
 }

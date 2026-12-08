@@ -951,6 +951,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// v0.5.0 v9：游玩次数 / 累计时长挂在 game_versions 上，重扫与换启动项都不得覆写
+    #[test]
+    fn rescan_preserves_play_stats() {
+        let (db, dir) = temp_db("play_stats");
+        let repo = seed_repo(&db);
+
+        apply_report(&db, repo, &[standard_game("M", &["Ver1.0"])], true).unwrap();
+        db.with(|c| {
+            c.execute(
+                "UPDATE game_versions SET play_count=233, play_duration_secs=242583 WHERE id=1",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 全库重扫（含 size 变化）：原值保留
+        apply_report(&db, repo, &[standard_game("M", &["Ver1.0"])], true).unwrap();
+        let (count, secs): (i64, i64) = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT play_count, play_duration_secs FROM game_versions WHERE id=1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!((count, secs), (233, 242583), "重扫不得覆写游玩统计");
+
+        // 单档案重扫 + 增量跳过（锚点一致）同样保留
+        let entry = standard_game("M", &["Ver1.0"]);
+        apply_single(&db, 1, &entry).unwrap();
+        let mut skipped = entry.clone();
+        skipped.versions[0].skipped = true;
+        apply_single(&db, 1, &skipped).unwrap();
+        let after: (i64, i64) = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT play_count, play_duration_secs FROM game_versions WHERE id=1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(after, (233, 242583), "单档案重扫 / 增量跳过都不得覆写游玩统计");
+
+        // 更换启动项（候选换名 + 改选）不影响统计
+        let mut renamed = standard_game("M", &["Ver1.0"]);
+        renamed.versions[0].executables[0].relative_path = "M/Ver1.0/launcher.exe".into();
+        renamed.versions[0].executables[0].file_name = "launcher.exe".into();
+        apply_single(&db, 1, &renamed).unwrap();
+        db.with(|c| {
+            c.execute(
+                "UPDATE game_version_executables SET is_selected=1 WHERE version_id=1",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let after: (i64, i64) = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT play_count, play_duration_secs FROM game_versions WHERE id=1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(after, (233, 242583));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 游戏目录被删除后复扫：游戏与非手动版本一并标 missing；放回后复扫恢复 ok 并清除 missing_resolved
     #[test]
     fn missing_game_cascades_to_versions_and_resets_resolved_on_restore() {

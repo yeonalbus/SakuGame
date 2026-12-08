@@ -80,6 +80,16 @@ pub enum AppError {
     #[error("启动失败: {0}")]
     LaunchFailed(String),
 
+    // ---- v0.5.0：游玩次数 / 时长 ----
+    #[error("该版本正在启动或游玩中，无法重复启动")]
+    LaunchBusy,
+
+    #[error("该版本正在启动或游玩中，无法移出缓存")]
+    CacheRemoveWhilePlaying,
+
+    #[error("该版本正在启动或游玩中，游玩次数与时长暂不可编辑")]
+    PlayStatsLocked,
+
     // ---- v2.1：变更组 / 锚点 ----
     #[error("该任务不在待确认状态，无法确认回写（{0}）")]
     WritebackNotConfirmable(String),
@@ -131,6 +141,9 @@ impl Serialize for AppError {
             AppError::CachePathLocked => "cache_path_locked",
             AppError::LaunchNoExecutable => "launch_no_executable",
             AppError::LaunchFailed(_) => "launch_failed",
+            AppError::LaunchBusy => "launch_busy",
+            AppError::CacheRemoveWhilePlaying => "cache_remove_while_playing",
+            AppError::PlayStatsLocked => "play_stats_locked",
             AppError::WritebackNotConfirmable(_) => "writeback_not_confirmable",
             AppError::UserPathInvalid(_) => "user_path_invalid",
             AppError::AnchorUnresolved(_) => "anchor_unresolved",

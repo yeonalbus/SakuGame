@@ -25,6 +25,7 @@ use crate::models::{
     RepositoryRow, ScanPhase, ScanProgress, ScanScope, ScanSummary, SearchHint, TransferPreflight,
     TransferTaskView, UnblockOutcome, VersionState, VideoAvailability, WritebackCandidates,
 };
+use crate::play_monitor;
 use crate::scanner::{self, ScanConfig, ScanControl};
 use crate::state::{ActiveScan, AppState, ScanSlot};
 use crate::store;
@@ -347,6 +348,31 @@ pub fn update_version(
                 Db::now(),
                 version_id
             ],
+        )?;
+        if affected == 0 {
+            return Err(AppError::VersionNotFound(version_id));
+        }
+        Ok(())
+    })
+}
+
+/// v0.5.0：手动编辑版本的游玩次数与累计时长
+///
+/// 版本处于「启动中 / 游玩中」时拒绝，避免手动保存与后台计时互相覆写。
+#[tauri::command]
+pub fn update_version_play_stats(
+    state: State<'_, AppState>,
+    version_id: i64,
+    play_count: i64,
+    play_duration_secs: i64,
+) -> AppResult<()> {
+    play_monitor::validate_play_stats(play_count, play_duration_secs)?;
+    state.play.ensure_stats_editable(version_id)?;
+    state.db.with(|conn| {
+        let affected = conn.execute(
+            "UPDATE game_versions SET play_count=?1, play_duration_secs=?2, updated_at=?3
+              WHERE id=?4",
+            params![play_count, play_duration_secs, Db::now(), version_id],
         )?;
         if affected == 0 {
             return Err(AppError::VersionNotFound(version_id));
@@ -1529,7 +1555,8 @@ pub(crate) fn parse_release_year(raw: Option<&str>) -> Option<i32> {
 fn load_versions(conn: &Connection, game_id: i64) -> AppResult<Vec<GameVersionRow>> {
     let mut stmt = conn.prepare(
         "SELECT id, game_id, relative_path, version_label, display_name, note, game_type,
-                size_bytes, source, status, updated_at, user_path
+                size_bytes, source, status, updated_at, user_path,
+                play_count, play_duration_secs
          FROM game_versions WHERE game_id=?1 AND status='ok'
          ORDER BY version_label COLLATE NOCASE ASC",
     )?;
@@ -1548,6 +1575,8 @@ fn load_versions(conn: &Connection, game_id: i64) -> AppResult<Vec<GameVersionRo
                 status: r.get(9)?,
                 updated_at: r.get(10)?,
                 user_path: r.get(11)?,
+                play_count: r.get(12)?,
+                play_duration_secs: r.get(13)?,
                 executables: Vec::new(),
             })
         })?
@@ -1923,6 +1952,8 @@ pub fn remove_cache(state: State<'_, AppState>, version_id: i64) -> AppResult<()
 /// 启动回写流程：建 writeback 任务 → 调度器执行检测 → 停在 `waiting_confirm`
 #[tauri::command]
 pub fn start_writeback(state: State<'_, AppState>, version_id: i64) -> AppResult<i64> {
+    // v0.5.0：游玩中（starting / playing）不允移出缓存，避免边玩边删缓存或触发回写
+    state.play.ensure_cache_removable(version_id)?;
     transfer::start_writeback(&state.transfer, version_id)
 }
 
@@ -2057,6 +2088,7 @@ pub fn get_version_states(
             cached: cache.as_deref() == Some("ok"),
             cache_missing: cache.as_deref() == Some("missing"),
             task: task_id.and_then(|t| transfer::task_view(db, t)),
+            play_status: state.play.status(vid),
         });
     }
     Ok(out)
@@ -2072,6 +2104,8 @@ pub fn get_version_states(
 pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
     let db = &state.db;
     let version_id = selected_version_id(db, game_id)?.ok_or(AppError::LaunchNoExecutable)?;
+    // v0.5.0：同一版本处于 starting / playing 时拦截重复启动
+    state.play.ensure_launchable(version_id)?;
 
     let exe_rel: Option<String> = db.with(|conn| {
         Ok(conn
@@ -2120,6 +2154,8 @@ pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
+    // v0.5.0：版本缓存目录 = 进程判活的前缀基准（小写 + 尾部 `\`，在监控器里规范化）
+    let version_root = cache::join_rel(&pool, &dest_rel);
     let dir = exe_abs.parent().map(|p| p.to_path_buf()).unwrap_or(pool);
 
     // 0.3.0：按扩展名分派启动方式
@@ -2138,6 +2174,8 @@ pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
         _ => std::process::Command::new("explorer").arg(&abs_str).spawn(),
     };
     spawned.map_err(|e| AppError::LaunchFailed(e.to_string()))?;
+    // 拉起成功 → 注册游玩会话（starting 态，前端按钮立刻变「启动中...」）
+    state.play.start(version_id, &version_root);
     Ok(())
 }
 

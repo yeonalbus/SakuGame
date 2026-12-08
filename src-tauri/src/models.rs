@@ -416,6 +416,12 @@ pub struct GameVersionRow {
     pub status: String,
     /// v2.1：用户目录绝对路径（SakuAlter/UD 追踪目标）；None = 未配置
     pub user_path: Option<String>,
+    /// v0.5.0：累计游玩次数（单次会话时长 > 30s 才 +1）
+    #[serde(default)]
+    pub play_count: i64,
+    /// v0.5.0：累计游玩时长（秒；≤ 30s 的会话只加时长不加次数）
+    #[serde(default)]
+    pub play_duration_secs: i64,
     pub executables: Vec<ExecutableRow>,
     pub updated_at: String,
 }
@@ -629,6 +635,18 @@ pub struct VersionState {
     pub cache_missing: bool,
     /// 当前任务（排队/搬运/暂停/出错/回写检测中…）
     pub task: Option<TransferTaskView>,
+    /// v0.5.0：游玩状态机（`idle` / `starting` / `playing`）
+    pub play_status: String,
+}
+
+/// v0.5.0：`play://state` 事件负载（状态变化才推送）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayStateEvent {
+    pub version_id: i64,
+    /// `idle` / `starting` / `playing`
+    pub play_status: String,
+    /// 仅结束类事件带原因：`timeout`（45s 内未扫到进程）
+    pub reason: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
