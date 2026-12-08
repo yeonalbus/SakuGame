@@ -90,10 +90,13 @@ const genreMeta = new Map<string, { name: string; extra: boolean }>(
   ]),
 );
 
-/** 库里 tags 统一存 `genre_id`；展示时渲染为中文原名（女性向 extra 不展示，未知 id 原样兜底） */
+/** 库里 tags 统一存词表 id；展示时渲染为中文原名（未知 / 已迁出扩展插槽的 id 不展示） */
 const displayTags = computed(() =>
   (meta.value?.tags ?? [])
-    .filter((id) => !genreMeta.get(id)?.extra)
+    .filter((id) => {
+      const g = genreMeta.get(id);
+      return Boolean(g) && !g.extra;
+    })
     .map((id) => genreMeta.get(id)?.name ?? id),
 );
 
