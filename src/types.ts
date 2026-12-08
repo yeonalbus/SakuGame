@@ -308,7 +308,7 @@ export interface AlterSummary {
 
 export type ViewKey = "home" | "transfer" | "settings" | "detail";
 
-// ---- v0.3.0：DLsite 在线元数据 & 网络配置 ----
+// ---- v0.3.0：在线元数据 & 网络配置 ----
 
 export interface NetworkConfig {
   proxy_mode: "manual" | "system" | string;
@@ -325,13 +325,13 @@ export interface MetadataSearchItem {
   work_type: string | null;
   thumb_url: string | null;
   intro: string | null;
-  /** 数据源：dlsite | steam | fanza_dl | fanza_mono */
+  /** 数据源：内置 steam 或插件数据源 id（如插件数据源 id） */
   source: string;
 }
 
 /** v0.4.0：打开「下载在线元数据」弹窗时的标识层自动识别结果（规格 L3.1） */
 export interface SearchHint {
-  /** steam | dlsite | fanza；未命中编号时为 null */
+  /** 命中的数据源 id（steam 或插件数据源）；未命中编号时为 null */
   suggested_source: string | null;
   /** 精确编号（命中时）或清洗后的游戏名 */
   query: string;
@@ -367,7 +367,7 @@ export interface MetadataVideoAsset {
   url: string;
   local_path: string | null;
   title: string | null;
-  /** 视频封面缩略图（Chobit 官方 / 未来 Steam、DMM；老数据为 null） */
+  /** 视频封面缩略图（未来多源复用；老数据为 null） */
   thumb_url?: string | null;
   /** 视频封面缩略图本地缓存（随元数据下载，不受「下载视频」开关控制） */
   thumb_local?: string | null;
@@ -385,9 +385,9 @@ export interface GameMetadata {
   maker_id: string | null;
   release_date: string | null;
   rating: number | null;
-  /** 标签 ID 数组（DLsite 原 3 位 `genre_id` 如 "326"，或 Steam 通用词 `st_<tagid>` 如 "st_1628"），展示时经词表渲染为中文原名 */
+  /** 标签 ID 数组（历史 3 位数字 id 如 "326"，或 Steam 通用词 `st_<tagid>` 如 "st_1628"），展示时经词表渲染为中文原名 */
   tags: string[];
-  /** 平台原始标签（只读；Steam / FANZA 未命中 DLsite 词表的玩法词），不进编辑补丁 */
+  /** 平台原始标签（只读；未命中统一词表的零散平台词），不进编辑补丁 */
   raw_tags: string[];
   creators: MetadataCreators;
   details: MetadataDetailSection[];

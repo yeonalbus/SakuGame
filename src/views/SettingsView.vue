@@ -281,7 +281,7 @@ const warningTotal = computed(() => {
   return w.root_loose_files + w.truncated_with_version_dirs + w.enum_failed + w.anchor_failed;
 });
 
-/** 黑名单收纳层：以档案为顶层折叠显示（"RJ123/" 仅作视觉归纳，不承担功能） */
+/** 黑名单收纳层：以档案为顶层折叠显示（"ABC/" 仅作视觉归纳，不承担功能） */
 interface BlockGroup {
   key: string;
   firstAt: string;
@@ -593,7 +593,7 @@ onUnmounted(() => {
             <span class="faint">
               {{
                 proxyMode === "manual"
-                  ? "默认 127.0.0.1:7897；用于 DLsite 元数据与媒体资源请求"
+                  ? "默认 127.0.0.1:7897；用于在线元数据与媒体资源请求"
                   : "自动调用系统现有代理（适用于已开启 VPN 软件但未开 TUN 模式的环境）"
               }}
             </span>

@@ -4,7 +4,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, errorText, formatBytes } from "../api";
 import { askConfirm } from "../confirm";
-import catalog from "../../shared/catalog/dlsite_catalog.json";
+import catalog from "../../shared/catalog/catalog.json";
 import type {
   ActiveGroupInfo,
   AlterSummary,
@@ -1605,7 +1605,7 @@ async function requestClose() {
                     <input
                       v-model="newDraft.relPath"
                       class="mono"
-                      placeholder="例如 RJ01522194/ExtraPatch"
+                      placeholder="例如 ABC00000001/ExtraPatch"
                     />
                     <button :disabled="newDraft.scanning" @click="scanNewDraft">
                       {{ newDraft.scanning ? "扫描中…" : "扫描启动项" }}
@@ -1683,7 +1683,7 @@ async function requestClose() {
           <div class="earc-grid2">
             <div>
               <label class="earc-label">作品编号</label>
-              <input v-model="metaDraft.workno" class="mono" placeholder="例如 RJ01522194" />
+              <input v-model="metaDraft.workno" class="mono" placeholder="例如 ABC00000001" />
             </div>
             <div>
               <label class="earc-label">作品标题</label>
@@ -1693,7 +1693,7 @@ async function requestClose() {
             <div>
               <label class="earc-label">
                 <span>作品类型</span>
-                <span class="earc-label-sub">DLsite 规范 25 选 1</span>
+                <span class="earc-label-sub">官方规范 25 选 1</span>
               </label>
               <select v-model="metaDraft.workType">
                 <option value="">未设置</option>
@@ -1737,7 +1737,7 @@ async function requestClose() {
                     <div class="tag-pop-search-box">
                       <input
                         v-model="tagSearch"
-                        placeholder="搜索标签名 / 别名（如 魂类、像素、回合制、洗脑）"
+                        placeholder="搜索标签名 / 别名（如 魂类、像素、回合制、科幻）"
                         autocomplete="off"
                       />
                       <button

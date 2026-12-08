@@ -148,14 +148,10 @@ export const api = {
   // ---- 在线元数据 & 网络（v0.3.0）----
   getNetworkConfig: () => invoke<NetworkConfig>("get_network_config"),
   setNetworkConfig: (config: NetworkConfig) => invoke<void>("set_network_config", { config }),
-  searchDlsiteMetadata: (keyword: string) =>
-    invoke<MetadataSearchItem[]>("search_dlsite_metadata", { keyword }),
-  /** v0.4.0：多源搜索（source = dlsite | steam | fanza） */
+  /** v0.4.0：多源搜索（source = 内置 steam 或插件数据源 id） */
   searchMetadata: (source: string, keyword: string) =>
     invoke<MetadataSearchItem[]>("search_metadata", { source, keyword }),
-  fetchDlsiteMetadata: (gameId: number, workno: string) =>
-    invoke<MetadataFetchOutcome>("fetch_dlsite_metadata", { gameId, workno }),
-  /** v0.4.0：多源抓取（source = dlsite | steam | fanza_dl | fanza_mono） */
+  /** v0.4.0：多源抓取（source = 内置 steam 或插件数据源 id） */
   fetchMetadata: (gameId: number, source: string, workno: string, forceOverwrite = false) =>
     invoke<MetadataFetchOutcome>("fetch_metadata", {
       gameId,

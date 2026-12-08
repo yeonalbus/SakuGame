@@ -33,16 +33,8 @@ interface SourceOption {
   idPatterns: string[];
 }
 
-/** 内置数据源（Phase D2 移除 DLsite / FANZA 后仅保留 Steam） */
+/** 内置数据源：仅 Steam；其他数据源由已启用扩展插件提供（规格 §2.4） */
 const BUILTIN_SOURCES: SourceOption[] = [
-  {
-    id: "dlsite",
-    label: "DLsite",
-    builtin: true,
-    subSources: [],
-    urlPatterns: [],
-    idPatterns: [],
-  },
   {
     id: "steam",
     label: "Steam",
@@ -51,28 +43,17 @@ const BUILTIN_SOURCES: SourceOption[] = [
     urlPatterns: [],
     idPatterns: [],
   },
-  {
-    id: "fanza",
-    label: "FANZA",
-    builtin: true,
-    subSources: [
-      { id: "fanza_dl", badge: "DL" },
-      { id: "fanza_mono", badge: "通販" },
-    ],
-    urlPatterns: [],
-    idPatterns: [],
-  },
 ];
 
 const phase = ref<DialogPhase>("search");
-const source = ref<string>("dlsite");
+const source = ref<string>("steam");
 const sources = ref<SourceOption[]>([...BUILTIN_SOURCES]);
 const keyword = ref("");
 const searching = ref(false);
 const searchState = ref<"idle" | "results" | "empty" | "error">("idle");
 const searchError = ref("");
 const results = ref<MetadataSearchItem[]>([]);
-/** 子源筛选：`all` 或具体子源 id（内置 FANZA 的 DL / 通販 或插件 sub_sources） */
+/** 子源筛选：`all` 或具体子源 id（插件 sub_sources） */
 const subFilter = ref<string>("all");
 
 // Loading 态
@@ -111,7 +92,7 @@ async function loadPluginSources() {
     sources.value = [...BUILTIN_SOURCES];
   }
   if (!sources.value.some((s) => s.id === source.value)) {
-    source.value = sources.value[0]?.id ?? "dlsite";
+    source.value = sources.value[0]?.id ?? "steam";
   }
 }
 
@@ -130,16 +111,9 @@ function badgeOf(item: MetadataSearchItem): string {
   return "";
 }
 
-/** 从粘贴内容识别数据源（规格 L3.2；插件 providers 的 url_patterns / id_patterns 动态匹配） */
+/** 从粘贴内容识别数据源（规格 L3.2；内置仅 Steam 链接，插件源由 url_patterns / id_patterns 动态匹配） */
 function detectSourceFromInput(text: string): string | null {
   if (/store\.steampowered\.com\/app\/\d+/.test(text)) return "steam";
-  if (/dlsite\.com\/.*product_id\/(?:RJ|VJ|BJ)\d+/i.test(text)) return "dlsite";
-  if (
-    /dlsoft\.dmm\.co\.jp\/detail\//.test(text) ||
-    /dmm\.co\.jp\/mono\/pcgame\/.*cid=/.test(text)
-  ) {
-    return "fanza";
-  }
   for (const s of sources.value) {
     if (s.builtin) continue;
     for (const pattern of [...s.urlPatterns, ...s.idPatterns]) {
@@ -259,7 +233,7 @@ async function pickResult(item: MetadataSearchItem) {
 
   try {
     let outcome = await api.fetchMetadata(props.gameId, item.source, item.workno, false);
-    // 跨主源（dlsite / steam / fanza 之间切换）：后端返回 needs_overwrite，确认后整条覆盖
+    // 跨主源（Steam 与插件数据源之间切换）：后端返回 needs_overwrite，确认后整条覆盖
     if (outcome.status === "needs_overwrite") {
       const ok = await askConfirm(
         "切换数据源将整条覆盖在线元数据",
@@ -429,14 +403,8 @@ async function cancelConflict() {
         <div class="meta-results-box">
           <div v-if="searching" class="meta-empty-tip">正在检索 {{ activeSource.label }}...</div>
           <div v-else-if="searchState === 'idle'" class="meta-empty-tip">
-            <template v-if="source === 'dlsite'">
-              输入 DLsite 作品编号（如 RJ01452332 / VJ011095）、作品链接或游戏关键词开始检索
-            </template>
-            <template v-else-if="source === 'steam'">
+            <template v-if="source === 'steam'">
               输入 Steam AppID（如 4419990）、商店链接或游戏关键词开始检索
-            </template>
-            <template v-else-if="source === 'fanza'">
-              输入 FANZA CID（如 akbs_0126）、详情链接或作品关键词开始检索（DL 版与通販版会同时搜索）
             </template>
             <template v-else>
               输入作品编号、链接或关键词开始检索（数据源：{{ activeSource.label }}）
@@ -467,7 +435,6 @@ async function cancelConflict() {
                   <span
                     v-if="badgeOf(item)"
                     class="meta-badge"
-                    :class="{ mono: item.source === 'fanza_mono' }"
                   >
                     {{ badgeOf(item) }}
                   </span>

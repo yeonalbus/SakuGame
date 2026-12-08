@@ -13,7 +13,7 @@ import {
   onTransferState,
 } from "../api";
 import { askConfirm } from "../confirm";
-import catalog from "../../shared/catalog/dlsite_catalog.json";
+import catalog from "../../shared/catalog/catalog.json";
 import EditArchiveDialog from "../components/EditArchiveDialog.vue";
 import MetadataDialog from "../components/MetadataDialog.vue";
 import WritebackDialog from "../components/WritebackDialog.vue";
@@ -1092,7 +1092,7 @@ onUnmounted(() => {
     <section v-if="activeTab === 'detail'" class="gdet-tab-panel">
       <div v-if="!hasMetadata || (meta?.details.length ?? 0) === 0" class="gdet-empty-guide">
         <div class="gdet-empty-title">暂无元数据</div>
-        <div class="faint">点击获取按钮从 DLsite 检索并下载详情介绍、官方标签与媒体资源。</div>
+        <div class="faint">点击获取按钮从在线数据源检索并下载详情介绍、官方标签与媒体资源。</div>
         <button class="primary" @click="metaDialogOpen = true">点击获取</button>
       </div>
       <div v-else class="gdet-detail-sections">
