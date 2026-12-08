@@ -191,7 +191,16 @@ fn logs() -> &'static RwLock<HashMap<String, String>> {
 
 fn record_log(plugin_id: &str, text: String) {
     if let Ok(mut guard) = logs().write() {
-        guard.insert(plugin_id.to_string(), text);
+        let entry = guard.entry(plugin_id.to_string()).or_default();
+        if !entry.is_empty() {
+            entry.push('\n');
+        }
+        entry.push_str(&text);
+        if entry.len() > 16 * 1024 {
+            let cut = entry.len() - 16 * 1024;
+            let boundary = entry[cut..].find('\n').map(|i| cut + i + 1).unwrap_or(cut);
+            entry.drain(..boundary);
+        }
     }
 }
 
@@ -1328,8 +1337,10 @@ mod tests {
 
     const TAGS: &str = r#"[
   { "id": "9001", "name": "测试扩展词", "category": "玩法与机制", "scope": "core", "aliases": ["测试词"] },
-  { "id": "326", "name": "冲突词", "category": "玩法与机制", "scope": "r18" },
-  { "id": "9002", "name": "女性向词", "category": "角色", "scope": "extra" }
+  { "id": "011", "name": "冲突词", "category": "玩法与机制", "scope": "core" },
+  { "id": "9002", "name": "女性向词", "category": "角色", "scope": "extra" },
+  { "id": "326", "name": "历史词", "category": "玩法与机制", "scope": "r18" },
+  { "id": "206", "name": "历史词二", "category": "角色", "scope": "r18" }
 ]"#;
 
     const MAPPINGS: &str = r#"{
@@ -1394,13 +1405,16 @@ else:
         assert_eq!(infos.len(), 1);
         assert_eq!(infos[0].id, "test-ext-pack");
         assert!(infos[0].enabled, "首次扫描应默认启用");
-        assert_eq!(infos[0].catalog.as_ref().unwrap().tags, 3);
+        assert_eq!(infos[0].catalog.as_ref().unwrap().tags, 5);
 
         let cat = crate::catalog::catalog();
         let g = cat.genre("9001").expect("插件词条应并入激活词表");
         assert_eq!(g.plugin.as_deref(), Some("test-ext-pack"));
-        assert_eq!(cat.genre("326").unwrap().name, "洗脑", "冲突 id 不得覆盖本体词条");
+        assert_eq!(cat.genre("011").unwrap().name, "运动/体育", "冲突 id 不得覆盖本体词条");
         assert!(cat.genre("9002").is_none(), "extra scope 词条不得合并");
+        assert!(cat.genre("326").is_some(), "历史 R18 词条由插件补回");
+        let log = last_log("test-ext-pack").unwrap_or_default();
+        assert!(log.contains("冲突"), "应记录撞车日志：{log}");
         // 默认启用写入 settings
         assert_eq!(
             db.get_setting("plugin_enabled_test-ext-pack").unwrap().as_deref(),

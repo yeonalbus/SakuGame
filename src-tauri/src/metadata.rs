@@ -1,4 +1,4 @@
-//! v0.3.0：DLsite 在线元数据爬取、媒体本地化、冲突比对与生命周期管理。
+//! v0.3.0：在线元数据爬取、媒体本地化、冲突比对与生命周期管理。
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -272,15 +272,6 @@ fn write_meta_anchor(dir: &Path, game_uuid: &str, workno: Option<&str>) -> AppRe
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// DLsite 搜索
-// ---------------------------------------------------------------------------
-
-pub fn is_dlsite_workno(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    let re = Regex::new(r"(?i)^((?:RJ|VJ|BJ)\d{6,8})$").ok()?;
-    re.captures(trimmed).map(|c| c[1].to_uppercase())
-}
 
 fn fix_protocol_url(raw: &str) -> String {
     let s = raw.trim().trim_matches('\'').trim_matches('"');
@@ -289,1111 +280,6 @@ fn fix_protocol_url(raw: &str) -> String {
     } else {
         s.to_string()
     }
-}
-
-pub fn search_dlsite(cfg: &NetworkConfig, keyword: &str) -> AppResult<Vec<MetadataSearchItem>> {
-    let kw = keyword.trim();
-    if kw.is_empty() {
-        return Err(AppError::InvalidInput("请输入搜索关键词或作品编号".into()));
-    }
-    let client = build_client(cfg, 20)?;
-
-    // 1. 精确编号直查
-    if let Some(workno) = is_dlsite_workno(kw) {
-        let url = format!(
-            "https://www.dlsite.com/maniax/api/=/product.json?workno={}&locale=zh_CN",
-            urlencoding::encode(&workno)
-        );
-        let resp = client
-            .get(&url)
-            .send()
-            .map_err(|e| AppError::Network(format!("请求 DLsite 失败: {e}")))?;
-        if !resp.status().is_success() {
-            return Err(AppError::Network(format!(
-                "DLsite 返回状态码 {}",
-                resp.status()
-            )));
-        }
-        let arr: Vec<Value> = resp
-            .json()
-            .map_err(|e| AppError::Network(format!("解析 DLsite 响应失败: {e}")))?;
-        let Some(first) = arr.first() else {
-            return Ok(Vec::new());
-        };
-        let title = first
-            .get("work_name")
-            .and_then(|v| v.as_str())
-            .unwrap_or(&workno)
-            .to_string();
-        let maker = first
-            .get("maker_name")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let wtype = first
-            .get("work_type_string")
-            .and_then(|v| v.as_str())
-            .or_else(|| first.get("work_type").and_then(|v| v.as_str()))
-            .map(|s| s.to_string());
-        let thumb = first
-            .get("image_thumb")
-            .and_then(|v| v.as_str())
-            .map(fix_protocol_url);
-        let intro = first
-            .get("intro_s")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        return Ok(vec![MetadataSearchItem {
-            workno,
-            title,
-            maker_name: maker,
-            work_type: wtype,
-            thumb_url: thumb,
-            intro,
-            source: "dlsite".to_string(),
-        }]);
-    }
-
-    // 2. 关键词列表搜索（fsr show_type/1）
-    let url = format!(
-        "https://www.dlsite.com/maniax/fsr/=/keyword/{}/order/trend/per_page/20/show_type/1/locale/zh_CN",
-        urlencoding::encode(kw)
-    );
-    let resp = client
-        .get(&url)
-        .send()
-        .map_err(|e| AppError::Network(format!("请求 DLsite 搜索页失败: {e}")))?;
-    if !resp.status().is_success() {
-        return Err(AppError::Network(format!(
-            "DLsite 搜索返回状态码 {}",
-            resp.status()
-        )));
-    }
-    let html = resp
-        .text()
-        .map_err(|e| AppError::Network(format!("读取搜索响应失败: {e}")))?;
-    Ok(parse_fsr_search_html(&html))
-}
-
-pub fn parse_fsr_search_html(html: &str) -> Vec<MetadataSearchItem> {
-    let doc = Html::parse_document(html);
-    let row_sel = Selector::parse("table.n_worklist tr").unwrap();
-    let pid_sel = Selector::parse("[data-product_id]").unwrap();
-    let title_sel = Selector::parse(".work_name a").unwrap();
-    let maker_sel = Selector::parse(".maker_name a").unwrap();
-    let type_sel = Selector::parse(".work_category a, .work_type a").unwrap();
-    let intro_sel = Selector::parse(".work_text").unwrap();
-    let img_sel = Selector::parse("img").unwrap();
-
-    let url_re = Regex::new(r"//img\.dlsite\.jp/[^'\s\)]+").unwrap();
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-
-    for row in doc.select(&row_sel) {
-        let Some(pid_el) = row.select(&pid_sel).next() else {
-            continue;
-        };
-        let Some(pid) = pid_el.value().attr("data-product_id") else {
-            continue;
-        };
-        let workno = pid.trim().to_uppercase();
-        if workno.is_empty() || !seen.insert(workno.clone()) {
-            continue;
-        }
-
-        let title = row
-            .select(&title_sel)
-            .next()
-            .map(|e| e.text().collect::<String>().trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| workno.clone());
-        let maker_name = row
-            .select(&maker_sel)
-            .next()
-            .map(|e| e.text().collect::<String>().trim().to_string())
-            .filter(|s| !s.is_empty());
-        let work_type = row
-            .select(&type_sel)
-            .next()
-            .map(|e| e.text().collect::<String>().trim().to_string())
-            .filter(|s| !s.is_empty());
-        let intro = row
-            .select(&intro_sel)
-            .next()
-            .map(|e| e.text().collect::<String>().trim().to_string())
-            .filter(|s| !s.is_empty());
-
-        let mut thumb_url = None;
-        for img in row.select(&img_sel) {
-            if let Some(v_src) = img.value().attr(":src") {
-                if let Some(m) = url_re.find(v_src) {
-                    thumb_url = Some(fix_protocol_url(m.as_str()));
-                    break;
-                }
-            }
-            if let Some(src) = img.value().attr("data-src").or_else(|| img.value().attr("src")) {
-                if !src.starts_with("data:") && src.contains("dlsite") {
-                    thumb_url = Some(fix_protocol_url(src));
-                    break;
-                }
-            }
-        }
-
-        out.push(MetadataSearchItem {
-            workno,
-            title,
-            maker_name,
-            work_type,
-            thumb_url,
-            intro,
-            source: "dlsite".to_string(),
-        });
-        if out.len() >= 20 {
-            break;
-        }
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
-// DLsite 详情解析（product.json + info/ajax + __NUXT_DATA__）
-// ---------------------------------------------------------------------------
-
-/// 将 Nuxt 3 `<script id="__NUXT_DATA__">` 的 devalue 扁平数组解包为标准 JSON Value
-pub fn unpack_nuxt_devalue(raw_json: &str) -> Option<Value> {
-    let arr: Vec<Value> = serde_json::from_str(raw_json).ok()?;
-    if arr.is_empty() {
-        return None;
-    }
-    let mut visiting = HashSet::new();
-    Some(resolve_devalue_idx(&arr, 0, &mut visiting, 0))
-}
-
-fn resolve_devalue_idx(
-    arr: &[Value],
-    idx: usize,
-    visiting: &mut HashSet<usize>,
-    depth: usize,
-) -> Value {
-    if idx >= arr.len() || depth > 40 || !visiting.insert(idx) {
-        return Value::Null;
-    }
-    let res = resolve_devalue_val(arr, &arr[idx], visiting, depth + 1);
-    visiting.remove(&idx);
-    res
-}
-
-fn resolve_devalue_val(
-    arr: &[Value],
-    val: &Value,
-    visiting: &mut HashSet<usize>,
-    depth: usize,
-) -> Value {
-    if depth > 40 {
-        return Value::Null;
-    }
-    match val {
-        Value::Array(items) => {
-            // Nuxt devalue 特殊标记包装：["ShallowReactive", idx] / ["Reactive", idx] / ["Ref", idx] / ["Set", ...]
-            if items.len() == 2 {
-                if let Some(tag) = items[0].as_str() {
-                    if matches!(tag, "ShallowReactive" | "Reactive" | "Ref" | "ShallowRef") {
-                        if let Some(target_idx) = items[1].as_u64() {
-                            return resolve_devalue_idx(arr, target_idx as usize, visiting, depth);
-                        }
-                    }
-                }
-            }
-            let out: Vec<Value> = items
-                .iter()
-                .map(|it| match it.as_u64() {
-                    Some(i) => resolve_devalue_idx(arr, i as usize, visiting, depth),
-                    None => resolve_devalue_val(arr, it, visiting, depth + 1),
-                })
-                .collect();
-            Value::Array(out)
-        }
-        Value::Object(map) => {
-            let mut out = serde_json::Map::new();
-            for (k, v) in map {
-                let resolved = match v.as_u64() {
-                    Some(i) => resolve_devalue_idx(arr, i as usize, visiting, depth),
-                    None => resolve_devalue_val(arr, v, visiting, depth + 1),
-                };
-                out.insert(k.clone(), resolved);
-            }
-            Value::Object(out)
-        }
-        other => other.clone(),
-    }
-}
-
-fn strip_html_tags(input: &str) -> String {
-    let with_newlines = input
-        .replace("<br />", "\n")
-        .replace("<br/>", "\n")
-        .replace("<br>", "\n")
-        .replace("</p>", "\n");
-    let frag = Html::parse_fragment(&with_newlines);
-    frag.root_element()
-        .text()
-        .collect::<String>()
-        .lines()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn extract_nuxt_rich_content(
-    html: &str,
-) -> (
-    Vec<MetadataDetailSection>,
-    Vec<MetadataChangelogItem>,
-    Vec<MetadataVideoAsset>,
-) {
-    let doc = Html::parse_document(html);
-    let sel = Selector::parse("script#__NUXT_DATA__").unwrap();
-    let Some(script) = doc.select(&sel).next() else {
-        return (Vec::new(), Vec::new(), Vec::new());
-    };
-    let raw = script.text().collect::<String>();
-    let Some(root) = unpack_nuxt_devalue(&raw) else {
-        return (Vec::new(), Vec::new(), Vec::new());
-    };
-
-    let mut details = Vec::new();
-    let mut changelog = Vec::new();
-    let mut videos = Vec::new();
-    let mut seen_video_urls = HashSet::new();
-
-    collect_from_nuxt_value(
-        &root,
-        &mut details,
-        &mut changelog,
-        &mut videos,
-        &mut seen_video_urls,
-        0,
-    );
-    (details, changelog, videos)
-}
-
-fn collect_from_nuxt_value(
-    val: &Value,
-    details: &mut Vec<MetadataDetailSection>,
-    changelog: &mut Vec<MetadataChangelogItem>,
-    videos: &mut Vec<MetadataVideoAsset>,
-    seen_videos: &mut HashSet<String>,
-    depth: usize,
-) {
-    if depth > 12 {
-        return;
-    }
-    match val {
-        Value::Object(map) => {
-            // 1. introductions（长图文详情段落数组：真实结构为 { type, title, body: [{ intro, image_info: { url } }] }）
-            if details.is_empty() {
-                if let Some(Value::Array(intros)) = map.get("introductions") {
-                    for item in intros {
-                        let Some(obj) = item.as_object() else {
-                            continue;
-                        };
-                        let mut heading = obj
-                            .get("title")
-                            .or_else(|| obj.get("heading"))
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty());
-
-                        if let Some(Value::Array(body_items)) = obj.get("body") {
-                            for b_item in body_items {
-                                let Some(b_obj) = b_item.as_object() else {
-                                    continue;
-                                };
-                                let raw_text = b_obj
-                                    .get("intro")
-                                    .or_else(|| b_obj.get("description"))
-                                    .or_else(|| b_obj.get("text"))
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("");
-                                let body = strip_html_tags(raw_text);
-
-                                let mut images = Vec::new();
-                                if let Some(u) = b_obj
-                                    .get("image_info")
-                                    .or_else(|| b_obj.get("image"))
-                                    .and_then(|im| im.get("url"))
-                                    .and_then(|x| x.as_str())
-                                {
-                                    let fixed = fix_protocol_url(u);
-                                    if !fixed.is_empty() {
-                                        images.push(MetadataImageAsset {
-                                            url: fixed,
-                                            local_path: None,
-                                        });
-                                    }
-                                }
-                                if let Some(Value::Array(imgs)) = b_obj.get("images") {
-                                    for im in imgs {
-                                        if let Some(u) = im
-                                            .as_str()
-                                            .or_else(|| im.get("url").and_then(|x| x.as_str()))
-                                        {
-                                            let fixed = fix_protocol_url(u);
-                                            if !fixed.is_empty() {
-                                                images.push(MetadataImageAsset {
-                                                    url: fixed,
-                                                    local_path: None,
-                                                });
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if !body.is_empty() || !images.is_empty() {
-                                    details.push(MetadataDetailSection {
-                                        heading: heading.take(),
-                                        body,
-                                        images,
-                                    });
-                                }
-                            }
-                        } else {
-                            // 兼容 body / description 为纯字符串的格式
-                            let raw_body = obj
-                                .get("description")
-                                .or_else(|| obj.get("body"))
-                                .or_else(|| obj.get("text"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            let body = strip_html_tags(raw_body);
-                            let mut images = Vec::new();
-                            if let Some(Value::Array(imgs)) = obj.get("images") {
-                                for im in imgs {
-                                    if let Some(u) = im
-                                        .as_str()
-                                        .or_else(|| im.get("url").and_then(|x| x.as_str()))
-                                    {
-                                        let fixed = fix_protocol_url(u);
-                                        if !fixed.is_empty() {
-                                            images.push(MetadataImageAsset {
-                                                url: fixed,
-                                                local_path: None,
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                            if !body.is_empty() || !images.is_empty() {
-                                details.push(MetadataDetailSection {
-                                    heading,
-                                    body,
-                                    images,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 2. notice_list / updates（更新日志）
-            if changelog.is_empty() {
-                if let Some(Value::Array(notices)) =
-                    map.get("notice_list").or_else(|| map.get("updates"))
-                {
-                    for item in notices {
-                        if let Some(obj) = item.as_object() {
-                            let ver = obj
-                                .get("version")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string());
-                            let date = obj
-                                .get("date")
-                                .or_else(|| obj.get("regist_date"))
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string());
-                            let body = obj
-                                .get("description")
-                                .or_else(|| obj.get("body"))
-                                .or_else(|| obj.get("text"))
-                                .and_then(|v| v.as_str())
-                                .map(strip_html_tags)
-                                .unwrap_or_default();
-                            if !body.is_empty() {
-                                changelog.push(MetadataChangelogItem {
-                                    version: ver,
-                                    date,
-                                    body,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 3. movies / video
-            for key in ["movies", "video", "videos"] {
-                if let Some(v) = map.get(key) {
-                    extract_videos_from_val(v, videos, seen_videos);
-                }
-            }
-
-            for (_, v) in map {
-                collect_from_nuxt_value(v, details, changelog, videos, seen_videos, depth + 1);
-            }
-        }
-        Value::Array(arr) => {
-            for v in arr {
-                collect_from_nuxt_value(v, details, changelog, videos, seen_videos, depth + 1);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// 从视频候选对象里取封面字段（`thumb` / `thumbnail` / `poster`，含 `*_url` 变体）。
-///
-/// 仅接受合法 http(s) 地址，为未来 Steam / NUXT 数据源复用。
-fn extract_video_thumb_url(obj: &serde_json::Map<String, Value>) -> Option<String> {
-    for key in ["thumb_url", "thumbnail_url", "thumb", "thumbnail", "poster"] {
-        let Some(raw) = obj.get(key).and_then(|x| x.as_str()) else {
-            continue;
-        };
-        let fixed = fix_protocol_url(raw);
-        if fixed.starts_with("http://") || fixed.starts_with("https://") {
-            return Some(fixed);
-        }
-    }
-    None
-}
-
-fn extract_videos_from_val(
-    v: &Value,
-    videos: &mut Vec<MetadataVideoAsset>,
-    seen: &mut HashSet<String>,
-) {
-    match v {
-        Value::Array(arr) => {
-            for item in arr {
-                extract_videos_from_val(item, videos, seen);
-            }
-        }
-        Value::Object(obj) => {
-            let url = obj
-                .get("url")
-                .or_else(|| obj.get("src"))
-                .or_else(|| obj.get("video_url"))
-                .and_then(|x| x.as_str())
-                .map(fix_protocol_url);
-            if let Some(u) = url {
-                if u.is_empty() {
-                    return;
-                }
-                let thumb_url = extract_video_thumb_url(obj);
-                if seen.insert(u.clone()) {
-                    let title = obj
-                        .get("title")
-                        .and_then(|x| x.as_str())
-                        .map(|s| s.to_string());
-                    videos.push(MetadataVideoAsset {
-                        url: u,
-                        local_path: None,
-                        title,
-                        thumb_url,
-                        thumb_local: None,
-                    });
-                } else if thumb_url.is_some() {
-                    // 同一视频被多处命中（NUXT 递归遍历）：给已有条目补填封面
-                    if let Some(existing) = videos.iter_mut().find(|x| x.url == u) {
-                        if existing.thumb_url.is_none() {
-                            existing.thumb_url = thumb_url;
-                        }
-                    }
-                }
-            }
-        }
-        Value::String(s) => {
-            let fixed = fix_protocol_url(s);
-            if (fixed.contains("http://") || fixed.contains("https://")) && seen.insert(fixed.clone()) {
-                videos.push(MetadataVideoAsset {
-                    url: fixed,
-                    local_path: None,
-                    title: None,
-                    thumb_url: None,
-                    thumb_local: None,
-                });
-            }
-        }
-        _ => {}
-    }
-}
-
-fn parse_creators(prod: &Value) -> MetadataCreators {
-    let mut out = MetadataCreators::default();
-    if let Some(obj) = prod.get("creaters").and_then(|v| v.as_object()) {
-        for (key, target) in [
-            ("illust_by", &mut out.illust_by),
-            ("scenario_by", &mut out.scenario_by),
-            ("voice_by", &mut out.voice_by),
-            ("music_by", &mut out.music_by),
-        ] {
-            if let Some(Value::Array(arr)) = obj.get(key) {
-                for item in arr {
-                    if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
-                        let t = name.trim();
-                        if !t.is_empty() && !target.iter().any(|x| x == t) {
-                            target.push(t.to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // 同人区偶发平铺字段兜底
-    for (key, target) in [
-        ("original_illust", &mut out.illust_by),
-        ("scenario_by", &mut out.scenario_by),
-        ("voice_by", &mut out.voice_by),
-        ("music_by", &mut out.music_by),
-    ] {
-        if target.is_empty() {
-            if let Some(s) = prod.get(key).and_then(|v| v.as_str()) {
-                for part in s.split(&[',', '、', '/'][..]) {
-                    let t = part.trim();
-                    if !t.is_empty() && !target.iter().any(|x| x == t) {
-                        target.push(t.to_string());
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
-fn parse_revisions_json(val: &Value) -> Vec<MetadataChangelogItem> {
-    let Some(list) = val.get("list").and_then(|v| v.as_array()) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in list {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let date = obj
-            .get("release_date")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let version = obj
-            .get("content_update_type")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|x| x.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" / ")
-            })
-            .filter(|s| !s.is_empty());
-        let body = obj
-            .get("info")
-            .and_then(|v| v.as_str())
-            .map(strip_html_tags)
-            .unwrap_or_default();
-        if !body.is_empty() || date.is_some() || version.is_some() {
-            out.push(MetadataChangelogItem {
-                version,
-                date,
-                body,
-            });
-        }
-    }
-    out
-}
-
-fn fetch_dlsite_revisions(client: &Client, site_id: &str, workno: &str) -> Vec<MetadataChangelogItem> {
-    let mut all = Vec::new();
-    let site = if site_id.trim().is_empty() {
-        "maniax"
-    } else {
-        site_id.trim()
-    };
-    for page in 1..=5 {
-        let url = format!(
-            "https://www.dlsite.com/api/product/{}/fetchRevision?product_id={}&page={}",
-            urlencoding::encode(site),
-            urlencoding::encode(workno),
-            page
-        );
-        let Ok(resp) = client.get(&url).send() else {
-            break;
-        };
-        if !resp.status().is_success() {
-            break;
-        }
-        let Ok(val) = resp.json::<Value>() else {
-            break;
-        };
-        let items = parse_revisions_json(&val);
-        let count = items.len();
-        if count == 0 {
-            break;
-        }
-        all.extend(items);
-        if count < 10 {
-            break;
-        }
-    }
-    all
-}
-
-// ---------------------------------------------------------------------------
-// Chobit 试看视频（DLsite 详情页 #chobit_trial_box 的动态嵌入源）
-// ---------------------------------------------------------------------------
-
-/// 规范化 Chobit 侧返回的媒体地址：补全协议相对（`//`）与站内相对路径（`/`）。
-fn normalize_chobit_media_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_matches('\'').trim_matches('"');
-    if trimmed.is_empty() {
-        return None;
-    }
-    let fixed = if trimmed.starts_with('/') && !trimmed.starts_with("//") {
-        format!("https://chobit.cc{trimmed}")
-    } else {
-        fix_protocol_url(trimmed)
-    };
-    if fixed.starts_with("http://") || fixed.starts_with("https://") {
-        Some(fixed)
-    } else {
-        None
-    }
-}
-
-/// 校验 embed_url：必须为 https 且 host 为 `chobit.cc` 或其子域。
-fn is_chobit_embed_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = authority
-        .rsplit('@')
-        .next()
-        .unwrap_or("")
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    host == "chobit.cc" || host.ends_with(".chobit.cc")
-}
-
-/// 从 Chobit embed 页 HTML 解析最高画质的视频直链（保留旧签名，内部复用 [`parse_chobit_embed_media`]）。
-///
-/// 生产路径统一走 [`parse_chobit_embed_media`]（同时拿封面），此函数仅保留给既有单测。
-#[allow(dead_code)]
-fn parse_chobit_embed_html(html: &str) -> Option<String> {
-    parse_chobit_embed_media(html).map(|(url, _)| url)
-}
-
-/// 解析 Chobit embed 页的「视频直链 + 视频封面缩略图」。
-///
-/// 视频直链：`data-height` 最大 → 同高时带 `data-default` → 第一条有效 `<source>`
-/// → `meta[itemprop="contentUrl"]` 兜底。
-/// 缩略图：`meta[itemprop="thumbnailUrl"]`（无裁切原图）→ `div.video-js[data-poster]`
-/// → `video[data-poster]`；均规范化后仍不可用则为 `None`。
-fn parse_chobit_embed_media(html: &str) -> Option<(String, Option<String>)> {
-    let doc = Html::parse_document(html);
-    let url = parse_chobit_video_url(&doc)?;
-    Some((url, parse_chobit_embed_thumb(&doc)))
-}
-
-/// 视频封面缩略图：优先无裁切原图 `meta[itemprop="thumbnailUrl"]`，
-/// 其次播放器封面 `data-poster`（video.js 皮肤 / 原生 video 两处）。
-fn parse_chobit_embed_thumb(doc: &Html) -> Option<String> {
-    let meta_sel = Selector::parse("meta[itemprop=\"thumbnailUrl\"]").ok()?;
-    if let Some(thumb) = doc
-        .select(&meta_sel)
-        .find_map(|n| n.value().attr("content"))
-        .and_then(normalize_chobit_media_url)
-    {
-        return Some(thumb);
-    }
-    for sel in ["div.video-js[data-poster]", "video[data-poster]"] {
-        let Ok(sel) = Selector::parse(sel) else {
-            continue;
-        };
-        if let Some(thumb) = doc
-            .select(&sel)
-            .find_map(|n| n.value().attr("data-poster"))
-            .and_then(normalize_chobit_media_url)
-        {
-            return Some(thumb);
-        }
-    }
-    None
-}
-
-/// 从已解析的文档中挑出最高画质视频直链。
-fn parse_chobit_video_url(doc: &Html) -> Option<String> {
-    let src_sel = Selector::parse("source[src]").ok()?;
-    let mut best: Option<((i64, bool), String)> = None;
-    for node in doc.select(&src_sel) {
-        let Some(raw) = node.value().attr("src") else {
-            continue;
-        };
-        let Some(url) = normalize_chobit_media_url(raw) else {
-            continue;
-        };
-        let type_is_video = node
-            .value()
-            .attr("type")
-            .map(|t| t.trim().to_ascii_lowercase().starts_with("video/"))
-            .unwrap_or(false);
-        let lower = url.to_ascii_lowercase();
-        let ext_is_video = lower.contains(".mp4") || lower.contains(".webm");
-        if !type_is_video && !ext_is_video {
-            continue;
-        }
-        let height = node
-            .value()
-            .attr("data-height")
-            .and_then(|h| h.trim().parse::<i64>().ok())
-            .unwrap_or(-1);
-        let has_default = node.value().attr("data-default").is_some();
-        let score = (height, has_default);
-        // 严格大于才替换：同分保留先出现的 <source>
-        best = match best {
-            None => Some((score, url)),
-            Some((cur, _)) if score > cur => Some((score, url)),
-            cur => cur,
-        };
-    }
-    if let Some((_, url)) = best {
-        return Some(url);
-    }
-
-    let meta_sel = Selector::parse("meta[itemprop=\"contentUrl\"]").ok()?;
-    doc.select(&meta_sel)
-        .find_map(|n| n.value().attr("content"))
-        .and_then(normalize_chobit_media_url)
-}
-
-/// 从 Chobit 官方试看服务抓取该作品的视频直链。
-///
-/// 仅接受 `file_type == "video"`（音声作品的 audio 试听必须排除）。
-/// 任何网络错误、非 200、解析失败均不报错、不阻断主元数据抓取。
-fn fetch_chobit_videos(client: &Client, workno: &str) -> Vec<MetadataVideoAsset> {
-    let api_url = format!(
-        "https://chobit.cc/api/v1/dlsite/embed?workno={}",
-        urlencoding::encode(workno)
-    );
-    let resp = match client.get(&api_url).send() {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("[chobit] 请求 embed API 失败 ({workno}): {e}");
-            return Vec::new();
-        }
-    };
-    if !resp.status().is_success() {
-        eprintln!("[chobit] embed API 返回状态码 {} ({workno})", resp.status());
-        return Vec::new();
-    }
-    let val: Value = match resp.json() {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("[chobit] 解析 embed API JSON 失败 ({workno}): {e}");
-            return Vec::new();
-        }
-    };
-    let Some(works) = val.get("works").and_then(|w| w.as_array()) else {
-        return Vec::new();
-    };
-
-    let mut out: Vec<MetadataVideoAsset> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    for work in works {
-        let file_type = work
-            .get("file_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if !file_type.eq_ignore_ascii_case("video") {
-            continue;
-        }
-        let Some(raw_embed) = work.get("embed_url").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(embed_url) = normalize_chobit_media_url(raw_embed) else {
-            continue;
-        };
-        if !is_chobit_embed_url(&embed_url) {
-            eprintln!("[chobit] 跳过非 chobit.cc 域名的 embed_url: {embed_url}");
-            continue;
-        }
-        let html = match client.get(&embed_url).send() {
-            Ok(r) if r.status().is_success() => match r.text() {
-                Ok(t) => t,
-                Err(e) => {
-                    eprintln!("[chobit] 读取 embed 页失败 ({embed_url}): {e}");
-                    continue;
-                }
-            },
-            Ok(r) => {
-                eprintln!("[chobit] embed 页返回状态码 {} ({embed_url})", r.status());
-                continue;
-            }
-            Err(e) => {
-                eprintln!("[chobit] 请求 embed 页失败 ({embed_url}): {e}");
-                continue;
-            }
-        };
-        let Some((url, embed_thumb)) = parse_chobit_embed_media(&html) else {
-            continue;
-        };
-        if !seen.insert(url.clone()) {
-            continue;
-        }
-        let title = work
-            .get("work_name")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        // embed 页没给封面时，退到 API JSON 的 thumb 字段
-        let thumb_url = embed_thumb.or_else(|| {
-            work.get("thumb")
-                .or_else(|| work.get("thumbnail"))
-                .and_then(|v| v.as_str())
-                .and_then(normalize_chobit_media_url)
-        });
-        out.push(MetadataVideoAsset {
-            url,
-            local_path: None,
-            title,
-            thumb_url,
-            thumb_local: None,
-        });
-    }
-    out
-}
-
-fn scrape_dlsite_work(
-    cfg: &NetworkConfig,
-    game_id: i64,
-    workno: &str,
-) -> AppResult<GameMetadata> {
-    let client = build_client(cfg, 25)?;
-    let workno = workno.trim().to_uppercase();
-
-    // 1. product.json
-    let prod_url = format!(
-        "https://www.dlsite.com/maniax/api/=/product.json?workno={}&locale=zh_CN",
-        urlencoding::encode(&workno)
-    );
-    let prod_resp = client
-        .get(&prod_url)
-        .send()
-        .map_err(|e| AppError::Network(format!("获取 DLsite 商品 JSON 失败: {e}")))?;
-    if !prod_resp.status().is_success() {
-        return Err(AppError::Network(format!(
-            "DLsite product.json 返回状态码 {}",
-            prod_resp.status()
-        )));
-    }
-    let arr: Vec<Value> = prod_resp
-        .json()
-        .map_err(|e| AppError::Network(format!("解析 product.json 失败: {e}")))?;
-    let prod = arr
-        .into_iter()
-        .next()
-        .ok_or_else(|| AppError::InvalidInput(format!("未在 DLsite 找到作品 {workno}")))?;
-
-    // 2. product/info/ajax（精确评分 & 系列名，失败不阻断）
-    let ajax_url = format!(
-        "https://www.dlsite.com/maniax/product/info/ajax?product_id={}",
-        urlencoding::encode(&workno)
-    );
-    let ajax_node: Option<Value> = client
-        .get(&ajax_url)
-        .send()
-        .ok()
-        .and_then(|r| r.json::<Value>().ok())
-        .and_then(|j| j.get(&workno).cloned().or(Some(j)));
-
-    // 3. 详情页 HTML __NUXT_DATA__（长图文、更新说明兜底、视频；失败时用 intro_s 兜底）
-    let detail_url = format!(
-        "https://www.dlsite.com/maniax/work/=/product_id/{}.html",
-        urlencoding::encode(&workno)
-    );
-    let (mut details, nuxt_changelog, mut videos) = match client.get(&detail_url).send() {
-        Ok(r) if r.status().is_success() => match r.text() {
-            Ok(html) => extract_nuxt_rich_content(&html),
-            Err(_) => (Vec::new(), Vec::new(), Vec::new()),
-        },
-        _ => (Vec::new(), Vec::new(), Vec::new()),
-    };
-
-    // 4. 更新情報接口（/api/product/{site_id}/fetchRevision?product_id=...&page=1）
-    let site_id = prod
-        .get("site_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("maniax");
-    let revisions = fetch_dlsite_revisions(&client, site_id, &workno);
-    let changelog = if !revisions.is_empty() {
-        revisions
-    } else {
-        nuxt_changelog
-    };
-
-    if details.is_empty() {
-        if let Some(intro) = prod.get("intro_s").and_then(|v| v.as_str()) {
-            let trimmed = intro.trim();
-            if !trimmed.is_empty() {
-                details.push(MetadataDetailSection {
-                    heading: Some("作品内容".to_string()),
-                    body: trimmed.to_string(),
-                    images: Vec::new(),
-                });
-            }
-        }
-    }
-
-    let mut seen: HashSet<String> = videos.iter().map(|v| v.url.clone()).collect();
-    if let Some(m) = prod.get("movies") {
-        extract_videos_from_val(m, &mut videos, &mut seen);
-    }
-    // Chobit 试看视频作为独立来源追加（DLsite 的 __NUXT_DATA__ / movies 常为空）
-    for v in fetch_chobit_videos(&client, &workno) {
-        if seen.insert(v.url.clone()) {
-            videos.push(v);
-        }
-    }
-
-    let title = prod
-        .get("work_name")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string());
-    // v0.4.0：作品类型优先取短码查规范词表（`work_type_string` 多语言字串易漂移，规格 L3.3）
-    let catalog = crate::catalog::catalog();
-    let work_type = prod
-        .get("work_type")
-        .and_then(|v| v.as_str())
-        .and_then(|code| catalog.work_type_name(code))
-        .map(str::to_string)
-        .or_else(|| {
-            prod.get("work_type_string")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| catalog.is_work_type_name(s))
-                .map(str::to_string)
-        });
-    let age_category = prod.get("age_category").and_then(|v| v.as_i64()).map(|n| {
-        match n {
-            1 => "全年龄".to_string(),
-            2 => "R15".to_string(),
-            3 => "R18".to_string(),
-            _ => n.to_string(),
-        }
-    });
-    let series_name = ajax_node
-        .as_ref()
-        .and_then(|n| n.get("title_name"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let maker_name = prod
-        .get("maker_name")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string());
-    let maker_id = prod
-        .get("maker_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string());
-    let release_date = prod
-        .get("regist_date")
-        .and_then(|v| v.as_str())
-        .map(|s| s.split(' ').next().unwrap_or(s).to_string());
-
-    let rating = ajax_node
-        .as_ref()
-        .and_then(|n| n.get("rate_average_2dp"))
-        .and_then(|v| v.as_f64())
-        .or_else(|| {
-            prod.get("rate_average_star")
-                .and_then(|v| v.as_f64())
-                .map(|x| x / 10.0)
-        });
-
-    let tags = prod
-        .get("genres")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            // v0.4.0：统一落 DLsite `genre_id`（补零至 3 位），并校验词表存在性；
-            // 不在 408 项词表内的 ID 直接丢弃，守住有限集不膨胀底线（规格 L3.4-2）。
-            let mut out: Vec<String> = Vec::new();
-            for genre in arr {
-                let Some(id) = genre.get("id").and_then(|v| v.as_i64()) else {
-                    continue;
-                };
-                let gid = format!("{id:03}");
-                if catalog.genre(&gid).is_none() {
-                    continue;
-                }
-                if !out.iter().any(|x| x == &gid) {
-                    out.push(gid);
-                }
-            }
-            out
-        })
-        .unwrap_or_default();
-
-    let cover_url = prod
-        .get("image_main")
-        .and_then(|v| v.get("url").or(Some(v)))
-        .and_then(|v| v.as_str())
-        .map(fix_protocol_url);
-    let thumb_url = prod
-        .get("image_thumb")
-        .and_then(|v| v.as_str())
-        .map(fix_protocol_url);
-
-    let samples = prod
-        .get("image_samples")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|s| s.get("url").and_then(|u| u.as_str()))
-                .map(|u| MetadataImageAsset {
-                    url: fix_protocol_url(u),
-                    local_path: None,
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    Ok(GameMetadata {
-        game_id,
-        source: "dlsite".to_string(),
-        workno: Some(workno),
-        title,
-        work_type,
-        age_category,
-        series_name,
-        maker_name,
-        maker_id,
-        release_date,
-        rating,
-        tags,
-        raw_tags: Vec::new(),
-        creators: parse_creators(&prod),
-        details,
-        changelog,
-        cover_url,
-        cover_local: None,
-        thumb_url,
-        thumb_local: None,
-        samples,
-        videos,
-        updated_at: Db::now(),
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1611,6 +497,24 @@ pub fn parse_steam_detailed_description(html: &str) -> Vec<MetadataDetailSection
     }]
 }
 
+/// 剥离 HTML 标签并规范换行（Steam 详情段落共用）。
+fn strip_html_tags(input: &str) -> String {
+    let with_newlines = input
+        .replace("<br />", "\n")
+        .replace("<br/>", "\n")
+        .replace("<br>", "\n")
+        .replace("</p>", "\n");
+    let frag = Html::parse_fragment(&with_newlines);
+    frag.root_element()
+        .text()
+        .collect::<String>()
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Steam 详情抓取（Phase 4 只做解析与映射，媒体本地化在 Phase 6 的抓取管线接入）。
 pub fn fetch_steam_detail(cfg: &NetworkConfig, game_id: i64, appid: &str) -> AppResult<GameMetadata> {
     let client = build_client(cfg, 30)?;
@@ -1753,894 +657,6 @@ fn build_steam_metadata(
         updated_at: Db::now(),
     }
 }
-
-// ---------------------------------------------------------------------------
-// v0.4.0：FANZA 双商城数据源（DL 版 / 通販版）
-// ---------------------------------------------------------------------------
-
-/// FANZA 年龄确认 Cookie（domain `.dmm.co.jp`；不带会被 302 到年龄确认页）
-const FANZA_COOKIE: &str = "age_check_done=1; ckcy=1; cklg=ja";
-
-/// FANZA 商城（决定解析器与视频策略）
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FanzaKind {
-    /// `dlsoft.dmm.co.jp` 下载版：`.m3u8` 在线流式，不下载视频
-    Dl,
-    /// `www.dmm.co.jp/mono/pcgame` 通販版：带 token 的 `.mp4` 直链，强制本地下载
-    Mono,
-}
-
-impl FanzaKind {
-    pub fn source(self) -> &'static str {
-        match self {
-            FanzaKind::Dl => "fanza_dl",
-            FanzaKind::Mono => "fanza_mono",
-        }
-    }
-}
-
-/// DL 版详情页解析结果（纯数据，便于离线单测）
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct FanzaDlDetail {
-    pub title: String,
-    pub cover_url: Option<String>,
-    pub samples: Vec<String>,
-    pub video_url: Option<String>,
-    pub video_poster: Option<String>,
-    pub tags: Vec<(String, String)>,
-    pub brand: Option<String>,
-    pub illust: Vec<String>,
-    pub scenario: Vec<String>,
-    pub voice: Vec<String>,
-    pub series: Option<String>,
-    pub release_date: Option<String>,
-    pub genre: Option<String>,
-    pub rating: Option<f64>,
-    pub description: Option<String>,
-}
-
-/// 通販版详情页解析结果
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct FanzaMonoDetail {
-    pub title: String,
-    pub cover_url: Option<String>,
-    pub samples: Vec<String>,
-    pub video_url: Option<String>,
-    pub tags: Vec<(String, String)>,
-    pub brand: Option<String>,
-    pub illust: Vec<String>,
-    pub scenario: Vec<String>,
-    pub voice: Vec<String>,
-    pub series: Option<String>,
-    pub release_date: Option<String>,
-    pub genre: Option<String>,
-    pub description: Option<String>,
-}
-
-/// 按 `/`、`／`、`・` 拆分多人字段（声优 / 原画 / 剧本）
-fn split_names(raw: &str) -> Vec<String> {
-    raw.split(|c| c == '/' || c == '／' || c == '・' || c == '、')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// HTML 属性反转义（`gaEventVideoStart` 的 onclick 里 `&quot;` 包裹 JSON）
-fn html_unescape(raw: &str) -> String {
-    raw.replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
-}
-
-/// 解析「行 → (标签, 值列表)」：兼容 DL 版的 div 行与通販版的 table 行。
-fn parse_row_pairs(doc: &Html, row_selector: &str) -> Vec<(String, Vec<String>)> {
-    let Ok(row_sel) = Selector::parse(row_selector) else {
-        return Vec::new();
-    };
-    let Ok(cell_sel) = Selector::parse("div, span, dt, dd, td, th") else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for row in doc.select(&row_sel) {
-        let cells: Vec<String> = row
-            .select(&cell_sel)
-            .map(|e| e.text().collect::<String>().trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        if cells.len() >= 2 {
-            out.push((cells[0].clone(), cells[1..].to_vec()));
-        }
-    }
-    out
-}
-
-fn field_of(pairs: &[(String, Vec<String>)], keys: &[&str]) -> Option<String> {
-    for (label, values) in pairs {
-        if keys.iter().any(|k| label.contains(k)) {
-            let joined = values.join(" / ");
-            if !joined.is_empty() {
-                return Some(joined);
-            }
-        }
-    }
-    None
-}
-
-fn names_of(pairs: &[(String, Vec<String>)], keys: &[&str]) -> Vec<String> {
-    field_of(pairs, keys).map(|s| split_names(&s)).unwrap_or_default()
-}
-
-/// 收集标签链接：`(平台标签 ID, 展示名)`
-///
-/// - DL 版：`a[href*="keyword="]` → `keyword=(\d+)`
-/// - 通販版：`a[href*="article=keyword"]` → `id=(\d+)`
-fn collect_fanza_tag_links(doc: &Html, href_marker: &str, id_pattern: &str) -> Vec<(String, String)> {
-    let Ok(link_sel) = Selector::parse("a[href]") else {
-        return Vec::new();
-    };
-    let Ok(id_re) = Regex::new(id_pattern) else {
-        return Vec::new();
-    };
-    let mut out: Vec<(String, String)> = Vec::new();
-    for a in doc.select(&link_sel) {
-        let href = a.value().attr("href").unwrap_or("");
-        if !href.contains(href_marker) {
-            continue;
-        }
-        let Some(cap) = id_re.captures(href) else {
-            continue;
-        };
-        let id = cap[1].to_string();
-        let name = a.text().collect::<String>().trim().to_string();
-        if name.is_empty() {
-            continue;
-        }
-        if !out.iter().any(|(i, _)| i == &id) {
-            out.push((id, name));
-        }
-    }
-    out
-}
-
-/// 收集 `pics.dmm.co.jp` 样本图（按文件名 `js-\d+` / `jp-\d+` 识别，`jp-` 优先）
-fn collect_fanza_sample_urls(doc: &Html, prefer: &str, fallback: Option<&str>) -> Vec<String> {
-    let Ok(img_sel) = Selector::parse("img[src]") else {
-        return Vec::new();
-    };
-    let Ok(prefer_re) = Regex::new(&format!(r"{prefer}\d+\.jpg")) else {
-        return Vec::new();
-    };
-    let fallback_re = fallback.and_then(|p| Regex::new(&format!(r"{p}\d+\.jpg")).ok());
-    let mut preferred: Vec<String> = Vec::new();
-    let mut other: Vec<String> = Vec::new();
-    for img in doc.select(&img_sel) {
-        let src = img.value().attr("src").unwrap_or("").trim();
-        if !src.contains("pics.dmm.co.jp") {
-            continue;
-        }
-        let normalized = fix_protocol_url(src);
-        if prefer_re.is_match(src) {
-            if !preferred.contains(&normalized) {
-                preferred.push(normalized);
-            }
-        } else if fallback_re
-            .as_ref()
-            .map(|re| re.is_match(src))
-            .unwrap_or(false)
-            && !other.contains(&normalized)
-        {
-            other.push(normalized);
-        }
-    }
-    if preferred.is_empty() {
-        other
-    } else {
-        preferred
-    }
-}
-
-/// 解析 FANZA DL 版详情页（`dlsoft.dmm.co.jp/detail/{cid}/`）
-pub fn parse_fanza_dl_detail(html: &str) -> FanzaDlDetail {
-    let doc = Html::parse_document(html);
-    let mut detail = FanzaDlDetail::default();
-
-    if let Ok(sel) = Selector::parse("h1") {
-        if let Some(h) = doc.select(&sel).next() {
-            detail.title = h.text().collect::<String>().trim().to_string();
-        }
-    }
-
-    // JSON-LD Product：标题 / 封面 / 简介 / 评分
-    if let Ok(sel) = Selector::parse(r#"script[type="application/ld+json"]"#) {
-        for node in doc.select(&sel) {
-            let raw = node.text().collect::<String>();
-            let Ok(value) = serde_json::from_str::<Value>(&raw) else {
-                continue;
-            };
-            if value.get("@type").and_then(|t| t.as_str()) != Some("Product") {
-                continue;
-            }
-            if detail.cover_url.is_none() {
-                detail.cover_url = value
-                    .get("image")
-                    .and_then(|v| v.as_str())
-                    .map(fix_protocol_url);
-            }
-            if detail.rating.is_none() {
-                detail.rating = value
-                    .get("aggregateRating")
-                    .and_then(|r| r.get("ratingValue"))
-                    .and_then(|v| v.as_f64());
-            }
-            if detail.description.is_none() {
-                detail.description = value
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-            }
-            if detail.title.is_empty() {
-                if let Some(name) = value.get("name").and_then(|v| v.as_str()) {
-                    detail.title = name.trim().to_string();
-                }
-            }
-        }
-    }
-
-    let pairs =
-        parse_row_pairs(&doc, "div.contentsDetailTop__tableRow, div.contentsDetailBottom__tableRow");
-    detail.brand = field_of(&pairs, &["ブランド"]);
-    detail.series = field_of(&pairs, &["シリーズ"]);
-    detail.illust = names_of(&pairs, &["原画"]);
-    detail.scenario = names_of(&pairs, &["シナリオ"]);
-    detail.voice = names_of(&pairs, &["声優"]);
-    detail.release_date = field_of(&pairs, &["ダウンロード版配信開始日", "配信開始日", "発売日"])
-        .map(|s| s.split(' ').next().unwrap_or(&s).to_string())
-        .filter(|s| !s.is_empty());
-    detail.genre = field_of(&pairs, &["ゲームジャンル"]);
-
-    detail.tags = collect_fanza_tag_links(&doc, "keyword=", r"keyword=(\d+)");
-
-    // 样本图：大图 jp- 优先，回退 js-
-    detail.samples = collect_fanza_sample_urls(&doc, "jp-", Some("js-"));
-
-    // 试看视频：.sample-video 的 data-sample-src（.m3u8）/ data-sample-poster（封面）
-    if let Ok(sel) = Selector::parse(".sample-video") {
-        if let Some(node) = doc.select(&sel).next() {
-            detail.video_url = node
-                .value()
-                .attr("data-sample-src")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(fix_protocol_url);
-            detail.video_poster = node
-                .value()
-                .attr("data-sample-poster")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(fix_protocol_url);
-        }
-    }
-
-    detail
-}
-
-/// 从 `gaEventVideoStart('{"video_url":"...mp4",...}')` 中提取直链 mp4
-fn parse_fanza_mono_video_url(html: &str) -> Option<String> {
-    let re = Regex::new(r"gaEventVideoStart\('(\{[^']*?\})'").ok()?;
-    let raw = re.captures(html)?.get(1)?.as_str();
-    let decoded = html_unescape(raw);
-    let value: Value = serde_json::from_str(&decoded).ok()?;
-    value
-        .get("video_url")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(fix_protocol_url)
-}
-
-/// 解析 FANZA 通販版详情页（`www.dmm.co.jp/mono/pcgame/-/detail/=/cid={cid}/`）
-pub fn parse_fanza_mono_detail(html: &str) -> FanzaMonoDetail {
-    let doc = Html::parse_document(html);
-    let mut detail = FanzaMonoDetail::default();
-
-    if let Ok(sel) = Selector::parse("h1") {
-        if let Some(h) = doc.select(&sel).next() {
-            detail.title = h.text().collect::<String>().trim().to_string();
-        }
-    }
-
-    let pairs = parse_row_pairs(&doc, "table.mg-b20 tr");
-    detail.brand = field_of(&pairs, &["ブランド"]);
-    detail.series = field_of(&pairs, &["シリーズ"]);
-    detail.illust = names_of(&pairs, &["原画"]);
-    detail.scenario = names_of(&pairs, &["シナリオ"]);
-    // 通販属性表只有「ボイス：あり」这类有无标记，声优名单只在「声優」行
-    detail.voice = names_of(&pairs, &["声優"]);
-    detail.release_date = field_of(&pairs, &["発売日", "配信開始日"])
-        .map(|s| s.split(' ').next().unwrap_or(&s).to_string())
-        .filter(|s| !s.is_empty());
-    detail.genre = field_of(&pairs, &["ゲームジャンル"]);
-
-    if let Ok(sel) = Selector::parse(".mg-b20.lh4") {
-        let mut parts: Vec<String> = Vec::new();
-        for node in doc.select(&sel) {
-            let text = node.text().collect::<String>().trim().to_string();
-            if !text.is_empty() {
-                parts.push(text);
-            }
-        }
-        let joined = parts.join("\n").trim().to_string();
-        if !joined.is_empty() {
-            detail.description = Some(joined);
-        }
-    }
-
-    detail.tags = collect_fanza_tag_links(&doc, "article=keyword", r"id=(\d+)");
-
-    // 封面与样本图：#sample-image-block 第一张为封面（ps.jpg），其余为样本
-    if let Ok(sel) = Selector::parse("#sample-image-block img") {
-        let mut images: Vec<String> = Vec::new();
-        for img in doc.select(&sel) {
-            let src = img.value().attr("src").unwrap_or("").trim();
-            if src.is_empty() {
-                continue;
-            }
-            let normalized = fix_protocol_url(src);
-            if !images.contains(&normalized) {
-                images.push(normalized);
-            }
-        }
-        if !images.is_empty() {
-            let mut iter = images.into_iter();
-            detail.cover_url = iter.next();
-            detail.samples = iter.collect();
-        }
-    }
-
-    detail.video_url = parse_fanza_mono_video_url(html);
-
-    detail
-}
-
-/// DL 版详情 → 统一 GameMetadata
-fn build_fanza_dl_metadata(game_id: i64, cid: &str, detail: &FanzaDlDetail) -> GameMetadata {
-    let tag_names: Vec<String> = detail.tags.iter().map(|(_, name)| name.clone()).collect();
-    let tag_name_refs: Vec<&str> = tag_names.iter().map(String::as_str).collect();
-    let merged = crate::catalog::merge_platform_tags(crate::catalog::PlatformSource::FanzaDl, &detail.tags);
-    let age_category = crate::catalog::fanza_age_category(&tag_name_refs, Some(&detail.title));
-    let work_type = detail
-        .genre
-        .as_deref()
-        .map(crate::catalog::fanza_work_type)
-        .unwrap_or("其他游戏");
-
-    let videos: Vec<MetadataVideoAsset> = match detail.video_url.as_deref() {
-        Some(url) => vec![MetadataVideoAsset {
-            url: url.to_string(),
-            local_path: None,
-            title: Some("PV 宣传片".to_string()),
-            thumb_url: detail.video_poster.clone(),
-            thumb_local: None,
-        }],
-        None => Vec::new(),
-    };
-    let details = section_from_description(&detail.description);
-
-    GameMetadata {
-        game_id,
-        source: FanzaKind::Dl.source().to_string(),
-        workno: Some(cid.to_string()),
-        title: Some(detail.title.trim().to_string()).filter(|s| !s.is_empty()),
-        work_type: Some(work_type.to_string()),
-        age_category: Some(age_category.to_string()),
-        series_name: detail.series.clone(),
-        maker_name: detail.brand.clone(),
-        maker_id: None,
-        release_date: detail.release_date.clone(),
-        rating: detail.rating,
-        tags: merged.tags,
-        raw_tags: merged.raw_tags,
-        creators: MetadataCreators {
-            illust_by: detail.illust.clone(),
-            scenario_by: detail.scenario.clone(),
-            voice_by: detail.voice.clone(),
-            music_by: Vec::new(),
-        },
-        details,
-        changelog: Vec::new(),
-        cover_url: detail.cover_url.clone(),
-        cover_local: None,
-        thumb_url: None,
-        thumb_local: None,
-        samples: detail
-            .samples
-            .iter()
-            .map(|url| MetadataImageAsset {
-                url: url.clone(),
-                local_path: None,
-            })
-            .collect(),
-        videos,
-        updated_at: Db::now(),
-    }
-}
-
-/// 通販版详情 → 统一 GameMetadata
-fn build_fanza_mono_metadata(game_id: i64, cid: &str, detail: &FanzaMonoDetail) -> GameMetadata {
-    let tag_names: Vec<String> = detail.tags.iter().map(|(_, name)| name.clone()).collect();
-    let tag_name_refs: Vec<&str> = tag_names.iter().map(String::as_str).collect();
-    let merged =
-        crate::catalog::merge_platform_tags(crate::catalog::PlatformSource::FanzaMono, &detail.tags);
-    let age_category = crate::catalog::fanza_age_category(&tag_name_refs, Some(&detail.title));
-    let work_type = detail
-        .genre
-        .as_deref()
-        .map(crate::catalog::fanza_work_type)
-        .unwrap_or("其他游戏");
-
-    let videos: Vec<MetadataVideoAsset> = match detail.video_url.as_deref() {
-        Some(url) => vec![MetadataVideoAsset {
-            url: url.to_string(),
-            local_path: None,
-            title: Some("PV 宣传片".to_string()),
-            thumb_url: None,
-            thumb_local: None,
-        }],
-        None => Vec::new(),
-    };
-    let details = section_from_description(&detail.description);
-
-    GameMetadata {
-        game_id,
-        source: FanzaKind::Mono.source().to_string(),
-        workno: Some(cid.to_string()),
-        title: Some(detail.title.trim().to_string()).filter(|s| !s.is_empty()),
-        work_type: Some(work_type.to_string()),
-        age_category: Some(age_category.to_string()),
-        series_name: detail.series.clone().filter(|s| s != "----"),
-        maker_name: detail.brand.clone(),
-        maker_id: None,
-        release_date: detail.release_date.clone(),
-        rating: None,
-        tags: merged.tags,
-        raw_tags: merged.raw_tags,
-        creators: MetadataCreators {
-            illust_by: detail.illust.clone(),
-            scenario_by: detail.scenario.clone(),
-            voice_by: detail.voice.clone(),
-            music_by: Vec::new(),
-        },
-        details,
-        changelog: Vec::new(),
-        cover_url: detail.cover_url.clone(),
-        cover_local: None,
-        thumb_url: None,
-        thumb_local: None,
-        samples: detail
-            .samples
-            .iter()
-            .map(|url| MetadataImageAsset {
-                url: url.clone(),
-                local_path: None,
-            })
-            .collect(),
-        videos,
-        updated_at: Db::now(),
-    }
-}
-
-fn section_from_description(description: &Option<String>) -> Vec<MetadataDetailSection> {
-    match description {
-        Some(text) if !text.trim().is_empty() => vec![MetadataDetailSection {
-            heading: Some("作品介绍".to_string()),
-            body: text.trim().to_string(),
-            images: Vec::new(),
-        }],
-        _ => Vec::new(),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// v0.4.0：FANZA 搜索（URL 分流 / 裸 CID 探测 / 并发双路关键词）
-// ---------------------------------------------------------------------------
-
-/// 裸 CID 识别：`^[a-zA-Z0-9_]{5,20}$` 且必须同时含字母与数字（规格 L3.2）
-pub fn is_fanza_cid(input: &str) -> Option<String> {
-    let text = input.trim();
-    let Ok(re) = Regex::new(r"^[a-zA-Z0-9_]{5,20}$") else {
-        return None;
-    };
-    if !re.is_match(text) {
-        return None;
-    }
-    let has_alpha = text.chars().any(|c| c.is_ascii_alphabetic());
-    let has_digit = text.chars().any(|c| c.is_ascii_digit());
-    if has_alpha && has_digit {
-        Some(text.to_string())
-    } else {
-        None
-    }
-}
-
-/// 详情页 URL 分流：`dlsoft.dmm.co.jp/detail/{cid}` / `dmm.co.jp/mono/pcgame/-/detail/=/cid={cid}`
-pub fn fanza_detail_kind_from_url(input: &str) -> Option<(FanzaKind, String)> {
-    let text = input.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let dl = Regex::new(r"dlsoft\.dmm\.co\.jp/detail/([a-zA-Z0-9_]+)").ok()?;
-    if let Some(cap) = dl.captures(text) {
-        return Some((FanzaKind::Dl, cap[1].to_string()));
-    }
-    let mono = Regex::new(r"dmm\.co\.jp/mono/pcgame/-/detail/=/cid=([a-zA-Z0-9_]+)").ok()?;
-    mono.captures(text)
-        .map(|cap| (FanzaKind::Mono, cap[1].to_string()))
-}
-
-fn fanza_meta_item(
-    kind: FanzaKind,
-    cid: &str,
-    title: &str,
-    thumb: Option<&str>,
-    intro: Option<&str>,
-) -> MetadataSearchItem {
-    MetadataSearchItem {
-        workno: cid.to_string(),
-        title: title.trim().to_string(),
-        maker_name: None,
-        work_type: None,
-        thumb_url: thumb.map(str::to_string),
-        intro: intro.map(str::to_string),
-        source: kind.source().to_string(),
-    }
-}
-
-fn fanza_detail_url(kind: FanzaKind, cid: &str) -> String {
-    match kind {
-        FanzaKind::Dl => format!("https://dlsoft.dmm.co.jp/detail/{cid}/"),
-        FanzaKind::Mono => format!("https://www.dmm.co.jp/mono/pcgame/-/detail/=/cid={cid}/"),
-    }
-}
-
-/// 直查详情页拿到候选卡片（用于 URL / 裸 CID 精确直查）
-fn fanza_direct_lookup(
-    client: &Client,
-    kind: FanzaKind,
-    cid: &str,
-) -> AppResult<MetadataSearchItem> {
-    let url = fanza_detail_url(kind, cid);
-    let resp = client
-        .get(&url)
-        .header("Cookie", FANZA_COOKIE)
-        .send()
-        .map_err(|e| steam_network_err("FANZA 详情请求失败", e))?;
-    if !resp.status().is_success() {
-        return Err(AppError::InvalidInput(format!("未找到 FANZA 商品 {cid}")));
-    }
-    let html = resp
-        .text()
-        .map_err(|e| steam_network_err("FANZA 详情读取失败", e))?;
-    let (title, thumb, intro) = match kind {
-        FanzaKind::Dl => {
-            let detail = parse_fanza_dl_detail(&html);
-            let thumb = detail.cover_url.clone();
-            let intro = detail.description.clone();
-            (detail.title, thumb, intro)
-        }
-        FanzaKind::Mono => {
-            let detail = parse_fanza_mono_detail(&html);
-            let thumb = detail.cover_url.clone();
-            let intro = detail.description.clone();
-            (detail.title, thumb, intro)
-        }
-    };
-    if title.trim().is_empty() {
-        return Err(AppError::InvalidInput(format!("未找到 FANZA 商品 {cid}")));
-    }
-    Ok(fanza_meta_item(
-        kind,
-        cid,
-        &title,
-        thumb.as_deref(),
-        intro.as_deref(),
-    ))
-}
-
-/// 解析 FANZA DL 搜索结果页（`li.productListItem`）
-pub fn parse_fanza_dl_search(html: &str) -> Vec<MetadataSearchItem> {
-    let doc = Html::parse_document(html);
-    let Ok(item_sel) = Selector::parse("li.productListItem") else {
-        return Vec::new();
-    };
-    let Ok(link_sel) = Selector::parse(r#"a[href*="/detail/"]"#) else {
-        return Vec::new();
-    };
-    let Ok(img_sel) = Selector::parse("img") else {
-        return Vec::new();
-    };
-    let Ok(cid_re) = Regex::new(r"/detail/([a-zA-Z0-9_]+)") else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for li in doc.select(&item_sel) {
-        let Some(a) = li.select(&link_sel).next() else {
-            continue;
-        };
-        let href = a.value().attr("href").unwrap_or("");
-        let Some(cap) = cid_re.captures(href) else {
-            continue;
-        };
-        let cid = cap[1].to_string();
-        let img = li.select(&img_sel).next();
-        let title = a
-            .value()
-            .attr("title")
-            .map(str::to_string)
-            .or_else(|| {
-                img.and_then(|i| i.value().attr("alt"))
-                    .map(str::to_string)
-            })
-            .or_else(|| {
-                let text = a.text().collect::<String>().trim().to_string();
-                if text.is_empty() {
-                    None
-                } else {
-                    Some(text)
-                }
-            })
-            .unwrap_or_default();
-        if title.trim().is_empty() {
-            continue;
-        }
-        let thumb = img
-            .and_then(|i| i.value().attr("src"))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(fix_protocol_url);
-        if !out.iter().any(|item: &MetadataSearchItem| item.workno == cid) {
-            out.push(fanza_meta_item(
-                FanzaKind::Dl,
-                &cid,
-                &title,
-                thumb.as_deref(),
-                None,
-            ));
-        }
-    }
-    out
-}
-
-/// 解析 FANZA 通販搜索结果页（`#list li`）
-pub fn parse_fanza_mono_search(html: &str) -> Vec<MetadataSearchItem> {
-    let doc = Html::parse_document(html);
-    let Ok(item_sel) = Selector::parse("#list li") else {
-        return Vec::new();
-    };
-    let Ok(link_sel) = Selector::parse(r#"a[href*="cid="]"#) else {
-        return Vec::new();
-    };
-    let Ok(img_sel) = Selector::parse("img") else {
-        return Vec::new();
-    };
-    let Ok(cid_re) = Regex::new(r"cid=([a-zA-Z0-9_]+)") else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for li in doc.select(&item_sel) {
-        let Some(a) = li.select(&link_sel).next() else {
-            continue;
-        };
-        let href = a.value().attr("href").unwrap_or("");
-        let Some(cap) = cid_re.captures(href) else {
-            continue;
-        };
-        let cid = cap[1].to_string();
-        let img = li.select(&img_sel).next();
-        let title = a
-            .value()
-            .attr("title")
-            .map(str::to_string)
-            .or_else(|| {
-                img.and_then(|i| i.value().attr("alt"))
-                    .map(str::to_string)
-            })
-            .or_else(|| {
-                let text = a.text().collect::<String>().trim().to_string();
-                if text.is_empty() {
-                    None
-                } else {
-                    Some(text)
-                }
-            })
-            .unwrap_or_default();
-        if title.trim().is_empty() {
-            continue;
-        }
-        let thumb = img
-            .and_then(|i| i.value().attr("src"))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(fix_protocol_url);
-        if !out.iter().any(|item: &MetadataSearchItem| item.workno == cid) {
-            out.push(fanza_meta_item(
-                FanzaKind::Mono,
-                &cid,
-                &title,
-                thumb.as_deref(),
-                None,
-            ));
-        }
-    }
-    out
-}
-
-fn search_fanza_dl(client: &Client, term: &str) -> AppResult<Vec<MetadataSearchItem>> {
-    let url = format!("https://dlsoft.dmm.co.jp/list/?searchstr={term}");
-    let resp = client
-        .get(&url)
-        .header("Cookie", FANZA_COOKIE)
-        .send()
-        .map_err(|e| steam_network_err("FANZA DL 搜索请求失败", e))?;
-    if !resp.status().is_success() {
-        return Err(AppError::Network(format!(
-            "FANZA DL 搜索返回 HTTP {}",
-            resp.status()
-        )));
-    }
-    let html = resp
-        .text()
-        .map_err(|e| steam_network_err("FANZA DL 搜索读取失败", e))?;
-    Ok(parse_fanza_dl_search(&html))
-}
-
-fn search_fanza_mono(client: &Client, term: &str) -> AppResult<Vec<MetadataSearchItem>> {
-    let url = format!("https://www.dmm.co.jp/mono/pcgame/-/search/=/searchstr={term}/");
-    let resp = client
-        .get(&url)
-        .header("Cookie", FANZA_COOKIE)
-        .send()
-        .map_err(|e| steam_network_err("FANZA 通販搜索请求失败", e))?;
-    if !resp.status().is_success() {
-        return Err(AppError::Network(format!(
-            "FANZA 通販搜索返回 HTTP {}",
-            resp.status()
-        )));
-    }
-    let html = resp
-        .text()
-        .map_err(|e| steam_network_err("FANZA 通販搜索读取失败", e))?;
-    Ok(parse_fanza_mono_search(&html))
-}
-
-/// FANZA 搜索（规格 L2.1 / L3.2）：URL 分流 → 裸 CID 双路探测 → 关键词并发双路。
-///
-/// 单路失败容错：一路超时/报错而另一路成功时返回成功那路（失败路写 stderr 日志）；
-/// 合并排序固定 **DL 版置前、通販版置后**。
-pub fn search_fanza(cfg: &NetworkConfig, keyword: &str) -> AppResult<Vec<MetadataSearchItem>> {
-    let client = build_client(cfg, 25)?;
-
-    // 1. 详情页 URL 精确直查
-    if let Some((kind, cid)) = fanza_detail_kind_from_url(keyword) {
-        return Ok(vec![fanza_direct_lookup(&client, kind, &cid)?]);
-    }
-
-    // 2. 裸 CID：先 DL 再通販，均 404 则降级关键词搜索
-    if let Some(cid) = is_fanza_cid(keyword) {
-        if let Ok(item) = fanza_direct_lookup(&client, FanzaKind::Dl, &cid) {
-            return Ok(vec![item]);
-        }
-        if let Ok(item) = fanza_direct_lookup(&client, FanzaKind::Mono, &cid) {
-            return Ok(vec![item]);
-        }
-    }
-
-    // 3. 关键词并发双路
-    let term = urlencoding::encode(keyword.trim()).to_string();
-    let (dl_res, mono_res) = std::thread::scope(|scope| {
-        let dl = scope.spawn(|| search_fanza_dl(&client, &term));
-        let mono = scope.spawn(|| search_fanza_mono(&client, &term));
-        (dl.join().ok(), mono.join().ok())
-    });
-
-    let mut dl_items = Vec::new();
-    let mut dl_err: Option<AppError> = None;
-    match dl_res {
-        Some(Ok(items)) => dl_items = items,
-        Some(Err(err)) => {
-            eprintln!("FANZA DL 搜索失败：{err}");
-            dl_err = Some(err);
-        }
-        None => eprintln!("FANZA DL 搜索线程异常终止"),
-    }
-    let mut mono_items = Vec::new();
-    let mut mono_err: Option<AppError> = None;
-    match mono_res {
-        Some(Ok(items)) => mono_items = items,
-        Some(Err(err)) => {
-            eprintln!("FANZA 通販搜索失败：{err}");
-            mono_err = Some(err);
-        }
-        None => eprintln!("FANZA 通販搜索线程异常终止"),
-    }
-
-    if dl_items.is_empty() && mono_items.is_empty() {
-        // 两路都失败时把错误抛出（都成功但无结果则返回空列表）
-        if let Some(err) = dl_err.or(mono_err) {
-            return Err(err);
-        }
-        return Ok(Vec::new());
-    }
-
-    // DL 版置前、通販版置后
-    let mut out = dl_items;
-    out.extend(mono_items);
-    Ok(out)
-}
-
-/// FANZA DL 版详情抓取（视频为 `.m3u8`，不下载，仅保留 URL 与封面）
-pub fn fetch_fanza_dl_detail(cfg: &NetworkConfig, game_id: i64, cid: &str) -> AppResult<GameMetadata> {
-    let client = build_client(cfg, 30)?;
-    let url = fanza_detail_url(FanzaKind::Dl, cid);
-    let resp = client
-        .get(&url)
-        .header("Cookie", FANZA_COOKIE)
-        .send()
-        .map_err(|e| steam_network_err("FANZA DL 详情请求失败", e))?;
-    if !resp.status().is_success() {
-        return Err(AppError::InvalidInput(format!("未找到 FANZA DL 商品 {cid}")));
-    }
-    let html = resp
-        .text()
-        .map_err(|e| steam_network_err("FANZA DL 详情读取失败", e))?;
-    let detail = parse_fanza_dl_detail(&html);
-    if detail.title.trim().is_empty() {
-        return Err(AppError::InvalidInput(format!("FANZA DL 详情解析失败：{cid}")));
-    }
-    Ok(build_fanza_dl_metadata(game_id, cid, &detail))
-}
-
-/// FANZA 通販版详情抓取（视频为带 token 的 `.mp4` 直链，抓取管线须强制下载）
-pub fn fetch_fanza_mono_detail(
-    cfg: &NetworkConfig,
-    game_id: i64,
-    cid: &str,
-) -> AppResult<GameMetadata> {
-    let client = build_client(cfg, 30)?;
-    let url = fanza_detail_url(FanzaKind::Mono, cid);
-    let resp = client
-        .get(&url)
-        .header("Cookie", FANZA_COOKIE)
-        .send()
-        .map_err(|e| steam_network_err("FANZA 通販详情请求失败", e))?;
-    if !resp.status().is_success() {
-        return Err(AppError::InvalidInput(format!("未找到 FANZA 通販商品 {cid}")));
-    }
-    let html = resp
-        .text()
-        .map_err(|e| steam_network_err("FANZA 通販详情读取失败", e))?;
-    let detail = parse_fanza_mono_detail(&html);
-    if detail.title.trim().is_empty() {
-        return Err(AppError::InvalidInput(format!(
-            "FANZA 通販详情解析失败：{cid}"
-        )));
-    }
-    Ok(build_fanza_mono_metadata(game_id, cid, &detail))
-}
-
-/// 通販版视频强制下载判定（规格 L3.5：忽略「下载视频」开关，防 token 过期）
-pub fn fanza_mono_forces_video_download(meta: &GameMetadata) -> bool {
-    meta.source == FanzaKind::Mono.source()
-        && meta
-            .videos
-            .iter()
-            .any(|v| v.url.to_ascii_lowercase().contains(".mp4"))
-}
-
 // ---------------------------------------------------------------------------
 // v0.4.0：游戏标识层零配置自动识别（规格 L3.1）
 // ---------------------------------------------------------------------------
@@ -2690,7 +706,7 @@ fn clean_folder_name(name: &str) -> String {
 
 /// 打开「下载在线元数据」弹窗时自动识别目录编号或清洗游戏名预填搜索（规格 L3.1）。
 ///
-/// 优先级：`steam_appid.txt` → `RJ/VJ/BJ` → `ST/Steam/AppID` 数字 → `CID/DMM` → 清洗目录名。
+/// 优先级：`steam_appid.txt` → `ST/Steam/AppID` 数字 → 插件 provider 规则 → 清洗目录名。
 pub fn detect_game_search_hint(db: &Db, game_id: i64) -> AppResult<SearchHint> {
     let (root, rel_path) = db.with(|conn| {
         let (repo_id, rel): (i64, String) = conn
@@ -2753,18 +769,7 @@ pub fn detect_game_search_hint(db: &Db, game_id: i64) -> AppResult<SearchHint> {
         }
     }
 
-    // 2. 目录名含 DLsite 作品编号
-    if let Ok(re) = Regex::new(r"(?i)(?:RJ|VJ|BJ)\d{6,8}") {
-        if let Some(m) = re.find(&folder) {
-            return Ok(SearchHint {
-                suggested_source: Some("dlsite".into()),
-                query: m.as_str().to_ascii_uppercase(),
-                auto_search: true,
-            });
-        }
-    }
-
-    // 3. 目录名含 Steam AppID（ST4419990 / Steam_4419990 / AppID4419990）
+    // 2. 目录名含 Steam AppID（ST4419990 / Steam_4419990 / AppID4419990）
     //    注意：Rust regex 不支持 lookahead，用 `\b` 代替规格里的 `(?!\d)`
     if let Ok(re) = Regex::new(r"(?i)(?:ST|Steam[_-]?|AppID[_-]?)\s*(\d{4,7})\b") {
         if let Some(cap) = re.captures(&folder) {
@@ -2776,18 +781,7 @@ pub fn detect_game_search_hint(db: &Db, game_id: i64) -> AppResult<SearchHint> {
         }
     }
 
-    // 4. 目录名含 FANZA CID（CID_akbs_0126 / DMM_akbs_0126）
-    if let Ok(re) = Regex::new(r"(?i)(?:CID[=_]?|DMM[=_]?)([a-z0-9_]{5,20})") {
-        if let Some(cap) = re.captures(&folder) {
-            return Ok(SearchHint {
-                suggested_source: Some("fanza".into()),
-                query: cap[1].to_string(),
-                auto_search: true,
-            });
-        }
-    }
-
-    // 5. v0.4.0：已启用插件 provider 的 `id_patterns` / `url_patterns` 动态匹配（规格 §2.4）
+    // 3. v0.4.0：已启用插件 provider 的 `id_patterns` / `url_patterns` 动态匹配（规格 §2.4）
     if let Some(hint) = crate::plugins::match_provider_patterns(&folder)? {
         return Ok(hint);
     }
@@ -2800,8 +794,7 @@ pub fn detect_game_search_hint(db: &Db, game_id: i64) -> AppResult<SearchHint> {
     })
 }
 
-/// 统一搜索入口（Phase 6）：内置 `dlsite` / `steam` / `fanza`（fanza = DL + 通販双路）；
-/// v0.4.0 起 `source` 命中已启用插件 provider 时改由插件 Python CLI 执行（规格 §3.3）。
+/// 统一搜索入口：内置仅 Steam；其他数据源由已启用插件 provider 提供（规格 §3.3）。
 pub fn search_metadata(
     db: &Db,
     cfg: &NetworkConfig,
@@ -2811,11 +804,12 @@ pub fn search_metadata(
     if let Some(items) = crate::plugins::search_via_plugin(db, source, keyword, cfg)? {
         return Ok(items);
     }
-    match source {
-        "steam" => search_steam(cfg, keyword),
-        "fanza" => search_fanza(cfg, keyword),
-        _ => search_dlsite(cfg, keyword),
+    if source == "steam" {
+        return search_steam(cfg, keyword);
     }
+    Err(AppError::InvalidInput(format!(
+        "数据源「{source}」不可用：内置数据源仅 Steam，其他数据源需在设置中启用对应的扩展插件"
+    )))
 }
 
 /// 统一抓取入口（Phase 6）：跨主源整条覆盖需 `force_overwrite = true`
@@ -2977,7 +971,7 @@ pub fn apply_manual_patch(
     if let Some(value) = work_type.as_deref() {
         if !catalog.is_work_type_name(value) {
             return Err(AppError::InvalidInput(format!(
-                "作品类型「{value}」不在 DLsite 25 项规范词表内"
+                "作品类型「{value}」不在 25 项规范词表内"
             )));
         }
     }
@@ -3016,10 +1010,18 @@ pub fn apply_manual_patch(
     // - 不可见存量：库中已有的 extra（女性向）标签 ID 原样保留，改标题 / 清空也不丢失；
     // - 最终落库 = 不可见存量 ∪ 可见新标签（去重）。
     // `raw_tags` 只读，保留库中现有值（规格 L5 / Phase 2）。
+    // v0.4.0 §2.1.1-3 无损分层保存：
+    // - 可见新标签：只放行当前激活词表中 `scope != "extra"` 的项（词表外 / 女性向静默丢弃）；
+    // - 不可见存量：库中已有的「不在激活词表 / 女性向」标签 ID 原样保留（禁用插件、历史词条迁出后仍不丢）；
+    // - 最终落库 = 不可见存量 ∪ 可见新标签（去重）。
+    // `raw_tags` 只读，保留库中现有值（规格 L5 / Phase 2）。
     let preserved: Vec<String> = meta
         .tags
         .iter()
-        .filter(|id| catalog.is_hidden_tag(id))
+        .filter(|id| match catalog.genre(id) {
+            None => true,
+            Some(genre) => genre.scope == "extra",
+        })
         .cloned()
         .collect();
     meta.tags = catalog.normalize_tag_list_visible(&trim_list(&patch.tags));
@@ -3475,7 +1477,7 @@ pub fn fetch_and_prepare(
         ));
     }
 
-    // ── 按数据源抓取（内置 dlsite / steam / fanza_dl / fanza_mono；v0.4.0 起支持插件 provider）──
+    // ── 按数据源抓取：内置仅 Steam；其他数据源由已启用插件 provider 提供（v0.4.0 插件插槽）──
     let mut plugin_force_video = false;
     let mut new_meta = match crate::plugins::find_provider(source) {
         Some(_) => {
@@ -3484,15 +1486,15 @@ pub fn fetch_and_prepare(
             plugin_force_video = force;
             meta
         }
-        None => match source {
-            "steam" => fetch_steam_detail(&cfg, game_id, workno)?,
-            "fanza_dl" => fetch_fanza_dl_detail(&cfg, game_id, workno)?,
-            "fanza_mono" => fetch_fanza_mono_detail(&cfg, game_id, workno)?,
-            _ => scrape_dlsite_work(&cfg, game_id, workno)?,
-        },
+        None if source == "steam" => fetch_steam_detail(&cfg, game_id, workno)?,
+        None => {
+            return Err(AppError::InvalidInput(format!(
+                "数据源「{source}」不可用：内置数据源仅 Steam，其他数据源需在设置中启用对应的扩展插件"
+            )));
+        }
     };
 
-    // 跨主源（dlsite / steam / fanza 三大类之间）必须整条覆盖：前端确认后传 force_overwrite
+    // 跨主源（各主源之间）必须整条覆盖：前端确认后传 force_overwrite
     let same_main = old_meta
         .as_ref()
         .map(|m| main_source(&m.source) == main_source(&new_meta.source));
@@ -3530,9 +1532,8 @@ pub fn fetch_and_prepare(
     let need_samples = need("samples");
     let need_details = need("details");
     let need_video_thumbs = need("videos");
-    // 通販版带 token 的 .mp4 直链强制下载（防过期），无视「下载视频」开关；
-    // v0.4.0：插件 fetch 的 `force_download_video` 同样强制下载。
-    let force_videos = fanza_mono_forces_video_download(&new_meta) || plugin_force_video;
+    // 插件 fetch 可要求强制下载视频（如带 token 的直链，防过期），无视「下载视频」开关
+    let force_videos = plugin_force_video;
     let need_videos = (cfg.download_video || force_videos) && need_video_thumbs;
 
     let mut total_downloads = 0usize;
@@ -3844,14 +1845,11 @@ fn cancelled_outcome() -> MetadataFetchOutcome {
     }
 }
 
-/// 数据源 → 主源（跨源覆盖判定用：`dlsite` / `steam` / `fanza` 三大类）
-/// 跨源覆盖判断用的「主源」：内置 `steam` / `fanza*` / `dlsite`（含 `manual`）；
-/// v0.4.0 起插件 provider / 子源 → 其主 provider id（规格 §3.3）。
+/// 跨源覆盖判断用的「主源」：内置 `steam` / `manual`；插件 provider / 子源 → 其主 provider id。
+/// 未知来源（如历史档案的旧数据源标识）原样返回，保证同标识互相视为同源。
 pub fn main_source(source: &str) -> String {
     match source {
-        "steam" => "steam".to_string(),
-        "dlsite" | "manual" => "dlsite".to_string(),
-        s if s.starts_with("fanza") => "fanza".to_string(),
+        "steam" | "manual" => source.to_string(),
         other => crate::plugins::provider_main_source(other).unwrap_or_else(|| other.to_string()),
     }
 }
@@ -4363,36 +2361,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_is_dlsite_workno() {
-        assert_eq!(is_dlsite_workno("rj01452332"), Some("RJ01452332".into()));
-        assert_eq!(is_dlsite_workno("  VJ011095 "), Some("VJ011095".into()));
-        assert_eq!(is_dlsite_workno("TinkerBell"), None);
-    }
-
-    #[test]
-    fn test_unpack_nuxt_devalue() {
-        let raw = r#"[["ShallowReactive",1],{"data":2},["ShallowReactive",3],{"title":4,"introductions":5},"测试标题",[6],{"title":7,"body":8},"世界观",[9],{"intro":10,"image_info":11},"第一行<br />第二行",{"url":12},"//img.dlsite.jp/modpub/images2/parts/test.jpg"]"#;
-        let v = unpack_nuxt_devalue(raw).expect("devalue should unpack");
-        let (details, _, _) = extract_nuxt_rich_content(&format!(
-            r#"<html><script id="__NUXT_DATA__">{raw}</script></html>"#
-        ));
-        assert!(v.is_object());
-        assert_eq!(details.len(), 1);
-        assert_eq!(details[0].heading.as_deref(), Some("世界观"));
-        assert_eq!(details[0].body, "第一行\n第二行");
-        assert_eq!(details[0].images.len(), 1);
-        assert_eq!(
-            details[0].images[0].url,
-            "https://img.dlsite.jp/modpub/images2/parts/test.jpg"
-        );
-    }
-
-    #[test]
     fn test_compare_metadata_rules() {
         let old = GameMetadata {
             game_id: 1,
-            source: "dlsite".into(),
-            workno: Some("RJ01452332".into()),
+            source: "steam".into(),
+            workno: Some("4419990".into()),
             title: Some("旧标题".into()),
             maker_name: None,
             tags: vec!["RPG".into()],
@@ -4400,8 +2373,8 @@ mod tests {
         };
         let new = GameMetadata {
             game_id: 1,
-            source: "dlsite".into(),
-            workno: Some("RJ01452332".into()), // 相同 -> SkipSame
+            source: "steam".into(),
+            workno: Some("4419990".into()), // 相同 -> SkipSame
             title: Some("新标题".into()),       // 不同 -> Conflict
             maker_name: Some("月夜鸦".into()),  // 空缺 -> AutoFill
             tags: vec!["RPG".into()],           // 相同 -> SkipSame
@@ -4426,14 +2399,14 @@ mod tests {
         };
         let old = GameMetadata {
             game_id: 1,
-            source: "dlsite".into(),
-            videos: vec![vid("https://file.chobit.cc/a/x.mp4")],
+            source: "steam".into(),
+            videos: vec![vid("https://example.com/a/x.mp4")],
             ..Default::default()
         };
         let new = GameMetadata {
             game_id: 1,
-            source: "dlsite".into(),
-            videos: vec![vid("https://file.chobit.cc/a/x.mp4")],
+            source: "steam".into(),
+            videos: vec![vid("https://example.com/a/x.mp4")],
             ..Default::default()
         };
         let cmp = |download_video: bool| {
@@ -4450,7 +2423,7 @@ mod tests {
     #[test]
     fn test_metadata_video_asset_deserialize_without_thumb() {
         // 老数据（无 thumb_url / thumb_local）必须无缝反序列化，不触发 SQLite 迁移
-        let legacy = r#"[{"url":"https://file.chobit.cc/a/x.mp4","local_path":null,"title":"PV"}]"#;
+        let legacy = r#"[{"url":"https://example.com/a/x.mp4","local_path":null,"title":"PV"}]"#;
         let vids: Vec<MetadataVideoAsset> = serde_json::from_str(legacy).unwrap();
         assert_eq!(vids.len(), 1);
         assert_eq!(vids[0].title.as_deref(), Some("PV"));
@@ -4474,12 +2447,12 @@ mod tests {
         };
         let mk = |videos: Vec<MetadataVideoAsset>| GameMetadata {
             game_id: 1,
-            source: "dlsite".into(),
+            source: "steam".into(),
             videos,
             ..Default::default()
         };
-        let url = "https://file.chobit.cc/a/x.mp4";
-        let thumb = "https://file.chobit.cc/a/x_thumb.jpg";
+        let url = "https://example.com/a/x.mp4";
+        let thumb = "https://example.com/a/x_thumb.jpg";
         let cmp = |old: &GameMetadata, new: &GameMetadata, download_video: bool| {
             compare_metadata(Some(old), new, download_video)
                 .into_iter()
@@ -4516,7 +2489,7 @@ mod tests {
         );
 
         // 封面 URL 变了 → 需要更新
-        let new = mk(vec![vid(url, Some("https://file.chobit.cc/a/x_thumb2.jpg"), None)]);
+        let new = mk(vec![vid(url, Some("https://example.com/a/x_thumb2.jpg"), None)]);
         assert_eq!(
             cmp(&old, &new, false).get("videos"),
             Some(&FieldCompare::AutoFill)
@@ -4543,9 +2516,9 @@ mod tests {
 
         let mut target = GameMetadata {
             game_id: 1,
-            source: "dlsite".into(),
+            source: "steam".into(),
             videos: vec![MetadataVideoAsset {
-                url: "https://file.chobit.cc/a/x.mp4".into(),
+                url: "https://example.com/a/x.mp4".into(),
                 local_path: Some(old_video.to_string_lossy().to_string()),
                 title: None,
                 thumb_url: None,
@@ -4555,12 +2528,12 @@ mod tests {
         };
         let new_meta = GameMetadata {
             game_id: 1,
-            source: "dlsite".into(),
+            source: "steam".into(),
             videos: vec![MetadataVideoAsset {
-                url: "https://file.chobit.cc/a/x.mp4".into(),
+                url: "https://example.com/a/x.mp4".into(),
                 local_path: None, // 关闭开关后新数据没有本地视频
                 title: Some("PV".into()),
-                thumb_url: Some("https://file.chobit.cc/a/x_thumb.jpg".into()),
+                thumb_url: Some("https://example.com/a/x_thumb.jpg".into()),
                 thumb_local: Some(new_thumb.to_string_lossy().to_string()),
             }],
             ..Default::default()
@@ -4587,186 +2560,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn test_parse_chobit_embed_media_thumb_sources() {
-        // 1) meta[itemprop="thumbnailUrl"] 优先（无裁切原图），胜过 data-poster
-        let html = r#"<html><head><meta itemprop="thumbnailUrl" content="https://file.chobit.cc/a/thumb_meta.jpg"></head><body>
-        <div class="video-js" data-poster="https://file.chobit.cc/a/thumb_poster.jpg">
-        <video><source src="https://file.chobit.cc/a/x.mp4" type="video/mp4"></video></div>
-        </body></html>"#;
-        let (url, thumb) = parse_chobit_embed_media(html).expect("video + thumb");
-        assert_eq!(url, "https://file.chobit.cc/a/x.mp4");
-        assert_eq!(thumb.as_deref(), Some("https://file.chobit.cc/a/thumb_meta.jpg"));
-
-        // 2) 无 meta 时取 video.js 容器 data-poster
-        let html = r#"<div class="video-js" data-poster="https://file.chobit.cc/a/p.jpg">
-        <video><source src="//file.chobit.cc/a/x.mp4" type="video/mp4"></video></div>"#;
-        let (_, thumb) = parse_chobit_embed_media(html).unwrap();
-        assert_eq!(thumb.as_deref(), Some("https://file.chobit.cc/a/p.jpg"));
-
-        // 3) 再退到原生 video 的 data-poster，站内相对路径补全 chobit.cc
-        let html = r#"<video data-poster="/contents/a/p2.jpg"><source src="https://file.chobit.cc/a/x.mp4" type="video/mp4"></video>"#;
-        let (_, thumb) = parse_chobit_embed_media(html).unwrap();
-        assert_eq!(thumb.as_deref(), Some("https://chobit.cc/contents/a/p2.jpg"));
-
-        // 4) 无任何封面：视频直链仍可用，thumb 为 None（前端走首帧兜底）
-        let html = r#"<video><source src="https://file.chobit.cc/a/x.mp4" type="video/mp4"></video>"#;
-        let (url, thumb) = parse_chobit_embed_media(html).unwrap();
-        assert_eq!(url, "https://file.chobit.cc/a/x.mp4");
-        assert!(thumb.is_none());
-
-        // 5) 没有视频 → 整体 None
-        assert!(parse_chobit_embed_media("<div>没有试看内容</div>").is_none());
-    }
-
-    #[test]
-    fn test_extract_videos_from_val_reads_thumb_fields() {
-        let raw: Value = serde_json::from_str(
-            r#"{"movies":[
-                {"url":"https://cdn.example.com/a.mp4","title":"PV1","thumbnail":"//cdn.example.com/a.jpg"},
-                {"url":"https://cdn.example.com/b.mp4","poster":"https://cdn.example.com/b.jpg"},
-                {"url":"https://cdn.example.com/c.mp4"},
-                {"url":"https://cdn.example.com/a.mp4","thumb":"https://cdn.example.com/a2.jpg"}
-            ]}"#,
-        )
-        .unwrap();
-        let mut videos: Vec<MetadataVideoAsset> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
-        extract_videos_from_val(&raw["movies"], &mut videos, &mut seen);
-
-        assert_eq!(videos.len(), 3);
-        assert_eq!(
-            videos[0].thumb_url.as_deref(),
-            Some("https://cdn.example.com/a.jpg")
-        );
-        assert_eq!(
-            videos[1].thumb_url.as_deref(),
-            Some("https://cdn.example.com/b.jpg")
-        );
-        assert_eq!(videos[2].thumb_url, None);
-        // 重复命中的同 URL 不新增条目，但会补填缺失封面
-        assert_eq!(videos.len(), 3);
-    }
-
-    #[test]
-    fn test_parse_chobit_embed_html_picks_highest_height() {
-        // 真实形态：低画質 360p / 中画質 480p（data-default 为 HTML 实体编码）/ 720p
-        let html = r#"<html><body><video id="v">
-<source src="https://file.chobit.cc/contents/a/x_360.mp4" type="video/mp4" data-res="低画質 (360p)" data-width="254" data-height="360">
-<source src="https://file.chobit.cc/contents/a/x_480.mp4" type="video/mp4" data-width="340" data-height="480" data-default=&quot;true&quot;>
-<source src="https://file.chobit.cc/contents/a/x_720.mp4" type="video/mp4" data-width="1280" data-height="720">
-</video></body></html>"#;
-        assert_eq!(
-            parse_chobit_embed_html(html).as_deref(),
-            Some("https://file.chobit.cc/contents/a/x_720.mp4")
-        );
-    }
-
-    #[test]
-    fn test_parse_chobit_embed_html_prefers_default_on_tie() {
-        // 同画质：带 data-default 的优先（实体编码的 &quot;true&quot; 也要被识别）
-        let html = r#"<video>
-<source src="https://file.chobit.cc/a/plain.mp4" type="video/mp4" data-height="480">
-<source src="https://file.chobit.cc/a/default.mp4" type="video/mp4" data-height="480" data-default=&quot;true&quot;>
-</video>"#;
-        assert_eq!(
-            parse_chobit_embed_html(html).as_deref(),
-            Some("https://file.chobit.cc/a/default.mp4")
-        );
-        // 均无 data-height 时同样优先 data-default
-        let html = r#"<video>
-<source src="https://file.chobit.cc/a/first.mp4" type="video/mp4">
-<source src="https://file.chobit.cc/a/second.mp4" type="video/mp4" data-default="true">
-</video>"#;
-        assert_eq!(
-            parse_chobit_embed_html(html).as_deref(),
-            Some("https://file.chobit.cc/a/second.mp4")
-        );
-    }
-
-    #[test]
-    fn test_parse_chobit_embed_html_fallbacks() {
-        // 无 data-height 且无 data-default → 取第一条有效 source
-        let html = r#"<video><source src="https://file.chobit.cc/a/first.mp4" type="video/mp4"><source src="https://file.chobit.cc/a/second.mp4" type="video/mp4"></video>"#;
-        assert_eq!(
-            parse_chobit_embed_html(html).as_deref(),
-            Some("https://file.chobit.cc/a/first.mp4")
-        );
-        // 站内相对路径补全为 https://chobit.cc/...
-        let html = r#"<video><source src="/contents/a/rel.mp4" type="video/mp4"></video>"#;
-        assert_eq!(
-            parse_chobit_embed_html(html).as_deref(),
-            Some("https://chobit.cc/contents/a/rel.mp4")
-        );
-        // 协议相对 // → 补 https:
-        let html = r#"<video><source src="//file.chobit.cc/a/p.mp4" type="video/mp4"></video>"#;
-        assert_eq!(
-            parse_chobit_embed_html(html).as_deref(),
-            Some("https://file.chobit.cc/a/p.mp4")
-        );
-    }
-
-    #[test]
-    fn test_parse_chobit_embed_html_meta_fallback() {
-        let html = r#"<html><head><meta itemprop="contentUrl" content="https://file.chobit.cc/a/meta.mp4"></head><body></body></html>"#;
-        assert_eq!(
-            parse_chobit_embed_html(html).as_deref(),
-            Some("https://file.chobit.cc/a/meta.mp4")
-        );
-    }
-
-    #[test]
-    fn test_parse_chobit_embed_html_no_video() {
-        // 音声作品只有音频 source：不得被当作视频
-        let html = r#"<video><source src="https://file.chobit.cc/a/x.mp3" type="audio/mpeg"></video>"#;
-        assert_eq!(parse_chobit_embed_html(html), None);
-        let html = r#"<html><body><p>没有试看内容</p><video></video></body></html>"#;
-        assert_eq!(parse_chobit_embed_html(html), None);
-    }
-
-    #[test]
-    fn test_is_chobit_embed_url() {
-        assert!(is_chobit_embed_url(
-            "https://chobit.cc/embed/3fbm9/7002hop1?dlsite=1"
-        ));
-        assert!(is_chobit_embed_url("https://www.chobit.cc/embed/abc"));
-        assert!(is_chobit_embed_url("https://chobit.cc:443/embed/abc"));
-        assert!(!is_chobit_embed_url("http://chobit.cc/embed/abc")); // 必须 https
-        assert!(!is_chobit_embed_url("https://chobit.cc.evil.com/embed/abc"));
-        assert!(!is_chobit_embed_url("https://notchobit.cc/embed/abc"));
-    }
-
-    #[test]
-    fn test_parse_fsr_search_html() {
-        let html = r##"
-        <table class="n_worklist">
-          <tr>
-            <td><div data-product_id="RJ01452332"></div><img :src="is_show ? '//img.dlsite.jp/a.jpg' : ''" /></td>
-            <td><div class="work_name"><a href="#">星穹边境</a></div><div class="maker_name"><a href="#">月夜鸦</a></div><div class="work_text">简介文本</div></td>
-          </tr>
-        </table>"##;
-        let items = parse_fsr_search_html(html);
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].workno, "RJ01452332");
-        assert_eq!(items[0].title, "星穹边境");
-        assert_eq!(items[0].thumb_url.as_deref(), Some("https://img.dlsite.jp/a.jpg"));
-    }
-
-    #[test]
-    fn test_parse_revisions_json() {
-        let raw: Value = serde_json::from_str(
-            r#"{"success":true,"list":[{"release_date":"2026年01月31日","content_update_type":["内容追加"],"info":"Ver1.10:シーン追加(+9シーン)"},{"release_date":"2025年12月15日","content_update_type":["誤字脱字修正","不具合修正"],"info":"誤字修正<br />進行不能修正"}]}"#,
-        )
-        .unwrap();
-        let items = parse_revisions_json(&raw);
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0].date.as_deref(), Some("2026年01月31日"));
-        assert_eq!(items[0].version.as_deref(), Some("内容追加"));
-        assert_eq!(items[0].body, "Ver1.10:シーン追加(+9シーン)");
-        assert_eq!(items[1].version.as_deref(), Some("誤字脱字修正 / 不具合修正"));
-        assert_eq!(items[1].body, "誤字修正\n進行不能修正");
-    }
-
     fn temp_db(tag: &str) -> (Db, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "sakugame_meta_{}_{}",
@@ -4789,7 +2582,7 @@ mod tests {
             c.execute(
                 "INSERT INTO games(repository_id, relative_path, layout, display_name, game_code,
                     size_bytes, status, created_at, updated_at)
-                 VALUES(?1, 'RJ00000001', 'standard', '扫描名', 'RJ00000001', 0, 'ok', 'now', 'now')",
+                 VALUES(?1, 'G00000001', 'standard', '扫描名', 'G00000001', 0, 'ok', 'now', 'now')",
                 params![repo_id],
             )?;
             Ok(c.last_insert_rowid())
@@ -4869,7 +2662,7 @@ mod tests {
                     game_id,
                     source: "steam".into(),
                     title: Some("T".into()),
-                    tags: vec!["326".into()],
+                    tags: vec!["011".into()],
                     raw_tags: vec!["回合制战斗".into(), "类 Rogue".into()],
                     updated_at: Db::now(),
                     ..Default::default()
@@ -4881,7 +2674,7 @@ mod tests {
         let patch = GameMetadataPatch {
             title: Some("T".into()),
             // 合法 id / 非法 id / 合规别名 / 脏标签混在一起
-            tags: vec!["326".into(), "999".into(), "精神支配".into(), "脏标签".into()],
+            tags: vec!["011".into(), "999".into(), "科幻".into(), "脏标签".into()],
             ..Default::default()
         };
         let meta = db
@@ -4892,7 +2685,7 @@ mod tests {
                 Ok(m)
             })
             .unwrap();
-        assert_eq!(meta.tags, vec!["326"], "非法 id / 别名应归一化或丢弃");
+        assert_eq!(meta.tags, vec!["011", "010"], "非法 id / 别名应归一化或丢弃");
         assert_eq!(
             meta.raw_tags,
             vec!["回合制战斗".to_string(), "类 Rogue".to_string()],
@@ -4915,7 +2708,7 @@ mod tests {
                     game_id,
                     source: "steam".into(),
                     title: Some("T".into()),
-                    tags: vec!["326".into(), "053".into(), "651".into()],
+                    tags: vec!["011".into(), "053".into(), "651".into()],
                     updated_at: Db::now(),
                     ..Default::default()
                 },
@@ -4955,7 +2748,7 @@ mod tests {
 
         let patch = GameMetadataPatch {
             title: Some("T".into()),
-            tags: vec!["326".into(), "053".into(), "健全".into()],
+            tags: vec!["011".into(), "053".into(), "健全".into()],
             ..Default::default()
         };
         let meta = db
@@ -4966,7 +2759,7 @@ mod tests {
                 Ok(m)
             })
             .unwrap();
-        assert_eq!(meta.tags, vec!["326"], "extra 词条不应作为新标签落库");
+        assert_eq!(meta.tags, vec!["011"], "extra 词条不应作为新标签落库");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5002,10 +2795,10 @@ mod tests {
 
         let patch = GameMetadataPatch {
             title: Some("  手动标题  ".into()),
-            workno: Some("RJ00000002".into()),
+            workno: Some("ABC00000002".into()),
             work_type: Some("冒险".into()),
             age_category: Some("全年龄".into()),
-            tags: vec!["326".into(), "洗脑".into(), "精神支配".into(), "".into()],
+            tags: vec!["011".into(), "运动/体育".into(), "体育".into(), "".into()],
             details: vec![MetadataDetailSection {
                 heading: Some("■あらすじ".into()),
                 body: "正文".into(),
@@ -5033,10 +2826,10 @@ mod tests {
 
         assert_eq!(meta.source, "manual");
         assert_eq!(meta.title.as_deref(), Some("手动标题"));
-        assert_eq!(meta.workno.as_deref(), Some("RJ00000002"));
-        // v0.4.0：标签统一归一化为 DLsite genre_id（旧中文名 / 合规别名可转换，重复与空值去掉）
-        assert_eq!(meta.tags, vec!["326".to_string()]);
-        assert!(meta.raw_tags.is_empty(), "DLsite 手动补丁不带原始标签");
+        assert_eq!(meta.workno.as_deref(), Some("ABC00000002"));
+        // v0.4.0：标签统一归一化为词表 genre_id（旧中文名 / 别名可转换，重复与空值去掉）
+        assert_eq!(meta.tags, vec!["011".to_string()]);
+        assert!(meta.raw_tags.is_empty(), "手动补丁不带原始标签");
         assert_eq!(meta.details.len(), 1);
         assert_eq!(meta.details[0].images.len(), 1);
 
@@ -5051,7 +2844,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(name, "手动标题");
-        assert_eq!(code.as_deref(), Some("RJ00000002"));
+        assert_eq!(code.as_deref(), Some("ABC00000002"));
 
         // 再次读取与写入内容一致
         let loaded = db
@@ -5121,7 +2914,7 @@ mod tests {
                     local_path: Some("C:/meta/samples/imp_1.png".into()),
                 },
                 MetadataImageAsset {
-                    url: "https://img.dlsite.jp/x.jpg".into(),
+                    url: "https://example.com/x.jpg".into(),
                     local_path: None,
                 },
             ],
@@ -5146,7 +2939,7 @@ mod tests {
             .expect("metadata persisted");
         assert_eq!(loaded.cover_local.as_deref(), Some("C:/meta/cover.png"));
         assert_eq!(loaded.samples.len(), 2);
-        assert_eq!(loaded.samples[1].url, "https://img.dlsite.jp/x.jpg");
+        assert_eq!(loaded.samples[1].url, "https://example.com/x.jpg");
 
         // 移除封面：cover_local 置空后 games.cover_path 也应为 NULL
         let cleared = GameMetadataPatch {
@@ -5216,7 +3009,7 @@ $J( function() {
             Some("1950450")
         );
         assert_eq!(is_steam_appid("Loop Queen"), None);
-        assert_eq!(is_steam_appid("RJ01452332"), None);
+        assert_eq!(is_steam_appid("ABC12345"), None);
         assert_eq!(is_steam_appid("123"), None, "3 位数字不算 AppID");
         assert_eq!(is_steam_appid(""), None);
     }
@@ -5226,7 +3019,7 @@ $J( function() {
         let page = parse_steam_store_html(STEAM_STORE_HTML);
         assert_eq!(page.tags.len(), 7);
         assert_eq!(page.tags[0], (21, "冒险".to_string()));
-        assert_eq!(page.tags[5], (9130, "动漫色情".to_string()));
+        assert_eq!(page.tags[5].0, 9130);
         assert_eq!(page.rating, Some(3.75), "75% 好评率 → 3.75 分");
     }
 
@@ -5265,7 +3058,7 @@ $J( function() {
         assert_eq!(meta.title.as_deref(), Some("勇者伊尔米娜英雄传0"));
         assert_eq!(meta.maker_name.as_deref(), Some("TestDev"));
         assert_eq!(meta.release_date.as_deref(), Some("2025 年 8 月 21 日"));
-        assert_eq!(meta.age_category.as_deref(), Some("R18"), "色情内容/动漫色情标签 → R18");
+        assert_eq!(meta.age_category.as_deref(), Some("R18"), "成人标签（id 12095/9130）→ R18");
         assert_eq!(meta.work_type.as_deref(), Some("角色扮演"), "genres[0].id=3 → 角色扮演");
         assert_eq!(meta.rating, Some(3.75));
 
@@ -5328,240 +3121,10 @@ $J( function() {
         };
         assert_eq!(mk("[3]", "").age_category.as_deref(), Some("R18"));
         assert_eq!(mk("[4]", "").age_category.as_deref(), Some("R18"));
-        assert_eq!(mk("[]", "12095:色情内容").age_category.as_deref(), Some("R18"));
+        assert_eq!(mk("[]", "12095:tag").age_category.as_deref(), Some("R18"));
         assert_eq!(mk("[1]", "").age_category.as_deref(), Some("R15"));
-        assert_eq!(mk("[]", "6650:裸露").age_category.as_deref(), Some("R15"));
+        assert_eq!(mk("[]", "6650:tag").age_category.as_deref(), Some("R15"));
         assert_eq!(mk("[]", "").age_category.as_deref(), Some("全年龄"));
-    }
-
-    // -----------------------------------------------------------------------
-    // v0.4.0：FANZA 双商城解析（内联夹具，取自 _local 真实页面裁剪）
-    // -----------------------------------------------------------------------
-
-    const FANZA_DL_HTML: &str = r#"
-<h1>Role player:小粥姉妹の粘膜ポトレ ぐりぐちゃLIVE！</h1>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Role player:小粥姉妹の粘膜ポトレ ぐりぐちゃLIVE！","image":"https://pics.dmm.co.jp/digital/pcgame/akbs_0126/akbs_0126pl.jpg","description":"2025/11/10　以下更新内容にて、製品データの差し替えを行いました。","aggregateRating":{"@type":"AggregateRating","ratingValue":4.8,"ratingCount":139,"bestRating":5,"worstRating":1,"reviewCount":60}}</script>
-<div class="contentsDetailTop__tableRow"><div>ブランド</div><div>あかべぇそふとつぅ</div></div>
-<div class="contentsDetailBottom__tableRow"><div>原画</div><div>浅海朝美</div></div>
-<div class="contentsDetailBottom__tableRow"><div>シナリオ</div><div>泰良則充</div></div>
-<div class="contentsDetailBottom__tableRow"><div>声優</div><div>葵時緒</div><div>蒼乃むすび</div></div>
-<div class="contentsDetailBottom__tableRow"><div>ゲームジャンル</div><div>ADV</div></div>
-<div class="contentsDetailBottom__tableRow"><div>シリーズ</div><div>Role player</div></div>
-<div class="contentsDetailBottom__tableRow"><div>ダウンロード版配信開始日</div><div>2021/06/25 00:00</div></div>
-<div class="contentsDetailBottom__tableRow"><div>ジャンル</div><div><a href="https://dlsoft.dmm.co.jp/list/?keyword=7037">巨乳</a><a href="https://dlsoft.dmm.co.jp/list/?keyword=7041">姉・妹</a><a href="https://dlsoft.dmm.co.jp/list/?keyword=7267">セット商品</a></div></div>
-<div class="sample-video" data-sample-src="https://contents.movie-api.games.dmm.com/movies/a/ak/akbs_0126/akbs_0126.m3u8" data-sample-poster="https://contents.movie-api.games.dmm.com/movies/a/ak/akbs_0126/akbs_0126-thumb.0000001.jpg"></div>
-<img src="https://pics.dmm.co.jp/digital/pcgame/akbs_0126/akbs_0126jp-001.jpg">
-<img src="https://pics.dmm.co.jp/digital/pcgame/akbs_0126/akbs_0126jp-002.jpg">
-<img src="https://pics.dmm.co.jp/digital/pcgame/akbs_0126/akbs_0126js-001.jpg">
-"#;
-
-    const FANZA_MONO_HTML: &str = r#"
-<h1>Role player:小粥姉妹の粘膜ポトレ ぐりぐちゃLIVE！ 通常版</h1>
-<table class="mg-b20">
-<tr><td>発売日：</td><td>2021/06/25</td></tr>
-<tr><td>メディア：</td><td>DVD-ROM</td></tr>
-<tr><td>シリーズ：</td><td>----</td></tr>
-<tr><td>ブランド：</td><td>あかべぇそふとつぅ</td></tr>
-<tr><td>ゲームジャンル：</td><td>破廉恥BODYのレイヤー姉妹とロールプレイHするアドベンチャー</td></tr>
-<tr><td>原画：</td><td>浅海朝美</td></tr>
-<tr><td>シナリオ：</td><td>泰良則充</td></tr>
-<tr><td>ボイス：</td><td>あり</td></tr>
-<tr><td>品番：</td><td>1194aka0050</td></tr>
-</table>
-<div class="mg-b20 lh4">性欲が溶け合うえっちな粘膜ロール</div>
-<a href="https://www.dmm.co.jp/mono/pcgame/-/list/=/article=keyword/id=30057/">巨乳</a>
-<a href="https://www.dmm.co.jp/mono/pcgame/-/list/=/article=keyword/id=30092/">寝取り・寝取られ</a>
-<a href="https://www.dmm.co.jp/mono/pcgame/-/list/=/article=keyword/id=30033/">孕ませ</a>
-<a href="https://www.dmm.co.jp/mono/pcgame/-/list/=/article=keyword/id=30154/">セット商品</a>
-<div id="sample-image-block">
-  <img src="https://pics.dmm.co.jp/digital/pcgame/1194aka0050/1194aka0050ps.jpg">
-  <img src="https://pics.dmm.co.jp/digital/pcgame/1194aka0050/1194aka0052js-001.jpg">
-  <img src="https://pics.dmm.co.jp/digital/pcgame/1194aka0050/1194aka0052js-002.jpg">
-</div>
-<a class="sample-video" href="javascript:void(0);" onclick="gaEventVideoStart('{&quot;video_provider&quot;:&quot;dmm&quot;,&quot;video_url&quot;:&quot;https:\/\/tencc3001.dmm.co.jp\/pv\/token\/1194aka0050_t_mhb_w.mp4&quot;,&quot;video_start_method&quot;:&quot;auto&quot;}','{&quot;via_info&quot;:&quot;sample&quot;}')">サンプル動画</a>
-"#;
-
-    #[test]
-    fn test_parse_fanza_dl_detail() {
-        let detail = parse_fanza_dl_detail(FANZA_DL_HTML);
-        assert_eq!(detail.title, "Role player:小粥姉妹の粘膜ポトレ ぐりぐちゃLIVE！");
-        assert_eq!(
-            detail.cover_url.as_deref(),
-            Some("https://pics.dmm.co.jp/digital/pcgame/akbs_0126/akbs_0126pl.jpg")
-        );
-        assert_eq!(detail.rating, Some(4.8));
-        assert_eq!(detail.brand.as_deref(), Some("あかべぇそふとつぅ"));
-        assert_eq!(detail.series.as_deref(), Some("Role player"));
-        assert_eq!(detail.illust, vec!["浅海朝美"]);
-        assert_eq!(detail.scenario, vec!["泰良則充"]);
-        assert_eq!(detail.voice, vec!["葵時緒", "蒼乃むすび"]);
-        assert_eq!(detail.release_date.as_deref(), Some("2021/06/25"));
-        assert_eq!(detail.genre.as_deref(), Some("ADV"));
-        assert!(detail.description.as_deref().unwrap_or("").contains("差し替え"));
-        // 标签：3 项（含噪声 7267）
-        assert_eq!(detail.tags.len(), 3);
-        assert_eq!(detail.tags[0], ("7037".to_string(), "巨乳".to_string()));
-        // 样本图：jp- 优先，js- 被排除
-        assert_eq!(
-            detail.samples,
-            vec![
-                "https://pics.dmm.co.jp/digital/pcgame/akbs_0126/akbs_0126jp-001.jpg".to_string(),
-                "https://pics.dmm.co.jp/digital/pcgame/akbs_0126/akbs_0126jp-002.jpg".to_string(),
-            ]
-        );
-        // 视频：m3u8 + poster
-        assert!(detail
-            .video_url
-            .as_deref()
-            .unwrap_or("")
-            .ends_with("akbs_0126.m3u8"));
-        assert!(detail
-            .video_poster
-            .as_deref()
-            .unwrap_or("")
-            .ends_with("akbs_0126-thumb.0000001.jpg"));
-    }
-
-    #[test]
-    fn test_build_fanza_dl_metadata() {
-        let detail = parse_fanza_dl_detail(FANZA_DL_HTML);
-        let meta = build_fanza_dl_metadata(1, "akbs_0126", &detail);
-        assert_eq!(meta.source, "fanza_dl");
-        assert_eq!(meta.workno.as_deref(), Some("akbs_0126"));
-        assert_eq!(meta.work_type.as_deref(), Some("冒险"), "ゲームジャンル ADV → 冒险");
-        assert_eq!(meta.age_category.as_deref(), Some("R18"));
-        assert_eq!(meta.rating, Some(4.8));
-        assert_eq!(meta.maker_name.as_deref(), Some("あかべぇそふとつぅ"));
-        assert_eq!(meta.series_name.as_deref(), Some("Role player"));
-        // 7037 → 182；7041 → 220+212（一对多）；7267 噪声忽略
-        assert_eq!(meta.tags, vec!["182", "220", "212"]);
-        assert!(meta.raw_tags.is_empty(), "DL 版噪声标签不进 raw_tags");
-        // 视频：HLS 不下载
-        assert_eq!(meta.videos.len(), 1);
-        assert!(meta.videos[0].url.ends_with(".m3u8"));
-        assert!(meta.videos[0].local_path.is_none());
-        assert!(meta.videos[0].thumb_url.is_some());
-        // 样本图 2 张
-        assert_eq!(meta.samples.len(), 2);
-        // 声优两人
-        assert_eq!(meta.creators.voice_by, vec!["葵時緒", "蒼乃むすび"]);
-        assert_eq!(
-            meta.details.first().map(|d| d.body.as_str()),
-            detail.description.as_deref()
-        );
-    }
-
-    #[test]
-    fn test_parse_fanza_mono_detail() {
-        let detail = parse_fanza_mono_detail(FANZA_MONO_HTML);
-        assert_eq!(
-            detail.title,
-            "Role player:小粥姉妹の粘膜ポトレ ぐりぐちゃLIVE！ 通常版"
-        );
-        assert_eq!(detail.brand.as_deref(), Some("あかべぇそふとつぅ"));
-        assert_eq!(detail.series.as_deref(), Some("----"));
-        assert_eq!(detail.release_date.as_deref(), Some("2021/06/25"));
-        assert!(
-            detail.genre.as_deref().unwrap_or("").contains("アドベンチャー"),
-            "通販ゲームジャンル为长句: {:?}",
-            detail.genre
-        );
-        assert!(detail
-            .description
-            .as_deref()
-            .unwrap_or("")
-            .contains("性欲が溶け合う"));
-        // 标签 4 项（含噪声 30154）
-        assert_eq!(detail.tags.len(), 4);
-        // 封面 = 第一张 ps.jpg，样本 = 其余
-        assert_eq!(
-            detail.cover_url.as_deref(),
-            Some("https://pics.dmm.co.jp/digital/pcgame/1194aka0050/1194aka0050ps.jpg")
-        );
-        assert_eq!(detail.samples.len(), 2);
-        // 视频：带 token 的 mp4 直链（从 gaEventVideoStart 的 JSON 里解出）
-        assert_eq!(
-            detail.video_url.as_deref(),
-            Some("https://tencc3001.dmm.co.jp/pv/token/1194aka0050_t_mhb_w.mp4")
-        );
-        // 声优名单在通販页缺省（只有 ボイス：あり）
-        assert!(detail.voice.is_empty());
-    }
-
-    #[test]
-    fn test_build_fanza_mono_metadata() {
-        let detail = parse_fanza_mono_detail(FANZA_MONO_HTML);
-        let meta = build_fanza_mono_metadata(1, "1194aka0050", &detail);
-        assert_eq!(meta.source, "fanza_mono");
-        assert_eq!(meta.work_type.as_deref(), Some("冒险"), "长句含アドベンチャー");
-        assert_eq!(meta.age_category.as_deref(), Some("R18"));
-        assert!(meta.series_name.is_none(), "シリーズ=---- 应被过滤");
-        // 30057 → 182；30092 → 048+302；30033 → 129；30154 噪声忽略
-        assert_eq!(meta.tags, vec!["182", "048", "302", "129"]);
-        assert!(meta.raw_tags.is_empty());
-        // 通販 mp4 → 强制下载判定
-        assert_eq!(meta.videos.len(), 1);
-        assert!(meta.videos[0].url.contains(".mp4"));
-        assert!(meta.videos[0].local_path.is_none(), "本地下载由抓取管线负责");
-        assert!(
-            fanza_mono_forces_video_download(&meta),
-            "通販 mp4 应强制下载（忽略下载视频开关）"
-        );
-        // DL 版不强制下载
-        let dl_detail = parse_fanza_dl_detail(FANZA_DL_HTML);
-        let dl_meta = build_fanza_dl_metadata(1, "akbs_0126", &dl_detail);
-        assert!(!fanza_mono_forces_video_download(&dl_meta));
-    }
-
-    #[test]
-    fn test_is_fanza_cid() {
-        assert_eq!(is_fanza_cid("akbs_0126").as_deref(), Some("akbs_0126"));
-        assert_eq!(is_fanza_cid("1194aka0050").as_deref(), Some("1194aka0050"));
-        assert_eq!(is_fanza_cid(" akbs_0126 ").as_deref(), Some("akbs_0126"));
-        assert_eq!(is_fanza_cid("akbs"), None, "纯字母视为关键词");
-        assert_eq!(is_fanza_cid("12345"), None, "纯数字视为关键词");
-        assert_eq!(is_fanza_cid("a1"), None, "过短");
-        assert_eq!(is_fanza_cid(""), None);
-    }
-
-    #[test]
-    fn test_fanza_detail_kind_from_url() {
-        assert_eq!(
-            fanza_detail_kind_from_url("https://dlsoft.dmm.co.jp/detail/akbs_0126/"),
-            Some((FanzaKind::Dl, "akbs_0126".to_string()))
-        );
-        assert_eq!(
-            fanza_detail_kind_from_url(
-                "https://www.dmm.co.jp/mono/pcgame/-/detail/=/cid=1194aka0050/"
-            ),
-            Some((FanzaKind::Mono, "1194aka0050".to_string()))
-        );
-        assert_eq!(fanza_detail_kind_from_url("akbs_0126"), None);
-        assert_eq!(fanza_detail_kind_from_url("小粥姉妹"), None);
-    }
-
-    #[test]
-    fn test_parse_fanza_searches() {
-        let dl_html = r#"
-<ul>
-<li class="productListItem"><a href="https://dlsoft.dmm.co.jp/detail/akbs_0126/" title="Role player"><img src="https://pics.dmm.co.jp/x.jpg" alt="Role player"></a></li>
-<li class="productListItem"><a href="https://dlsoft.dmm.co.jp/detail/akbs_9999/"><img src="https://pics.dmm.co.jp/y.jpg" alt="別作品"></a></li>
-</ul>"#;
-        let dl_items = parse_fanza_dl_search(dl_html);
-        assert_eq!(dl_items.len(), 2);
-        assert_eq!(dl_items[0].workno, "akbs_0126");
-        assert_eq!(dl_items[0].title, "Role player");
-        assert_eq!(dl_items[0].source, "fanza_dl");
-
-        let mono_html = r#"
-<div id="list"><ul>
-<li><a href="https://www.dmm.co.jp/mono/pcgame/-/detail/=/cid=1194aka0050/"><img src="https://pics.dmm.co.jp/z.jpg" alt="通常版"></a></li>
-</ul></div>"#;
-        let mono_items = parse_fanza_mono_search(mono_html);
-        assert_eq!(mono_items.len(), 1);
-        assert_eq!(mono_items[0].workno, "1194aka0050");
-        assert_eq!(mono_items[0].title, "通常版");
-        assert_eq!(mono_items[0].source, "fanza_mono");
     }
 
     // -----------------------------------------------------------------------
@@ -5574,18 +3137,17 @@ $J( function() {
             clean_folder_name("[汉化] 勇者伊尔米娜英雄传0 v1.0 [2G]"),
             "勇者伊尔米娜英雄传0"
         );
-        assert_eq!(clean_folder_name("（同人）淫妖蟲 v2.0.1"), "淫妖蟲");
-        assert_eq!(clean_folder_name("【RJ01452332】月夜鴉"), "月夜鴉");
+        assert_eq!(clean_folder_name("（同人）示例作品 v2.0.1"), "示例作品");
+        assert_eq!(clean_folder_name("【ABC12345】月夜鴉"), "月夜鴉");
         assert_eq!(clean_folder_name("Loop Queen"), "Loop Queen");
     }
 
     #[test]
     fn test_main_source_mapping() {
-        assert_eq!(main_source("dlsite"), "dlsite");
         assert_eq!(main_source("steam"), "steam");
-        assert_eq!(main_source("fanza_dl"), "fanza");
-        assert_eq!(main_source("fanza_mono"), "fanza");
-        assert_eq!(main_source("manual"), "dlsite");
+        assert_eq!(main_source("manual"), "manual");
+        // 未知来源（历史档案旧数据源标识 / 插件 id 未注册时）原样返回
+        assert_eq!(main_source("unknown_source"), "unknown_source");
     }
 
     #[test]
@@ -5632,25 +3194,11 @@ $J( function() {
             .unwrap()
         };
 
-        // 目录名含 DLsite 编号
-        set_rel("RJ01452332");
-        let hint = detect_game_search_hint(&db, game_id).unwrap();
-        assert_eq!(hint.suggested_source.as_deref(), Some("dlsite"));
-        assert_eq!(hint.query, "RJ01452332");
-        assert!(hint.auto_search);
-
         // ST 编号 → Steam
         set_rel("ST4419990");
         let hint = detect_game_search_hint(&db, game_id).unwrap();
         assert_eq!(hint.suggested_source.as_deref(), Some("steam"));
         assert_eq!(hint.query, "4419990");
-        assert!(hint.auto_search);
-
-        // CID_ → FANZA
-        set_rel("CID_akbs_0126");
-        let hint = detect_game_search_hint(&db, game_id).unwrap();
-        assert_eq!(hint.suggested_source.as_deref(), Some("fanza"));
-        assert_eq!(hint.query, "akbs_0126");
         assert!(hint.auto_search);
 
         // 无编号 → 清洗目录名
@@ -5661,9 +3209,9 @@ $J( function() {
         assert!(!hint.auto_search);
 
         // steam_appid.txt 优先于目录名编号
-        let game_dir = dir.join("RJ01452332");
+        let game_dir = dir.join("4419990");
         std::fs::create_dir_all(&game_dir).unwrap();
-        std::fs::write(game_dir.join("steam_appid.txt"), "4419990\n").unwrap();
+        std::fs::write(game_dir.join("steam_appid.txt"), "1950450\n").unwrap();
         db.with(|c| {
             c.execute(
                 "UPDATE repositories SET relative_root=?1 WHERE id=1",
@@ -5672,14 +3220,10 @@ $J( function() {
             Ok(())
         })
         .unwrap();
-        set_rel("RJ01452332");
+        set_rel("4419990");
         let hint = detect_game_search_hint(&db, game_id).unwrap();
-        assert_eq!(
-            hint.suggested_source.as_deref(),
-            Some("steam"),
-            "steam_appid.txt 应优先于目录名编号"
-        );
-        assert_eq!(hint.query, "4419990");
+        assert_eq!(hint.suggested_source.as_deref(), Some("steam"));
+        assert_eq!(hint.query, "1950450", "steam_appid.txt 应优先");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

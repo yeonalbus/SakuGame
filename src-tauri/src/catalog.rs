@@ -1,6 +1,6 @@
-//! v0.4.0：DLsite 规范有限集词表（年龄分级 3 / 作品类型 25 / 官方标签 408）。
+//! v0.4.0：规范有限集词表（年龄分级 3 / 作品类型 25 / 官方标签 408）。
 //!
-//! 词表以仓库根 `shared/catalog/dlsite_catalog.json` 为唯一事实源：
+//! 词表以仓库根 `shared/catalog/catalog.json` 为唯一事实源：
 //! Rust 侧 `include_str!` 编译期内嵌，前端直接静态 `import` 同一份 JSON，
 //! 二者不通过网络或 IPC 同步。生成脚本见 `_local/Metadata/gen_catalog_040.py`（不入库）。
 //!
@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use serde::Deserialize;
 
 /// 编译期内嵌的规范词表（与前端 import 的是同一份文件）。
-const CATALOG_JSON: &str = include_str!("../../shared/catalog/dlsite_catalog.json");
+const CATALOG_JSON: &str = include_str!("../../shared/catalog/catalog.json");
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct AgeCategory {
@@ -39,7 +39,7 @@ pub struct WorkType {
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct Genre {
-    /// 词条 ID：原 DLsite 3 位数字（如 `"326"`）或 v0.4.0 新增 Steam 词条 `st_<tagid>`（如 `"st_1628"`）
+    /// 词条 ID：原 3 位数字（如 `"326"`）或 v0.4.0 新增 Steam 词条 `st_<tagid>`（如 `"st_1628"`）
     pub id: String,
     /// 语义分组名：公开 5 大组之一（玩法与机制 / 题材与世界观 / 美术与视角 / 氛围与叙事 / 模式与特性）
     /// 或 R18 6 组之一（角色 / 制服·衣着·职业 / 外貌·身体特征 / 玩法·H倾向 / 物品·道具 / R-18G·猎奇）；
@@ -51,9 +51,9 @@ pub struct Genre {
     /// 仅 `girls/bl` 区独有的女性向词条（UI 彻底隐藏，历史数据原样保留）
     #[serde(default)]
     pub is_extra_zone: bool,
-    /// 展示名（DLsite 原名 / Steam 官方中文名，如「洗脑」）
+    /// 展示名（官方原名 / Steam 官方中文名，如「像素」）
     pub name: String,
-    /// 中文站现行名（部分已被合规化，如「精神支配」）
+    /// 官方现行名（部分已被合规化，如「科幻」）
     #[serde(default)]
     pub compliance_name: String,
     #[serde(default)]
@@ -216,7 +216,7 @@ impl Catalog {
     /// 把「旧中文名 / 合规别名 / 日英别名 / 3 位 id」解析为词表条目。
     ///
     /// 仅用于历史数据迁移与手动补丁归一化；**抓取链路直接写 `genre_id`，禁止走字符串匹配**
-    /// （规格 L1.2：Steam `122` 等会与 DLsite 同名标签误匹配）。
+    /// （规格 L1.2：Steam `122` 等会与平台同名标签误匹配）。
     pub fn resolve(&self, raw: &str) -> Option<&Genre> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -272,22 +272,24 @@ impl Catalog {
         self.genre(id).map(|g| g.scope == "extra").unwrap_or(false)
     }
 
-    /// `genre_id` 列表 → 展示名列表（未知 id 原样保留；`extra` 女性向词条不展示）。
+    /// `genre_id` 列表 → 展示名列表（未知 / 已迁出词条不展示：禁用插件后扩展标签自动隐藏）。
     pub fn display_tag_list(&self, ids: &[String]) -> Vec<String> {
         let mut out: Vec<String> = Vec::with_capacity(ids.len());
         for id in ids {
-            if self.is_hidden_tag(id) {
+            let Some(genre) = self.genre(id) else {
+                continue;
+            };
+            if genre.scope == "extra" {
                 continue;
             }
-            let name = self.display_name_or_raw(id);
-            if !out.iter().any(|x| x == &name) {
-                out.push(name);
+            if !out.iter().any(|x| x == &genre.name) {
+                out.push(genre.name.clone());
             }
         }
         out
     }
 
-    /// 作品类型：短码 → 条目（DLsite `work_type` 字段直接用短码，避免多语言字串漂移）。
+    /// 作品类型：短码 → 条目（`work_type` 字段直接用短码，避免多语言字串漂移）。
     pub fn work_type_by_code(&self, code: &str) -> Option<&WorkType> {
         let key = code.trim().to_ascii_uppercase();
         self.work_types.iter().find(|w| w.code == key)
@@ -310,7 +312,7 @@ impl Catalog {
         self.age_categories.iter().any(|a| a.name == key)
     }
 
-    /// DLsite `product.json` 的 `age_category` 数字码 → 标准名。
+    /// `product.json` 的 `age_category` 数字码 → 标准名。
     pub fn age_code_to_name(&self, code: i64) -> Option<&str> {
         self.age_categories
             .iter()
@@ -323,7 +325,7 @@ impl Catalog {
 pub fn core_catalog() -> &'static Arc<Catalog> {
     static CORE: OnceLock<Arc<Catalog>> = OnceLock::new();
     CORE.get_or_init(|| {
-        Arc::new(Catalog::from_json(CATALOG_JSON).expect("内置 dlsite_catalog.json 解析失败（词表文件损坏）"))
+        Arc::new(Catalog::from_json(CATALOG_JSON).expect("内置 catalog.json 解析失败（词表文件损坏）"))
     })
 }
 
@@ -349,29 +351,25 @@ pub fn set_active_catalog(catalog: Catalog) {
 // v0.4.0：三方 Tag 静态映射（规格 L3.3 / L3.4）
 // ---------------------------------------------------------------------------
 
-/// 编译期内嵌的三方映射表（与 `dlsite_catalog.json` 同目录，均由离线脚本生成）。
+/// 编译期内嵌的 Steam 标签映射表（与 `catalog.json` 同目录，由离线脚本生成）。
 const TAG_MAPPINGS_JSON: &str = include_str!("../../shared/catalog/tag_mappings.json");
 
-/// 平台来源（`fanza_dl` / `fanza_mono` / `steam`；DLsite 自身不走映射表）。
+/// 内置数据源（目前仅 Steam；其他数据源由扩展插件的 provider 提供）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlatformSource {
-    FanzaDl,
-    FanzaMono,
     Steam,
 }
 
 impl PlatformSource {
     pub fn as_str(self) -> &'static str {
         match self {
-            PlatformSource::FanzaDl => "fanza_dl",
-            PlatformSource::FanzaMono => "fanza_mono",
             PlatformSource::Steam => "steam",
         }
     }
 }
 
-/// 单条映射：`targets: null` = 噪声忽略；`[]` = 无 DLsite 对应项（进 raw_tags）；
-/// `["326"]` = 映射为对应 `genre_id`（可一对多）。
+/// 单条映射：`targets: null` = 噪声忽略；`[]` = 无标准词对应项（进 raw_tags）；
+/// `["st_122"]` = 映射为词表 id（可一对多）。
 #[derive(Debug, Clone, Deserialize)]
 pub struct TagMappingEntry {
     pub raw: String,
@@ -380,8 +378,6 @@ pub struct TagMappingEntry {
 
 #[derive(Debug, Default, Deserialize)]
 pub struct TagMappings {
-    pub fanza_dl: HashMap<String, TagMappingEntry>,
-    pub fanza_mono: HashMap<String, TagMappingEntry>,
     pub steam: HashMap<String, TagMappingEntry>,
 }
 
@@ -393,7 +389,7 @@ pub fn tag_mappings() -> &'static TagMappings {
     })
 }
 
-/// 平台标签归并结果：`tags` 为 DLsite `genre_id`，`raw_tags` 为未命中词表的平台原始标签。
+/// 平台标签归并结果：`tags` 为词表 id，`raw_tags` 为未命中词表的平台原始标签。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MergedTags {
     pub tags: Vec<String>,
@@ -408,7 +404,7 @@ pub fn merge_platform_tags(source: PlatformSource, items: &[(String, String)]) -
     merge_platform_tags_by_key(source.as_str(), items)
 }
 
-/// 以字符串键合并（v0.4.0：内置源 `fanza_dl` / `fanza_mono` / `steam`，
+/// 以字符串键合并（v0.4.0：内置源 `steam` 或插件 provider id，
 /// 或插件 `providers[].id` / `sub_sources[].id`，见规格 §3.2）。
 pub fn merge_platform_tags_by_key(source_key: &str, items: &[(String, String)]) -> MergedTags {
     let catalog = catalog();
@@ -453,11 +449,8 @@ pub fn merge_platform_tags_by_key(source_key: &str, items: &[(String, String)]) 
 }
 
 fn static_mapping_table(key: &str) -> Option<&'static HashMap<String, TagMappingEntry>> {
-    let table = tag_mappings();
     match key {
-        "fanza_dl" => Some(&table.fanza_dl),
-        "fanza_mono" => Some(&table.fanza_mono),
-        "steam" => Some(&table.steam),
+        "steam" => Some(&tag_mappings().steam),
         _ => None,
     }
 }
@@ -498,32 +491,6 @@ pub fn mapped_targets(source_key: &str, source_id: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// DLsite 自身抓取：`genres[].id` 补零至 3 位、校验词表存在性、去重（`raw_tags` 恒为空）。
-pub fn merge_dlsite_tags(genre_ids: &[String]) -> Vec<String> {
-    let catalog = catalog();
-    let mut out: Vec<String> = Vec::new();
-    for id in genre_ids {
-        let trimmed = id.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let padded = if trimmed.len() == 1 {
-            format!("00{trimmed}")
-        } else if trimmed.len() == 2 {
-            format!("0{trimmed}")
-        } else {
-            trimmed.to_string()
-        };
-        if catalog.genre(&padded).is_none() {
-            continue;
-        }
-        if !out.iter().any(|x| x == &padded) {
-            out.push(padded);
-        }
-    }
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -578,59 +545,6 @@ pub fn steam_work_type(genre_ids: &[i64], tag_ids: &[i64]) -> &'static str {
     "其他游戏"
 }
 
-/// FANZA 年龄分级：默认 R18；标签含「全年齢向け」→ 全年龄；标签/标题含 `R15`/`E15` → R15。
-pub fn fanza_age_category(tag_names: &[&str], title: Option<&str>) -> &'static str {
-    let has_token = |s: &str, needles: &[&str]| needles.iter().any(|n| s.contains(n));
-    if tag_names.iter().any(|t| has_token(t, &["全年齢向け", "全年齢"])) {
-        return "全年龄";
-    }
-    let mild = tag_names.iter().any(|t| has_token(t, &["R15", "E15"]))
-        || title.map(|t| has_token(t, &["R15", "E15"])).unwrap_or(false);
-    if mild {
-        return "R15";
-    }
-    "R18"
-}
-
-/// FANZA 作品类型：`ゲームジャンル` 属性（短码或长句）→ 25 项标准中文名，兜底「其他游戏」。
-pub fn fanza_work_type(genre_raw: &str) -> &'static str {
-    let upper = genre_raw.trim().to_uppercase();
-    let has = |needle: &str| upper.contains(&needle.to_uppercase());
-    // 先长句关键词（通販常见），再短码（DL 属性表）
-    if has("アドベンチャー") || has("ADV") {
-        return "冒险";
-    }
-    if has("ロールプレイング") || has("RPG") {
-        return "角色扮演";
-    }
-    if has("シミュレーション") || has("SLG") {
-        return "模拟";
-    }
-    if has("アクション") || has("ACT") {
-        return "动作";
-    }
-    if has("シューティング") || has("STG") {
-        return "射击";
-    }
-    if has("パズル") || has("PZL") {
-        return "益智";
-    }
-    if has("テーブル") || has("TBL") {
-        return "桌游";
-    }
-    if has("ノベル") || has("NVL") {
-        return "电子小说";
-    }
-    if has("クイズ") || has("QIZ") {
-        return "解谜";
-    }
-    if has("タイピング") || has("TYP") {
-        return "打字";
-    }
-    "其他游戏"
-}
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -638,15 +552,15 @@ mod tests {
     #[test]
     fn catalog_counts_match_spec() {
         let c = catalog();
-        // v0.4.0：原 DLsite 408 项（core 63 / r18 292 / extra 53）+ Steam st_<tagid> 377 项 = 785 项
-        assert_eq!(c.genres.len(), 785, "词表应为 408 项 DLsite + 377 项 Steam");
-        assert_eq!(c.genres.iter().filter(|g| g.scope == "core").count(), 440);
-        assert_eq!(c.genres.iter().filter(|g| g.scope == "r18").count(), 292);
-        assert_eq!(c.genres.iter().filter(|g| g.is_extra_zone).count(), 53, "女性向词条应为 53 项");
+        // 公开词表：core 63 + Steam st_ 377 = 440；R18 / 女性向词条已迁出扩展插件
+        assert_eq!(c.genres.len(), 440, "公开词表应为 440 条");
+        assert_eq!(c.genres.iter().filter(|g| g.scope != "core").count(), 0);
+        assert_eq!(c.genres.iter().filter(|g| g.is_extra_zone).count(), 0);
         assert_eq!(c.work_types.len(), 25, "作品类型应为 25 项");
         assert_eq!(c.work_types.iter().filter(|w| w.is_game).count(), 11, "游戏大类应为 11 项");
         assert_eq!(c.age_categories.len(), 3, "年龄分级应为 3 项");
-        // 统一语义分组：公开 5 大组 + R18 6 组 + extra
+        assert_eq!(c.core_groups.len(), 5, "公开 5 大组");
+        assert!(c.r18_groups.is_empty());
         let order = c.category_order();
         for name in [
             "玩法与机制",
@@ -654,38 +568,27 @@ mod tests {
             "美术与视角",
             "氛围与叙事",
             "模式与特性",
-            "角色",
-            "制服/衣着/职业",
-            "外貌/身体特征",
-            "玩法/H倾向",
-            "物品/道具",
-            "R-18G/猎奇",
-            "extra",
         ] {
             assert!(order.iter().any(|x| x == name), "缺少语义分组 {name}");
         }
     }
 
     #[test]
-    fn resolves_renamed_genres() {
+    fn resolves_genres() {
         let c = catalog();
         for (raw, expect) in [
-            ("326", "326"),
-            ("洗脑", "326"),
-            ("精神支配", "326"),
-            ("140", "140"),
-            ("调教", "140"),
-            ("教育", "140"),
-            ("134", "134"),
-            ("凌辱", "134"),
-            ("羞辱", "134"),
-            ("120", "120"),
-            ("近亲", "120"),
-            ("骨科", "120"),
-            ("304", "304"),
-            ("大叔", "304"),
-            ("Cosplay", "086"),
-            ("角色扮演", "086"),
+            ("011", "011"),
+            ("运动/体育", "011"),
+            ("010", "010"),
+            ("科幻", "010"),
+            ("016", "016"),
+            ("奇幻", "016"),
+            ("431", "431"),
+            ("像素", "431"),
+            ("509", "509"),
+            ("3D作品", "509"),
+            ("st_1628", "st_1628"),
+            ("类银河战士恶魔城", "st_1628"),
         ] {
             let g = c.resolve(raw).unwrap_or_else(|| panic!("{raw} 应命中词表"));
             assert_eq!(g.id, expect, "{raw} 应解析为 {expect}");
@@ -695,17 +598,14 @@ mod tests {
     }
 
     #[test]
-    fn displays_original_names() {
+    fn displays_names_and_filters_unknown() {
         let c = catalog();
-        assert_eq!(c.display_name("326"), Some("洗脑"));
-        assert_eq!(c.display_name("140"), Some("调教"));
-        assert_eq!(c.display_name("134"), Some("凌辱"));
-        assert_eq!(c.display_name("304"), Some("大叔"));
+        assert_eq!(c.display_name("011"), Some("运动/体育"));
         assert_eq!(c.display_name("999"), None);
-        assert_eq!(c.display_name_or_raw("999"), "999");
+        // 未知 / 已迁出扩展插槽的 id 不展示（禁用插件后扩展标签自动隐藏）
         assert_eq!(
-            c.display_tag_list(&["326".into(), "140".into(), "134".into(), "999".into()]),
-            vec!["洗脑", "调教", "凌辱", "999"]
+            c.display_tag_list(&["011".into(), "010".into(), "999".into()]),
+            vec!["运动/体育", "科幻"]
         );
     }
 
@@ -713,14 +613,14 @@ mod tests {
     fn normalizes_tag_lists() {
         let c = catalog();
         let raw = vec![
-            "326".to_string(),
-            "洗脑".to_string(),
-            "精神支配".to_string(),
-            "教育".to_string(),
+            "011".to_string(),
+            "运动/体育".to_string(),
+            "科幻".to_string(),
             "不存在的历史手敲标签".to_string(),
         ];
-        assert_eq!(c.normalize_tag_list(&raw), vec!["326", "140"]);
+        assert_eq!(c.normalize_tag_list(&raw), vec!["011", "010"]);
         assert!(c.normalize_tag_list(&[]).is_empty());
+        assert_eq!(c.normalize_tag_list_visible(&["011".into()]), vec!["011"]);
     }
 
     #[test]
@@ -739,43 +639,34 @@ mod tests {
         assert!(!c.is_age_category("成人"));
     }
 
-    // ---- v0.4.0 三方映射引擎 ----
+    // ---- Steam 标签映射引擎 ----
 
     fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
         items.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
     }
 
     #[test]
-    fn tag_mappings_cover_all_sources() {
+    fn tag_mappings_cover_steam_only() {
         let m = tag_mappings();
-        assert_eq!(m.fanza_dl.len(), 262, "FANZA DL 应覆盖 262 项");
-        assert_eq!(m.fanza_mono.len(), 127, "FANZA 通販 应覆盖 127 项");
         assert_eq!(m.steam.len(), 429, "Steam 应覆盖 429 项");
         let c = catalog();
-        for table in [&m.fanza_dl, &m.fanza_mono, &m.steam] {
-            for (sid, entry) in table {
-                for target in entry.targets.iter().flatten() {
-                    assert!(c.genre(target).is_some(), "`{sid}` 的 target `{target}` 不在词表内");
-                }
+        for (sid, entry) in &m.steam {
+            for target in entry.targets.iter().flatten() {
+                assert!(c.genre(target).is_some(), "`{sid}` 的 target `{target}` 不在词表内");
             }
         }
     }
 
     #[test]
     fn merges_platform_tags_rules() {
-        // 一对多展开（规格指定的 7041 姉・妹）
-        let got = merge_platform_tags(PlatformSource::FanzaDl, &pairs(&[("7041", "姉・妹")]));
-        assert_eq!(got.tags, vec!["220", "212"]);
-        assert!(got.raw_tags.is_empty());
-
-        // 噪声（targets: null）既不进 tags 也不进 raw_tags
-        let got = merge_platform_tags(PlatformSource::FanzaDl, &pairs(&[("7486", "DL版独占配信")]));
-        assert!(got.tags.is_empty());
-        assert!(got.raw_tags.is_empty());
-
-        // Steam 通用玩法词（v0.4.0 起 targets 为 st_ 自映射）→ 进 tags
+        // Steam 通用玩法词自映射 → st_ 词条
         let got = merge_platform_tags(PlatformSource::Steam, &pairs(&[("122", "角色扮演")]));
         assert_eq!(got.tags, vec!["st_122"]);
+        assert!(got.raw_tags.is_empty());
+
+        // 成人 / 噪声（targets: null）既不进 tags 也不进 raw_tags
+        let got = merge_platform_tags(PlatformSource::Steam, &pairs(&[("12095", "")]));
+        assert!(got.tags.is_empty());
         assert!(got.raw_tags.is_empty());
 
         // 未收录 id → 保守兜底进 raw_tags
@@ -783,26 +674,17 @@ mod tests {
         assert!(got.tags.is_empty());
         assert_eq!(got.raw_tags, vec!["自定义玩法"]);
 
+        // 映射到 core 词条（像素图形 → 431）
+        let got = merge_platform_tags(PlatformSource::Steam, &pairs(&[("3964", "像素图形")]));
+        assert_eq!(got.tags, vec!["431"]);
+        assert!(got.raw_tags.is_empty());
+
         // 重复源标签去重
         let got = merge_platform_tags(
             PlatformSource::Steam,
             &pairs(&[("3964", "像素图形"), ("3964", "像素图形")]),
         );
         assert_eq!(got.tags, vec!["431"]);
-        assert!(got.raw_tags.is_empty());
-    }
-
-    #[test]
-    fn merges_dlsite_tags_pads_and_filters() {
-        let ids = vec![
-            "326".to_string(), // 有效
-            "32".to_string(),  // 补零为 032（纯爱）→ 有效
-            "00".to_string(),  // 补零为 000 → 不在词表，丢弃
-            "999".to_string(), // 不在词表，丢弃
-            "326".to_string(), // 重复，去重
-        ];
-        assert_eq!(merge_dlsite_tags(&ids), vec!["326", "032"]);
-        assert_eq!(merge_dlsite_tags(&["1".to_string()]), vec!["001"]);
     }
 
     #[test]
@@ -850,58 +732,5 @@ mod tests {
         for v in [steam_work_type(&[3], &[]), steam_work_type(&[9], &[])] {
             assert!(c.is_work_type_name(v), "{v} 不在 25 项作品类型内");
         }
-    }
-
-    #[test]
-    fn fanza_age_and_work_type() {
-        assert_eq!(fanza_age_category(&["全年齢向け"], None), "全年龄");
-        assert_eq!(fanza_age_category(&[], Some("R15 版")), "R15");
-        assert_eq!(fanza_age_category(&[], None), "R18");
-        assert_eq!(fanza_age_category(&["巨乳", "中出し"], None), "R18");
-
-        for (raw, expect) in [
-            ("ADV", "冒险"),
-            ("アドベンチャー", "冒险"),
-            ("RPG", "角色扮演"),
-            ("ロールプレイング", "角色扮演"),
-            ("SLG", "模拟"),
-            ("シミュレーション", "模拟"),
-            ("ACT", "动作"),
-            ("アクション", "动作"),
-            ("STG", "射击"),
-            ("シューティング", "射击"),
-            ("PZL", "益智"),
-            ("パズル", "益智"),
-            ("TBL", "桌游"),
-            ("テーブル", "桌游"),
-            ("ノベル", "电子小说"),
-            ("クイズ", "解谜"),
-            ("タイピング", "打字"),
-            ("麻将", "其他游戏"),
-        ] {
-            assert_eq!(fanza_work_type(raw), expect, "ゲームジャンル `{raw}` 应判为 {expect}");
-        }
-        let c = catalog();
-        for v in [fanza_work_type("ADV"), fanza_work_type("麻将")] {
-            assert!(c.is_work_type_name(v), "{v} 不在 25 项作品类型内");
-        }
-    }
-
-    /// 验收锚点：Steam `4419990`（勇者伊尔米娜英雄传0）→ R18 + 角色扮演，标签归并守住有限集
-    #[test]
-    fn steam_4419990_profile() {
-        let tag_ids = [12095_i64, 9130, 4325]; // 色情内容 / 动漫色情 / 回合制战斗
-        assert_eq!(steam_age_category(&[], &tag_ids), "R18");
-        assert_eq!(steam_work_type(&[3], &tag_ids), "角色扮演");
-
-        let raw = pairs(&[
-            ("12095", "色情内容"),
-            ("9130", "动漫色情"),
-            ("4325", "回合制战斗"),
-            ("3964", "像素图形"),
-        ]);
-        let merged = merge_platform_tags(PlatformSource::Steam, &raw);
-        assert_eq!(merged.tags, vec!["st_4325", "431"], "Steam 玩法词自映射 + 像素图形 → 431");
-        assert!(merged.raw_tags.is_empty(), "成人词按 targets:null 口径直接丢弃，不进 raw_tags");
     }
 }

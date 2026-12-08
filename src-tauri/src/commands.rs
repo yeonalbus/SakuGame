@@ -1437,7 +1437,7 @@ fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRow> {
     let tag_ids: Vec<String> = tags_json
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    // v0.4.0：库里存的是 DLsite `genre_id`，主页卡片直出中文原名（GameCard.vue 零改动）
+    // v0.4.0：库里存的是词表 `genre_id`，主页卡片直出中文原名（GameCard.vue 零改动）
     let meta_tags = crate::catalog::catalog().display_tag_list(&tag_ids);
     Ok(GameRow {
         id: r.get(0)?,
@@ -2121,7 +2121,7 @@ pub fn get_repository_delete_preview(
 }
 
 // ---------------------------------------------------------------------------
-// v0.3.0：DLsite 在线元数据与网络配置
+// v0.3.0：在线元数据与网络配置
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
@@ -2134,21 +2134,7 @@ pub fn set_network_config(state: State<'_, AppState>, config: NetworkConfig) -> 
     metadata::set_network_config(&state.db, &config)
 }
 
-#[tauri::command]
-pub async fn search_dlsite_metadata(
-    state: State<'_, AppState>,
-    keyword: String,
-) -> AppResult<Vec<MetadataSearchItem>> {
-    let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let cfg = metadata::get_network_config(&db)?;
-        metadata::search_dlsite(&cfg, &keyword)
-    })
-    .await
-    .map_err(|e| AppError::Internal(e.to_string()))?
-}
-
-/// v0.4.0：统一搜索入口（`source` = `dlsite` | `steam` | `fanza`）
+/// 统一搜索入口：内置 Steam；其他数据源由已启用扩展插件提供
 #[tauri::command]
 pub async fn search_metadata(
     state: State<'_, AppState>,
@@ -2164,34 +2150,9 @@ pub async fn search_metadata(
     .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
-#[tauri::command]
-pub async fn fetch_dlsite_metadata(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    game_id: i64,
-    workno: String,
-) -> AppResult<MetadataFetchOutcome> {
-    let db = state.db.clone();
-    let cancel = state.meta_cancel.clone();
-    let sessions = state.meta_sessions.clone();
-
-    let (outcome, pending) = tauri::async_runtime::spawn_blocking(move || {
-        metadata::fetch_and_prepare(&app, &db, game_id, "dlsite", &workno, false, &cancel)
-    })
-    .await
-    .map_err(|e| AppError::Internal(e.to_string()))??;
-
-    if let (Some(sid), Some(p)) = (&outcome.session_id, pending) {
-        if let Ok(mut guard) = sessions.lock() {
-            guard.insert(sid.clone(), p);
-        }
-    }
-    Ok(outcome)
-}
-
-/// v0.4.0：统一抓取入口（`source` = `dlsite` | `steam` | `fanza_dl` | `fanza_mono`）
+/// v0.4.0：统一抓取入口（`source` = 内置 Steam 或插件数据源 id）
 ///
-/// 跨主源（dlsite / steam / fanza 之间切换）且 `force_overwrite` 为 false 时，
+/// 跨主源（例如 Steam 与插件数据源之间切换）且 `force_overwrite` 为 false 时，
 /// 后端返回 `status = "needs_overwrite"`，前端确认后带 true 重试执行整条覆盖。
 #[tauri::command]
 pub async fn fetch_metadata(
