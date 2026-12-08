@@ -3001,9 +3001,23 @@ pub fn apply_manual_patch(
     meta.maker_id = trim_opt(&patch.maker_id);
     meta.release_date = trim_opt(&patch.release_date);
     meta.rating = patch.rating;
-    // v0.4.0：标签统一归一化为 `genre_id`（兼容前端传来的旧中文名），并丢弃词表外标签；
+    // v0.4.0 §2.1.1-3 无损分层保存：
+    // - 可见新标签：只放行当前词表中 `scope != "extra"` 的项（词表外 / 女性向静默丢弃）；
+    // - 不可见存量：库中已有的 extra（女性向）标签 ID 原样保留，改标题 / 清空也不丢失；
+    // - 最终落库 = 不可见存量 ∪ 可见新标签（去重）。
     // `raw_tags` 只读，保留库中现有值（规格 L5 / Phase 2）。
-    meta.tags = catalog.normalize_tag_list(&trim_list(&patch.tags));
+    let preserved: Vec<String> = meta
+        .tags
+        .iter()
+        .filter(|id| catalog.is_hidden_tag(id))
+        .cloned()
+        .collect();
+    meta.tags = catalog.normalize_tag_list_visible(&trim_list(&patch.tags));
+    for id in preserved {
+        if !meta.tags.contains(&id) {
+            meta.tags.push(id);
+        }
+    }
     meta.creators = MetadataCreators {
         illust_by: trim_list(&patch.creators.illust_by),
         scenario_by: trim_list(&patch.creators.scenario_by),
@@ -4865,6 +4879,99 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// v0.4.0 §2.1.1-3：不可见存量（extra 女性向）改标题 / 清空后仍无损保留
+    #[test]
+    fn test_apply_manual_patch_preserves_hidden_extra_tags() {
+        let (db, dir) = temp_db("patch_hidden_extra");
+        let game_id = seed_game(&db);
+
+        db.with(|c| {
+            save_game_metadata(
+                c,
+                &GameMetadata {
+                    game_id,
+                    source: "steam".into(),
+                    title: Some("T".into()),
+                    tags: vec!["326".into(), "053".into(), "651".into()],
+                    updated_at: Db::now(),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+
+        // 前端只提交可见 ID；这里模拟「清空可见标签后保存」
+        let patch = GameMetadataPatch {
+            title: Some("T2".into()),
+            tags: vec![],
+            ..Default::default()
+        };
+        let meta = db
+            .with(|c| {
+                let tx = c.unchecked_transaction()?;
+                let m = apply_manual_patch(&tx, game_id, &patch)?;
+                tx.commit()?;
+                Ok(m)
+            })
+            .unwrap();
+        assert_eq!(
+            meta.tags,
+            vec!["053".to_string(), "651".to_string()],
+            "隐藏存量 ID 应原样保留"
+        );
+        assert_eq!(meta.title.as_deref(), Some("T2"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v0.4.0：extra 词条不可作为新可见标签提交
+    #[test]
+    fn test_apply_manual_patch_rejects_new_extra_tag() {
+        let (db, dir) = temp_db("patch_reject_extra");
+        let game_id = seed_game(&db);
+
+        let patch = GameMetadataPatch {
+            title: Some("T".into()),
+            tags: vec!["326".into(), "053".into(), "健全".into()],
+            ..Default::default()
+        };
+        let meta = db
+            .with(|c| {
+                let tx = c.unchecked_transaction()?;
+                let m = apply_manual_patch(&tx, game_id, &patch)?;
+                tx.commit()?;
+                Ok(m)
+            })
+            .unwrap();
+        assert_eq!(meta.tags, vec!["326"], "extra 词条不应作为新标签落库");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v0.4.0：Steam `st_<tagid>` 词条可正常保存与归一化
+    #[test]
+    fn test_apply_manual_patch_accepts_steam_st_tag() {
+        let (db, dir) = temp_db("patch_st_tag");
+        let game_id = seed_game(&db);
+
+        let patch = GameMetadataPatch {
+            title: Some("T".into()),
+            tags: vec!["st_1628".into(), "类银河战士恶魔城".into()],
+            ..Default::default()
+        };
+        let meta = db
+            .with(|c| {
+                let tx = c.unchecked_transaction()?;
+                let m = apply_manual_patch(&tx, game_id, &patch)?;
+                tx.commit()?;
+                Ok(m)
+            })
+            .unwrap();
+        assert_eq!(meta.tags, vec!["st_1628"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn test_apply_manual_patch_creates_and_syncs() {
         let (db, dir) = temp_db("patch_create");
@@ -5139,15 +5246,20 @@ $J( function() {
         assert_eq!(meta.work_type.as_deref(), Some("角色扮演"), "genres[0].id=3 → 角色扮演");
         assert_eq!(meta.rating, Some(3.75));
 
-        // 该用例的 Steam 标签全部无 DLsite 对应 → 全部进 raw_tags（有限集不膨胀）
-        assert!(meta.tags.is_empty(), "tags 应为空: {:?}", meta.tags);
-        for expected in ["回合制战斗", "色情内容", "动漫色情", "裸露", "日系角色扮演"] {
-            assert!(
-                meta.raw_tags.iter().any(|t| t == expected),
-                "raw_tags 应包含 {expected}: {:?}",
-                meta.raw_tags
-            );
-        }
+        // v0.4.0：Steam 通用玩法词 → `st_<tagid>` 标准词表；成人词按 targets:null 直接丢弃（P2 口径）
+        let mut tags = meta.tags.clone();
+        tags.sort();
+        assert_eq!(
+            tags,
+            vec![
+                "st_122".to_string(),
+                "st_21".to_string(),
+                "st_4325".to_string(),
+                "st_4434".to_string()
+            ],
+            "Steam 玩法词应统一进 st_ 标准词表"
+        );
+        assert!(meta.raw_tags.is_empty(), "成人词按 P2 口径直接丢弃，不进 raw_tags");
 
         // HLS 视频：只记 URL + 封面，local_path 必须为空（不下载）
         assert_eq!(meta.videos.len(), 1);

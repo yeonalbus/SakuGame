@@ -75,17 +75,29 @@ type LightboxItem =
 const meta = computed(() => detail.value?.metadata ?? null);
 const hasMetadata = computed(() => Boolean(meta.value));
 
-// v0.4.0：DLsite 规范词表（与 Rust 侧 include_str! 共用同一份 JSON）
-const genreNames = new Map<string, string>(
-  (catalog.genres as { id: string; name: string }[]).map((g) => [g.id, g.name]),
+// v0.4.0：统一语义词表（与 Rust 侧 include_str! 共用同一份 JSON）
+const genreMeta = new Map<string, { name: string; extra: boolean }>(
+  (
+    catalog.genres as {
+      id: string;
+      name: string;
+      scope?: string;
+      is_extra_zone?: boolean;
+    }[]
+  ).map((g) => [
+    g.id,
+    { name: g.name, extra: g.scope === "extra" || Boolean(g.is_extra_zone) },
+  ]),
 );
 
-/** 库里 tags 统一存 DLsite `genre_id`，展示时渲染为中文原名（未知 id 原样兜底） */
+/** 库里 tags 统一存 `genre_id`；展示时渲染为中文原名（女性向 extra 不展示，未知 id 原样兜底） */
 const displayTags = computed(() =>
-  (meta.value?.tags ?? []).map((id) => genreNames.get(id) ?? id),
+  (meta.value?.tags ?? [])
+    .filter((id) => !genreMeta.get(id)?.extra)
+    .map((id) => genreMeta.get(id)?.name ?? id),
 );
 
-/** 平台原始标签（只读；Steam / FANZA 未命中 DLsite 词表的玩法词） */
+/** 平台原始标签（只读；仅兜未归入统一词表的零散平台词） */
 const rawTags = computed(() => meta.value?.raw_tags ?? []);
 const lightboxItems = computed<LightboxItem[]>(() => {
   const items: LightboxItem[] = [];

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, errorText, formatBytes } from "../api";
@@ -191,7 +191,8 @@ const launchSelItem = computed(() => {
 });
 
 // ---------------------------------------------------------------------------
-// v0.4.0：DLsite 规范有限集（与 Rust 侧 include_str! 共用同一份 JSON）
+// v0.4.0：统一语义词表（公开 5 大组 + R18 6 组；女性向 extra 彻底隐藏）
+// 词表与 Rust 侧 include_str! 共用同一份 JSON；分组顺序读 JSON 的 groups 字段。
 // ---------------------------------------------------------------------------
 
 interface GenreMeta {
@@ -199,6 +200,7 @@ interface GenreMeta {
   name: string;
   category: string;
   extra: boolean;
+  r18: boolean;
   aliases: string[];
 }
 
@@ -217,6 +219,7 @@ const GENRES: GenreMeta[] = (
     id: string;
     name: string;
     category: string;
+    scope: string;
     is_extra_zone: boolean;
     aliases: string[];
   }[]
@@ -224,25 +227,33 @@ const GENRES: GenreMeta[] = (
   id: g.id,
   name: g.name,
   category: g.category,
-  extra: g.is_extra_zone,
+  extra: g.scope === "extra" || g.is_extra_zone,
+  r18: g.scope === "r18",
   aliases: g.aliases ?? [],
 }));
+const GENRE_BY_ID = new Map(GENRES.map((g) => [g.id, g]));
 const GENRE_NAME = new Map(GENRES.map((g) => [g.id, g.name]));
+/** 女性向词条（extra）不进任何可见集合 */
+const VISIBLE_GENRES = GENRES.filter((g) => !g.extra);
 
-/** 官方 8 大类顺序（词表本身已按此顺序排列） */
-const GENRE_CATEGORIES: string[] = [];
-for (const g of GENRES) {
-  if (!g.extra && !GENRE_CATEGORIES.includes(g.category)) GENRE_CATEGORIES.push(g.category);
-}
-const EXTRA_GROUP_LABEL = "girls / bl 专属";
-const GENRE_GROUPS = GENRE_CATEGORIES.map((cat) => ({
-  key: cat,
-  label: cat,
-  items: GENRES.filter((g) => !g.extra && g.category === cat),
-}));
-const EXTRA_ITEMS = GENRES.filter((g) => g.extra);
+const catalogGroups = (catalog as { groups?: { core?: string[]; r18?: string[] } }).groups;
+const CORE_GROUPS = catalogGroups?.core ?? [];
+const R18_GROUPS = catalogGroups?.r18 ?? [];
+const R18_GROUP_SET = new Set(R18_GROUPS);
+
+/** 统一语义分组（顺序：公开 5 大组 → R18 6 组），只保留有词条的分组 */
+const GENRE_GROUPS = [...CORE_GROUPS, ...R18_GROUPS]
+  .map((name) => ({
+    key: name,
+    label: name,
+    r18: R18_GROUP_SET.has(name),
+    items: VISIBLE_GENRES.filter((g) => g.category === name),
+  }))
+  .filter((g) => g.items.length > 0);
 
 const tagSearch = ref("");
+const tagOpen = ref(false);
+const tagWrapEl = ref<HTMLElement | null>(null);
 /** 分组折叠态：默认全部折叠，搜索时强制展开命中组 */
 const groupOpen = ref<Record<string, boolean>>({});
 
@@ -250,7 +261,7 @@ const searchHits = computed<Set<string> | null>(() => {
   const q = tagSearch.value.trim().toLowerCase();
   if (!q) return null;
   const hit = new Set<string>();
-  for (const g of GENRES) {
+  for (const g of VISIBLE_GENRES) {
     if (g.name.toLowerCase().includes(q) || g.aliases.some((a) => a.toLowerCase().includes(q))) {
       hit.add(g.id);
     }
@@ -265,15 +276,13 @@ const tagGroups = computed(() => {
       {
         key: "search",
         label: `搜索结果（${hits.size}）`,
-        items: GENRES.filter((g) => hits.has(g.id)),
+        r18: false,
+        items: VISIBLE_GENRES.filter((g) => hits.has(g.id)),
         forcedOpen: true,
       },
     ];
   }
-  return [
-    ...GENRE_GROUPS.map((g) => ({ ...g, forcedOpen: false })),
-    { key: "extra", label: EXTRA_GROUP_LABEL, items: EXTRA_ITEMS, forcedOpen: false },
-  ];
+  return GENRE_GROUPS.map((g) => ({ ...g, forcedOpen: false }));
 });
 
 function isGroupOpen(key: string, forced: boolean): boolean {
@@ -288,9 +297,41 @@ function pickedCount(items: GenreMeta[]): number {
   return items.filter((g) => metaDraft.value.tags.includes(g.id)).length;
 }
 
+/** UI 可见已选标签（extra 存量 ID 只在底层保留，不展示） */
 const selectedTags = computed(() =>
-  metaDraft.value.tags.map((id) => ({ id, name: GENRE_NAME.get(id) ?? id })),
+  metaDraft.value.tags
+    .map((id) => ({ id, meta: GENRE_BY_ID.get(id) }))
+    .filter((t): t is { id: string; meta: GenreMeta } => t.meta !== undefined && !t.meta.extra)
+    .map((t) => ({ id: t.id, name: t.meta.name })),
 );
+
+const triggerPills = computed(() => selectedTags.value.slice(0, 3));
+const overflowCount = computed(() => Math.max(0, selectedTags.value.length - 3));
+const hasR18Groups = computed(() => GENRE_GROUPS.some((g) => g.r18));
+const footHint = computed(() =>
+  hasR18Groups.value
+    ? `公开通用词表（${CORE_GROUPS.length} 组）+ R18 扩展词表（${R18_GROUPS.length} 组）`
+    : `公开通用词表（${CORE_GROUPS.length} 组）`,
+);
+
+function toggleTagOpen() {
+  tagOpen.value = !tagOpen.value;
+  if (tagOpen.value) tagSearch.value = "";
+}
+
+/** 清空：只清当前可见标签；extra 存量 ID 原位保留（后端落库同样保留） */
+function clearVisibleTags() {
+  metaDraft.value.tags = metaDraft.value.tags.filter((id) => GENRE_BY_ID.get(id)?.extra);
+}
+
+function onDocMouseDown(event: MouseEvent) {
+  if (!tagOpen.value) return;
+  const el = tagWrapEl.value;
+  if (el && !el.contains(event.target as Node)) tagOpen.value = false;
+}
+
+onMounted(() => document.addEventListener("mousedown", onDocMouseDown));
+onBeforeUnmount(() => document.removeEventListener("mousedown", onDocMouseDown));
 
 function toggleTag(id: string) {
   const tags = metaDraft.value.tags;
@@ -390,10 +431,6 @@ function splitList(text: string): string[] {
     .split("/")
     .map((s) => s.trim())
     .filter(Boolean);
-}
-
-function removeTag(index: number) {
-  metaDraft.value.tags.splice(index, 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -1617,46 +1654,95 @@ async function requestClose() {
             </div>
             <div>
               <label class="earc-label">
-                <span>官方标签</span>
-                <span class="earc-label-sub">官方 8 大类规范词 · 已选 {{ selectedTags.length }}</span>
+                <span>标签</span>
+                <span class="earc-label-sub">已选 {{ selectedTags.length }}</span>
               </label>
-              <div class="earc-tag-editor">
-                <span v-if="selectedTags.length === 0" class="faint" style="font-size: 12px;">未选择标签</span>
-                <span v-for="(t, i) in selectedTags" :key="t.id" class="earc-tag-pill">
-                  {{ t.name }}
-                  <button title="移除" @click="removeTag(i)">×</button>
-                </span>
-              </div>
-              <div class="earc-tag-panel">
-                <div class="earc-tag-search">
-                  <input v-model="tagSearch" placeholder="搜索标签名 / 别名（如 洗脑、精神支配、洗脳）" />
-                </div>
-                <div v-for="grp in tagGroups" :key="grp.key" class="earc-tag-group">
-                  <button
-                    type="button"
-                    class="earc-tag-group-head"
-                    @click="toggleGroup(grp.key)"
-                  >
-                    <span>{{ isGroupOpen(grp.key, grp.forcedOpen) ? "▾" : "▸" }} {{ grp.label }}</span>
-                    <span class="gcount">（{{ grp.items.length }}）</span>
-                    <span v-if="pickedCount(grp.items) > 0" class="gpicked">已选 {{ pickedCount(grp.items) }}</span>
-                  </button>
-                  <div v-if="isGroupOpen(grp.key, grp.forcedOpen)" class="earc-tag-grid">
-                    <button
-                      v-for="g in grp.items"
-                      :key="g.id"
-                      type="button"
-                      class="earc-tag-chip"
-                      :class="{ on: metaDraft.tags.includes(g.id) }"
-                      :title="`ID ${g.id}`"
-                      @click="toggleTag(g.id)"
-                    >
-                      {{ g.name }}
-                    </button>
+              <div class="tag-select-wrap" ref="tagWrapEl">
+                <button
+                  type="button"
+                  class="tag-trigger"
+                  :class="{ open: tagOpen }"
+                  role="combobox"
+                  :aria-expanded="tagOpen"
+                  @click="toggleTagOpen"
+                >
+                  <div class="tag-trigger-pills">
+                    <span v-if="selectedTags.length === 0" class="tag-placeholder">未选择标签</span>
+                    <span v-for="t in triggerPills" :key="t.id" class="tag-pill-inline">
+                      <span>{{ t.name }}</span>
+                      <button type="button" class="tag-pill-x" title="移除" @click.stop="toggleTag(t.id)">
+                        ×
+                      </button>
+                    </span>
+                    <span v-if="overflowCount > 0" class="tag-overflow-badge">+{{ overflowCount }}</span>
                   </div>
-                </div>
-                <div v-if="tagGroups[0] && tagGroups[0].items.length === 0" class="earc-tag-empty">
-                  没有匹配的官方标签，请换关键词
+                  <span class="tag-trigger-caret">▾</span>
+                </button>
+
+                <div v-if="tagOpen" class="tag-popover open">
+                  <div class="tag-pop-head">
+                    <div class="tag-pop-search-box">
+                      <input
+                        v-model="tagSearch"
+                        placeholder="搜索标签名 / 别名（如 魂类、像素、回合制、洗脑）"
+                        autocomplete="off"
+                      />
+                      <button
+                        v-if="tagSearch"
+                        type="button"
+                        class="tag-pop-search-clear"
+                        title="清空搜索"
+                        @click="tagSearch = ''"
+                      >
+                        ×
+                      </button>
+                    </div>
+                    <div class="tag-pop-meta">
+                      <span>已选 {{ selectedTags.length }}</span>
+                      <button
+                        type="button"
+                        class="tag-pop-clear-btn"
+                        :disabled="selectedTags.length === 0"
+                        @click="clearVisibleTags"
+                      >
+                        清空
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="tag-pop-scroll">
+                    <div v-for="grp in tagGroups" :key="grp.key" class="earc-tag-group">
+                      <button type="button" class="earc-tag-group-head" @click="toggleGroup(grp.key)">
+                        <span>{{ isGroupOpen(grp.key, grp.forcedOpen) ? "▾" : "▸" }} {{ grp.label }}</span>
+                        <span class="gcount">（{{ grp.items.length }}）</span>
+                        <span v-if="grp.r18" class="gscope">R18 插槽</span>
+                        <span v-if="pickedCount(grp.items) > 0" class="gpicked">
+                          已选 {{ pickedCount(grp.items) }}
+                        </span>
+                      </button>
+                      <div v-if="isGroupOpen(grp.key, grp.forcedOpen)" class="earc-tag-grid">
+                        <button
+                          v-for="g in grp.items"
+                          :key="g.id"
+                          type="button"
+                          class="earc-tag-chip"
+                          :class="{ on: metaDraft.tags.includes(g.id) }"
+                          :title="`ID ${g.id}`"
+                          @click="toggleTag(g.id)"
+                        >
+                          {{ g.name }}
+                        </button>
+                      </div>
+                    </div>
+                    <div v-if="tagGroups.every((g) => g.items.length === 0)" class="earc-tag-empty">
+                      没有匹配的标签，请换关键词
+                    </div>
+                  </div>
+
+                  <div class="tag-pop-foot">
+                    <span>{{ footHint }}</span>
+                    <button type="button" class="xs primary" @click="tagOpen = false">完成</button>
+                  </div>
                 </div>
               </div>
             </div>
