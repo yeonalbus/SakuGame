@@ -73,22 +73,25 @@ const hasQuery = computed(() => activeQuery.value.trim().length > 0);
       <HomeSearchBar />
     </HomeFilterPanel>
 
-    <div class="empty" v-if="loading">加载中…</div>
-    <div class="empty" v-else-if="games.length === 0">
-      还没有游戏档案<br /><span class="faint">到「设置 → 仓库管理」添加仓库路径并扫描</span>
-    </div>
-    <div class="empty-box" v-else-if="finalGames.length === 0">
-      <div class="big">没有符合当前条件的游戏档案</div>
-      <div class="desc">
-        当前范围：{{ scopeLabel }} · 可尝试调整筛选条件、清空搜索或切回「全部」
+    <!-- 独立滚动区：空态与卡片墙在这里滚动，上方固定头部不参与滚动 -->
+    <div class="home-scroll">
+      <div class="empty" v-if="loading">加载中…</div>
+      <div class="empty" v-else-if="games.length === 0">
+        还没有游戏档案<br /><span class="faint">到「设置 → 仓库管理」添加仓库路径并扫描</span>
       </div>
-      <div class="home-empty-actions">
-        <button v-if="hasFilter" type="button" @click="resetFilter()">重置筛选</button>
-        <button v-if="hasQuery" type="button" @click="clearSearch()">清除搜索</button>
+      <div class="empty-box" v-else-if="finalGames.length === 0">
+        <div class="big">没有符合当前条件的游戏档案</div>
+        <div class="desc">
+          当前范围：{{ scopeLabel }} · 可尝试调整筛选条件、清空搜索或切回「全部」
+        </div>
+        <div class="home-empty-actions">
+          <button v-if="hasFilter" type="button" @click="resetFilter()">重置筛选</button>
+          <button v-if="hasQuery" type="button" @click="clearSearch()">清除搜索</button>
+        </div>
       </div>
-    </div>
-    <div class="grid" v-else>
-      <GameCard v-for="g in finalGames" :key="g.id" :game="g" @open="emit('open', $event)" />
+      <div class="grid" v-else>
+        <GameCard v-for="g in finalGames" :key="g.id" :game="g" @open="emit('open', $event)" />
+      </div>
     </div>
   </div>
 </template>

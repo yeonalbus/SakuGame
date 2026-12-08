@@ -119,7 +119,7 @@ onUnmounted(() => {
     <!-- 自定义无边框标题栏 -->
     <TitleBar />
 
-    <main class="main">
+    <main class="main" :class="{ 'is-home': view === 'home' }">
       <HomeView
         v-if="view === 'home'"
         :games="games"
