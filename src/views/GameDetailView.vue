@@ -91,14 +91,14 @@ const genreMeta = new Map<string, { name: string; extra: boolean }>(
 );
 
 /** 库里 tags 统一存词表 id；展示时渲染为中文原名（未知 / 已迁出扩展插槽的 id 不展示） */
-const displayTags = computed(() =>
-  (meta.value?.tags ?? [])
-    .filter((id) => {
-      const g = genreMeta.get(id);
-      return Boolean(g) && !g.extra;
-    })
-    .map((id) => genreMeta.get(id)?.name ?? id),
-);
+const displayTags = computed(() => {
+  const out: string[] = [];
+  for (const id of meta.value?.tags ?? []) {
+    const g = genreMeta.get(id);
+    if (g && !g.extra) out.push(g.name);
+  }
+  return out;
+});
 
 /** 平台原始标签（只读；仅兜未归入统一词表的零散平台词） */
 const rawTags = computed(() => meta.value?.raw_tags ?? []);
