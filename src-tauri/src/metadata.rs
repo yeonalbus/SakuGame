@@ -1754,6 +1754,893 @@ fn build_steam_metadata(
 }
 
 // ---------------------------------------------------------------------------
+// v0.4.0：FANZA 双商城数据源（DL 版 / 通販版）
+// ---------------------------------------------------------------------------
+
+/// FANZA 年龄确认 Cookie（domain `.dmm.co.jp`；不带会被 302 到年龄确认页）
+const FANZA_COOKIE: &str = "age_check_done=1; ckcy=1; cklg=ja";
+
+/// FANZA 商城（决定解析器与视频策略）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FanzaKind {
+    /// `dlsoft.dmm.co.jp` 下载版：`.m3u8` 在线流式，不下载视频
+    Dl,
+    /// `www.dmm.co.jp/mono/pcgame` 通販版：带 token 的 `.mp4` 直链，强制本地下载
+    Mono,
+}
+
+impl FanzaKind {
+    pub fn source(self) -> &'static str {
+        match self {
+            FanzaKind::Dl => "fanza_dl",
+            FanzaKind::Mono => "fanza_mono",
+        }
+    }
+}
+
+/// DL 版详情页解析结果（纯数据，便于离线单测）
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FanzaDlDetail {
+    pub title: String,
+    pub cover_url: Option<String>,
+    pub samples: Vec<String>,
+    pub video_url: Option<String>,
+    pub video_poster: Option<String>,
+    pub tags: Vec<(String, String)>,
+    pub brand: Option<String>,
+    pub illust: Vec<String>,
+    pub scenario: Vec<String>,
+    pub voice: Vec<String>,
+    pub series: Option<String>,
+    pub release_date: Option<String>,
+    pub genre: Option<String>,
+    pub rating: Option<f64>,
+    pub description: Option<String>,
+}
+
+/// 通販版详情页解析结果
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FanzaMonoDetail {
+    pub title: String,
+    pub cover_url: Option<String>,
+    pub samples: Vec<String>,
+    pub video_url: Option<String>,
+    pub tags: Vec<(String, String)>,
+    pub brand: Option<String>,
+    pub illust: Vec<String>,
+    pub scenario: Vec<String>,
+    pub voice: Vec<String>,
+    pub series: Option<String>,
+    pub release_date: Option<String>,
+    pub genre: Option<String>,
+    pub description: Option<String>,
+}
+
+/// 按 `/`、`／`、`・` 拆分多人字段（声优 / 原画 / 剧本）
+fn split_names(raw: &str) -> Vec<String> {
+    raw.split(|c| c == '/' || c == '／' || c == '・' || c == '、')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// HTML 属性反转义（`gaEventVideoStart` 的 onclick 里 `&quot;` 包裹 JSON）
+fn html_unescape(raw: &str) -> String {
+    raw.replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// 解析「行 → (标签, 值列表)」：兼容 DL 版的 div 行与通販版的 table 行。
+fn parse_row_pairs(doc: &Html, row_selector: &str) -> Vec<(String, Vec<String>)> {
+    let Ok(row_sel) = Selector::parse(row_selector) else {
+        return Vec::new();
+    };
+    let Ok(cell_sel) = Selector::parse("div, span, dt, dd, td, th") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for row in doc.select(&row_sel) {
+        let cells: Vec<String> = row
+            .select(&cell_sel)
+            .map(|e| e.text().collect::<String>().trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if cells.len() >= 2 {
+            out.push((cells[0].clone(), cells[1..].to_vec()));
+        }
+    }
+    out
+}
+
+fn field_of(pairs: &[(String, Vec<String>)], keys: &[&str]) -> Option<String> {
+    for (label, values) in pairs {
+        if keys.iter().any(|k| label.contains(k)) {
+            let joined = values.join(" / ");
+            if !joined.is_empty() {
+                return Some(joined);
+            }
+        }
+    }
+    None
+}
+
+fn names_of(pairs: &[(String, Vec<String>)], keys: &[&str]) -> Vec<String> {
+    field_of(pairs, keys).map(|s| split_names(&s)).unwrap_or_default()
+}
+
+/// 收集标签链接：`(平台标签 ID, 展示名)`
+///
+/// - DL 版：`a[href*="keyword="]` → `keyword=(\d+)`
+/// - 通販版：`a[href*="article=keyword"]` → `id=(\d+)`
+fn collect_fanza_tag_links(doc: &Html, href_marker: &str, id_pattern: &str) -> Vec<(String, String)> {
+    let Ok(link_sel) = Selector::parse("a[href]") else {
+        return Vec::new();
+    };
+    let Ok(id_re) = Regex::new(id_pattern) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for a in doc.select(&link_sel) {
+        let href = a.value().attr("href").unwrap_or("");
+        if !href.contains(href_marker) {
+            continue;
+        }
+        let Some(cap) = id_re.captures(href) else {
+            continue;
+        };
+        let id = cap[1].to_string();
+        let name = a.text().collect::<String>().trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|(i, _)| i == &id) {
+            out.push((id, name));
+        }
+    }
+    out
+}
+
+/// 收集 `pics.dmm.co.jp` 样本图（按文件名 `js-\d+` / `jp-\d+` 识别，`jp-` 优先）
+fn collect_fanza_sample_urls(doc: &Html, prefer: &str, fallback: Option<&str>) -> Vec<String> {
+    let Ok(img_sel) = Selector::parse("img[src]") else {
+        return Vec::new();
+    };
+    let Ok(prefer_re) = Regex::new(&format!(r"{prefer}\d+\.jpg")) else {
+        return Vec::new();
+    };
+    let fallback_re = fallback.and_then(|p| Regex::new(&format!(r"{p}\d+\.jpg")).ok());
+    let mut preferred: Vec<String> = Vec::new();
+    let mut other: Vec<String> = Vec::new();
+    for img in doc.select(&img_sel) {
+        let src = img.value().attr("src").unwrap_or("").trim();
+        if !src.contains("pics.dmm.co.jp") {
+            continue;
+        }
+        let normalized = fix_protocol_url(src);
+        if prefer_re.is_match(src) {
+            if !preferred.contains(&normalized) {
+                preferred.push(normalized);
+            }
+        } else if fallback_re
+            .as_ref()
+            .map(|re| re.is_match(src))
+            .unwrap_or(false)
+            && !other.contains(&normalized)
+        {
+            other.push(normalized);
+        }
+    }
+    if preferred.is_empty() {
+        other
+    } else {
+        preferred
+    }
+}
+
+/// 解析 FANZA DL 版详情页（`dlsoft.dmm.co.jp/detail/{cid}/`）
+pub fn parse_fanza_dl_detail(html: &str) -> FanzaDlDetail {
+    let doc = Html::parse_document(html);
+    let mut detail = FanzaDlDetail::default();
+
+    if let Ok(sel) = Selector::parse("h1") {
+        if let Some(h) = doc.select(&sel).next() {
+            detail.title = h.text().collect::<String>().trim().to_string();
+        }
+    }
+
+    // JSON-LD Product：标题 / 封面 / 简介 / 评分
+    if let Ok(sel) = Selector::parse(r#"script[type="application/ld+json"]"#) {
+        for node in doc.select(&sel) {
+            let raw = node.text().collect::<String>();
+            let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            if value.get("@type").and_then(|t| t.as_str()) != Some("Product") {
+                continue;
+            }
+            if detail.cover_url.is_none() {
+                detail.cover_url = value
+                    .get("image")
+                    .and_then(|v| v.as_str())
+                    .map(fix_protocol_url);
+            }
+            if detail.rating.is_none() {
+                detail.rating = value
+                    .get("aggregateRating")
+                    .and_then(|r| r.get("ratingValue"))
+                    .and_then(|v| v.as_f64());
+            }
+            if detail.description.is_none() {
+                detail.description = value
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
+            if detail.title.is_empty() {
+                if let Some(name) = value.get("name").and_then(|v| v.as_str()) {
+                    detail.title = name.trim().to_string();
+                }
+            }
+        }
+    }
+
+    let pairs =
+        parse_row_pairs(&doc, "div.contentsDetailTop__tableRow, div.contentsDetailBottom__tableRow");
+    detail.brand = field_of(&pairs, &["ブランド"]);
+    detail.series = field_of(&pairs, &["シリーズ"]);
+    detail.illust = names_of(&pairs, &["原画"]);
+    detail.scenario = names_of(&pairs, &["シナリオ"]);
+    detail.voice = names_of(&pairs, &["声優"]);
+    detail.release_date = field_of(&pairs, &["ダウンロード版配信開始日", "配信開始日", "発売日"])
+        .map(|s| s.split(' ').next().unwrap_or(&s).to_string())
+        .filter(|s| !s.is_empty());
+    detail.genre = field_of(&pairs, &["ゲームジャンル"]);
+
+    detail.tags = collect_fanza_tag_links(&doc, "keyword=", r"keyword=(\d+)");
+
+    // 样本图：大图 jp- 优先，回退 js-
+    detail.samples = collect_fanza_sample_urls(&doc, "jp-", Some("js-"));
+
+    // 试看视频：.sample-video 的 data-sample-src（.m3u8）/ data-sample-poster（封面）
+    if let Ok(sel) = Selector::parse(".sample-video") {
+        if let Some(node) = doc.select(&sel).next() {
+            detail.video_url = node
+                .value()
+                .attr("data-sample-src")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(fix_protocol_url);
+            detail.video_poster = node
+                .value()
+                .attr("data-sample-poster")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(fix_protocol_url);
+        }
+    }
+
+    detail
+}
+
+/// 从 `gaEventVideoStart('{"video_url":"...mp4",...}')` 中提取直链 mp4
+fn parse_fanza_mono_video_url(html: &str) -> Option<String> {
+    let re = Regex::new(r"gaEventVideoStart\('(\{[^']*?\})'").ok()?;
+    let raw = re.captures(html)?.get(1)?.as_str();
+    let decoded = html_unescape(raw);
+    let value: Value = serde_json::from_str(&decoded).ok()?;
+    value
+        .get("video_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(fix_protocol_url)
+}
+
+/// 解析 FANZA 通販版详情页（`www.dmm.co.jp/mono/pcgame/-/detail/=/cid={cid}/`）
+pub fn parse_fanza_mono_detail(html: &str) -> FanzaMonoDetail {
+    let doc = Html::parse_document(html);
+    let mut detail = FanzaMonoDetail::default();
+
+    if let Ok(sel) = Selector::parse("h1") {
+        if let Some(h) = doc.select(&sel).next() {
+            detail.title = h.text().collect::<String>().trim().to_string();
+        }
+    }
+
+    let pairs = parse_row_pairs(&doc, "table.mg-b20 tr");
+    detail.brand = field_of(&pairs, &["ブランド"]);
+    detail.series = field_of(&pairs, &["シリーズ"]);
+    detail.illust = names_of(&pairs, &["原画"]);
+    detail.scenario = names_of(&pairs, &["シナリオ"]);
+    // 通販属性表只有「ボイス：あり」这类有无标记，声优名单只在「声優」行
+    detail.voice = names_of(&pairs, &["声優"]);
+    detail.release_date = field_of(&pairs, &["発売日", "配信開始日"])
+        .map(|s| s.split(' ').next().unwrap_or(&s).to_string())
+        .filter(|s| !s.is_empty());
+    detail.genre = field_of(&pairs, &["ゲームジャンル"]);
+
+    if let Ok(sel) = Selector::parse(".mg-b20.lh4") {
+        let mut parts: Vec<String> = Vec::new();
+        for node in doc.select(&sel) {
+            let text = node.text().collect::<String>().trim().to_string();
+            if !text.is_empty() {
+                parts.push(text);
+            }
+        }
+        let joined = parts.join("\n").trim().to_string();
+        if !joined.is_empty() {
+            detail.description = Some(joined);
+        }
+    }
+
+    detail.tags = collect_fanza_tag_links(&doc, "article=keyword", r"id=(\d+)");
+
+    // 封面与样本图：#sample-image-block 第一张为封面（ps.jpg），其余为样本
+    if let Ok(sel) = Selector::parse("#sample-image-block img") {
+        let mut images: Vec<String> = Vec::new();
+        for img in doc.select(&sel) {
+            let src = img.value().attr("src").unwrap_or("").trim();
+            if src.is_empty() {
+                continue;
+            }
+            let normalized = fix_protocol_url(src);
+            if !images.contains(&normalized) {
+                images.push(normalized);
+            }
+        }
+        if !images.is_empty() {
+            let mut iter = images.into_iter();
+            detail.cover_url = iter.next();
+            detail.samples = iter.collect();
+        }
+    }
+
+    detail.video_url = parse_fanza_mono_video_url(html);
+
+    detail
+}
+
+/// DL 版详情 → 统一 GameMetadata
+fn build_fanza_dl_metadata(game_id: i64, cid: &str, detail: &FanzaDlDetail) -> GameMetadata {
+    let tag_names: Vec<String> = detail.tags.iter().map(|(_, name)| name.clone()).collect();
+    let tag_name_refs: Vec<&str> = tag_names.iter().map(String::as_str).collect();
+    let merged = crate::catalog::merge_platform_tags(crate::catalog::PlatformSource::FanzaDl, &detail.tags);
+    let age_category = crate::catalog::fanza_age_category(&tag_name_refs, Some(&detail.title));
+    let work_type = detail
+        .genre
+        .as_deref()
+        .map(crate::catalog::fanza_work_type)
+        .unwrap_or("其他游戏");
+
+    let videos: Vec<MetadataVideoAsset> = match detail.video_url.as_deref() {
+        Some(url) => vec![MetadataVideoAsset {
+            url: url.to_string(),
+            local_path: None,
+            title: Some("PV 宣传片".to_string()),
+            thumb_url: detail.video_poster.clone(),
+            thumb_local: None,
+        }],
+        None => Vec::new(),
+    };
+    let details = section_from_description(&detail.description);
+
+    GameMetadata {
+        game_id,
+        source: FanzaKind::Dl.source().to_string(),
+        workno: Some(cid.to_string()),
+        title: Some(detail.title.trim().to_string()).filter(|s| !s.is_empty()),
+        work_type: Some(work_type.to_string()),
+        age_category: Some(age_category.to_string()),
+        series_name: detail.series.clone(),
+        maker_name: detail.brand.clone(),
+        maker_id: None,
+        release_date: detail.release_date.clone(),
+        rating: detail.rating,
+        tags: merged.tags,
+        raw_tags: merged.raw_tags,
+        creators: MetadataCreators {
+            illust_by: detail.illust.clone(),
+            scenario_by: detail.scenario.clone(),
+            voice_by: detail.voice.clone(),
+            music_by: Vec::new(),
+        },
+        details,
+        changelog: Vec::new(),
+        cover_url: detail.cover_url.clone(),
+        cover_local: None,
+        thumb_url: None,
+        thumb_local: None,
+        samples: detail
+            .samples
+            .iter()
+            .map(|url| MetadataImageAsset {
+                url: url.clone(),
+                local_path: None,
+            })
+            .collect(),
+        videos,
+        updated_at: Db::now(),
+    }
+}
+
+/// 通販版详情 → 统一 GameMetadata
+fn build_fanza_mono_metadata(game_id: i64, cid: &str, detail: &FanzaMonoDetail) -> GameMetadata {
+    let tag_names: Vec<String> = detail.tags.iter().map(|(_, name)| name.clone()).collect();
+    let tag_name_refs: Vec<&str> = tag_names.iter().map(String::as_str).collect();
+    let merged =
+        crate::catalog::merge_platform_tags(crate::catalog::PlatformSource::FanzaMono, &detail.tags);
+    let age_category = crate::catalog::fanza_age_category(&tag_name_refs, Some(&detail.title));
+    let work_type = detail
+        .genre
+        .as_deref()
+        .map(crate::catalog::fanza_work_type)
+        .unwrap_or("其他游戏");
+
+    let videos: Vec<MetadataVideoAsset> = match detail.video_url.as_deref() {
+        Some(url) => vec![MetadataVideoAsset {
+            url: url.to_string(),
+            local_path: None,
+            title: Some("PV 宣传片".to_string()),
+            thumb_url: None,
+            thumb_local: None,
+        }],
+        None => Vec::new(),
+    };
+    let details = section_from_description(&detail.description);
+
+    GameMetadata {
+        game_id,
+        source: FanzaKind::Mono.source().to_string(),
+        workno: Some(cid.to_string()),
+        title: Some(detail.title.trim().to_string()).filter(|s| !s.is_empty()),
+        work_type: Some(work_type.to_string()),
+        age_category: Some(age_category.to_string()),
+        series_name: detail.series.clone().filter(|s| s != "----"),
+        maker_name: detail.brand.clone(),
+        maker_id: None,
+        release_date: detail.release_date.clone(),
+        rating: None,
+        tags: merged.tags,
+        raw_tags: merged.raw_tags,
+        creators: MetadataCreators {
+            illust_by: detail.illust.clone(),
+            scenario_by: detail.scenario.clone(),
+            voice_by: detail.voice.clone(),
+            music_by: Vec::new(),
+        },
+        details,
+        changelog: Vec::new(),
+        cover_url: detail.cover_url.clone(),
+        cover_local: None,
+        thumb_url: None,
+        thumb_local: None,
+        samples: detail
+            .samples
+            .iter()
+            .map(|url| MetadataImageAsset {
+                url: url.clone(),
+                local_path: None,
+            })
+            .collect(),
+        videos,
+        updated_at: Db::now(),
+    }
+}
+
+fn section_from_description(description: &Option<String>) -> Vec<MetadataDetailSection> {
+    match description {
+        Some(text) if !text.trim().is_empty() => vec![MetadataDetailSection {
+            heading: Some("作品介绍".to_string()),
+            body: text.trim().to_string(),
+            images: Vec::new(),
+        }],
+        _ => Vec::new(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v0.4.0：FANZA 搜索（URL 分流 / 裸 CID 探测 / 并发双路关键词）
+// ---------------------------------------------------------------------------
+
+/// 裸 CID 识别：`^[a-zA-Z0-9_]{5,20}$` 且必须同时含字母与数字（规格 L3.2）
+pub fn is_fanza_cid(input: &str) -> Option<String> {
+    let text = input.trim();
+    let Ok(re) = Regex::new(r"^[a-zA-Z0-9_]{5,20}$") else {
+        return None;
+    };
+    if !re.is_match(text) {
+        return None;
+    }
+    let has_alpha = text.chars().any(|c| c.is_ascii_alphabetic());
+    let has_digit = text.chars().any(|c| c.is_ascii_digit());
+    if has_alpha && has_digit {
+        Some(text.to_string())
+    } else {
+        None
+    }
+}
+
+/// 详情页 URL 分流：`dlsoft.dmm.co.jp/detail/{cid}` / `dmm.co.jp/mono/pcgame/-/detail/=/cid={cid}`
+pub fn fanza_detail_kind_from_url(input: &str) -> Option<(FanzaKind, String)> {
+    let text = input.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let dl = Regex::new(r"dlsoft\.dmm\.co\.jp/detail/([a-zA-Z0-9_]+)").ok()?;
+    if let Some(cap) = dl.captures(text) {
+        return Some((FanzaKind::Dl, cap[1].to_string()));
+    }
+    let mono = Regex::new(r"dmm\.co\.jp/mono/pcgame/-/detail/=/cid=([a-zA-Z0-9_]+)").ok()?;
+    mono.captures(text)
+        .map(|cap| (FanzaKind::Mono, cap[1].to_string()))
+}
+
+fn fanza_meta_item(
+    kind: FanzaKind,
+    cid: &str,
+    title: &str,
+    thumb: Option<&str>,
+    intro: Option<&str>,
+) -> MetadataSearchItem {
+    MetadataSearchItem {
+        workno: cid.to_string(),
+        title: title.trim().to_string(),
+        maker_name: None,
+        work_type: None,
+        thumb_url: thumb.map(str::to_string),
+        intro: intro.map(str::to_string),
+        source: kind.source().to_string(),
+    }
+}
+
+fn fanza_detail_url(kind: FanzaKind, cid: &str) -> String {
+    match kind {
+        FanzaKind::Dl => format!("https://dlsoft.dmm.co.jp/detail/{cid}/"),
+        FanzaKind::Mono => format!("https://www.dmm.co.jp/mono/pcgame/-/detail/=/cid={cid}/"),
+    }
+}
+
+/// 直查详情页拿到候选卡片（用于 URL / 裸 CID 精确直查）
+fn fanza_direct_lookup(
+    client: &Client,
+    kind: FanzaKind,
+    cid: &str,
+) -> AppResult<MetadataSearchItem> {
+    let url = fanza_detail_url(kind, cid);
+    let resp = client
+        .get(&url)
+        .header("Cookie", FANZA_COOKIE)
+        .send()
+        .map_err(|e| steam_network_err("FANZA 详情请求失败", e))?;
+    if !resp.status().is_success() {
+        return Err(AppError::InvalidInput(format!("未找到 FANZA 商品 {cid}")));
+    }
+    let html = resp
+        .text()
+        .map_err(|e| steam_network_err("FANZA 详情读取失败", e))?;
+    let (title, thumb, intro) = match kind {
+        FanzaKind::Dl => {
+            let detail = parse_fanza_dl_detail(&html);
+            let thumb = detail.cover_url.clone();
+            let intro = detail.description.clone();
+            (detail.title, thumb, intro)
+        }
+        FanzaKind::Mono => {
+            let detail = parse_fanza_mono_detail(&html);
+            let thumb = detail.cover_url.clone();
+            let intro = detail.description.clone();
+            (detail.title, thumb, intro)
+        }
+    };
+    if title.trim().is_empty() {
+        return Err(AppError::InvalidInput(format!("未找到 FANZA 商品 {cid}")));
+    }
+    Ok(fanza_meta_item(
+        kind,
+        cid,
+        &title,
+        thumb.as_deref(),
+        intro.as_deref(),
+    ))
+}
+
+/// 解析 FANZA DL 搜索结果页（`li.productListItem`）
+pub fn parse_fanza_dl_search(html: &str) -> Vec<MetadataSearchItem> {
+    let doc = Html::parse_document(html);
+    let Ok(item_sel) = Selector::parse("li.productListItem") else {
+        return Vec::new();
+    };
+    let Ok(link_sel) = Selector::parse(r#"a[href*="/detail/"]"#) else {
+        return Vec::new();
+    };
+    let Ok(img_sel) = Selector::parse("img") else {
+        return Vec::new();
+    };
+    let Ok(cid_re) = Regex::new(r"/detail/([a-zA-Z0-9_]+)") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for li in doc.select(&item_sel) {
+        let Some(a) = li.select(&link_sel).next() else {
+            continue;
+        };
+        let href = a.value().attr("href").unwrap_or("");
+        let Some(cap) = cid_re.captures(href) else {
+            continue;
+        };
+        let cid = cap[1].to_string();
+        let img = li.select(&img_sel).next();
+        let title = a
+            .value()
+            .attr("title")
+            .map(str::to_string)
+            .or_else(|| {
+                img.and_then(|i| i.value().attr("alt"))
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                let text = a.text().collect::<String>().trim().to_string();
+                if text.is_empty() {
+                    None
+                } else {
+                    Some(text)
+                }
+            })
+            .unwrap_or_default();
+        if title.trim().is_empty() {
+            continue;
+        }
+        let thumb = img
+            .and_then(|i| i.value().attr("src"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(fix_protocol_url);
+        if !out.iter().any(|item: &MetadataSearchItem| item.workno == cid) {
+            out.push(fanza_meta_item(
+                FanzaKind::Dl,
+                &cid,
+                &title,
+                thumb.as_deref(),
+                None,
+            ));
+        }
+    }
+    out
+}
+
+/// 解析 FANZA 通販搜索结果页（`#list li`）
+pub fn parse_fanza_mono_search(html: &str) -> Vec<MetadataSearchItem> {
+    let doc = Html::parse_document(html);
+    let Ok(item_sel) = Selector::parse("#list li") else {
+        return Vec::new();
+    };
+    let Ok(link_sel) = Selector::parse(r#"a[href*="cid="]"#) else {
+        return Vec::new();
+    };
+    let Ok(img_sel) = Selector::parse("img") else {
+        return Vec::new();
+    };
+    let Ok(cid_re) = Regex::new(r"cid=([a-zA-Z0-9_]+)") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for li in doc.select(&item_sel) {
+        let Some(a) = li.select(&link_sel).next() else {
+            continue;
+        };
+        let href = a.value().attr("href").unwrap_or("");
+        let Some(cap) = cid_re.captures(href) else {
+            continue;
+        };
+        let cid = cap[1].to_string();
+        let img = li.select(&img_sel).next();
+        let title = a
+            .value()
+            .attr("title")
+            .map(str::to_string)
+            .or_else(|| {
+                img.and_then(|i| i.value().attr("alt"))
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                let text = a.text().collect::<String>().trim().to_string();
+                if text.is_empty() {
+                    None
+                } else {
+                    Some(text)
+                }
+            })
+            .unwrap_or_default();
+        if title.trim().is_empty() {
+            continue;
+        }
+        let thumb = img
+            .and_then(|i| i.value().attr("src"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(fix_protocol_url);
+        if !out.iter().any(|item: &MetadataSearchItem| item.workno == cid) {
+            out.push(fanza_meta_item(
+                FanzaKind::Mono,
+                &cid,
+                &title,
+                thumb.as_deref(),
+                None,
+            ));
+        }
+    }
+    out
+}
+
+fn search_fanza_dl(client: &Client, term: &str) -> AppResult<Vec<MetadataSearchItem>> {
+    let url = format!("https://dlsoft.dmm.co.jp/list/?searchstr={term}");
+    let resp = client
+        .get(&url)
+        .header("Cookie", FANZA_COOKIE)
+        .send()
+        .map_err(|e| steam_network_err("FANZA DL 搜索请求失败", e))?;
+    if !resp.status().is_success() {
+        return Err(AppError::Network(format!(
+            "FANZA DL 搜索返回 HTTP {}",
+            resp.status()
+        )));
+    }
+    let html = resp
+        .text()
+        .map_err(|e| steam_network_err("FANZA DL 搜索读取失败", e))?;
+    Ok(parse_fanza_dl_search(&html))
+}
+
+fn search_fanza_mono(client: &Client, term: &str) -> AppResult<Vec<MetadataSearchItem>> {
+    let url = format!("https://www.dmm.co.jp/mono/pcgame/-/search/=/searchstr={term}/");
+    let resp = client
+        .get(&url)
+        .header("Cookie", FANZA_COOKIE)
+        .send()
+        .map_err(|e| steam_network_err("FANZA 通販搜索请求失败", e))?;
+    if !resp.status().is_success() {
+        return Err(AppError::Network(format!(
+            "FANZA 通販搜索返回 HTTP {}",
+            resp.status()
+        )));
+    }
+    let html = resp
+        .text()
+        .map_err(|e| steam_network_err("FANZA 通販搜索读取失败", e))?;
+    Ok(parse_fanza_mono_search(&html))
+}
+
+/// FANZA 搜索（规格 L2.1 / L3.2）：URL 分流 → 裸 CID 双路探测 → 关键词并发双路。
+///
+/// 单路失败容错：一路超时/报错而另一路成功时返回成功那路（失败路写 stderr 日志）；
+/// 合并排序固定 **DL 版置前、通販版置后**。
+pub fn search_fanza(cfg: &NetworkConfig, keyword: &str) -> AppResult<Vec<MetadataSearchItem>> {
+    let client = build_client(cfg, 25)?;
+
+    // 1. 详情页 URL 精确直查
+    if let Some((kind, cid)) = fanza_detail_kind_from_url(keyword) {
+        return Ok(vec![fanza_direct_lookup(&client, kind, &cid)?]);
+    }
+
+    // 2. 裸 CID：先 DL 再通販，均 404 则降级关键词搜索
+    if let Some(cid) = is_fanza_cid(keyword) {
+        if let Ok(item) = fanza_direct_lookup(&client, FanzaKind::Dl, &cid) {
+            return Ok(vec![item]);
+        }
+        if let Ok(item) = fanza_direct_lookup(&client, FanzaKind::Mono, &cid) {
+            return Ok(vec![item]);
+        }
+    }
+
+    // 3. 关键词并发双路
+    let term = urlencoding::encode(keyword.trim()).to_string();
+    let (dl_res, mono_res) = std::thread::scope(|scope| {
+        let dl = scope.spawn(|| search_fanza_dl(&client, &term));
+        let mono = scope.spawn(|| search_fanza_mono(&client, &term));
+        (dl.join().ok(), mono.join().ok())
+    });
+
+    let mut dl_items = Vec::new();
+    let mut dl_err: Option<AppError> = None;
+    match dl_res {
+        Some(Ok(items)) => dl_items = items,
+        Some(Err(err)) => {
+            eprintln!("FANZA DL 搜索失败：{err}");
+            dl_err = Some(err);
+        }
+        None => eprintln!("FANZA DL 搜索线程异常终止"),
+    }
+    let mut mono_items = Vec::new();
+    let mut mono_err: Option<AppError> = None;
+    match mono_res {
+        Some(Ok(items)) => mono_items = items,
+        Some(Err(err)) => {
+            eprintln!("FANZA 通販搜索失败：{err}");
+            mono_err = Some(err);
+        }
+        None => eprintln!("FANZA 通販搜索线程异常终止"),
+    }
+
+    if dl_items.is_empty() && mono_items.is_empty() {
+        // 两路都失败时把错误抛出（都成功但无结果则返回空列表）
+        if let Some(err) = dl_err.or(mono_err) {
+            return Err(err);
+        }
+        return Ok(Vec::new());
+    }
+
+    // DL 版置前、通販版置后
+    let mut out = dl_items;
+    out.extend(mono_items);
+    Ok(out)
+}
+
+/// FANZA DL 版详情抓取（视频为 `.m3u8`，不下载，仅保留 URL 与封面）
+pub fn fetch_fanza_dl_detail(cfg: &NetworkConfig, game_id: i64, cid: &str) -> AppResult<GameMetadata> {
+    let client = build_client(cfg, 30)?;
+    let url = fanza_detail_url(FanzaKind::Dl, cid);
+    let resp = client
+        .get(&url)
+        .header("Cookie", FANZA_COOKIE)
+        .send()
+        .map_err(|e| steam_network_err("FANZA DL 详情请求失败", e))?;
+    if !resp.status().is_success() {
+        return Err(AppError::InvalidInput(format!("未找到 FANZA DL 商品 {cid}")));
+    }
+    let html = resp
+        .text()
+        .map_err(|e| steam_network_err("FANZA DL 详情读取失败", e))?;
+    let detail = parse_fanza_dl_detail(&html);
+    if detail.title.trim().is_empty() {
+        return Err(AppError::InvalidInput(format!("FANZA DL 详情解析失败：{cid}")));
+    }
+    Ok(build_fanza_dl_metadata(game_id, cid, &detail))
+}
+
+/// FANZA 通販版详情抓取（视频为带 token 的 `.mp4` 直链，抓取管线须强制下载）
+pub fn fetch_fanza_mono_detail(
+    cfg: &NetworkConfig,
+    game_id: i64,
+    cid: &str,
+) -> AppResult<GameMetadata> {
+    let client = build_client(cfg, 30)?;
+    let url = fanza_detail_url(FanzaKind::Mono, cid);
+    let resp = client
+        .get(&url)
+        .header("Cookie", FANZA_COOKIE)
+        .send()
+        .map_err(|e| steam_network_err("FANZA 通販详情请求失败", e))?;
+    if !resp.status().is_success() {
+        return Err(AppError::InvalidInput(format!("未找到 FANZA 通販商品 {cid}")));
+    }
+    let html = resp
+        .text()
+        .map_err(|e| steam_network_err("FANZA 通販详情读取失败", e))?;
+    let detail = parse_fanza_mono_detail(&html);
+    if detail.title.trim().is_empty() {
+        return Err(AppError::InvalidInput(format!(
+            "FANZA 通販详情解析失败：{cid}"
+        )));
+    }
+    Ok(build_fanza_mono_metadata(game_id, cid, &detail))
+}
+
+/// 通販版视频强制下载判定（规格 L3.5：忽略「下载视频」开关，防 token 过期）
+pub fn fanza_mono_forces_video_download(meta: &GameMetadata) -> bool {
+    meta.source == FanzaKind::Mono.source()
+        && meta
+            .videos
+            .iter()
+            .any(|v| v.url.to_ascii_lowercase().contains(".mp4"))
+}
+
+// ---------------------------------------------------------------------------
 // 数据库读写 & 冲突比对
 // ---------------------------------------------------------------------------
 
@@ -4038,5 +4925,235 @@ $J( function() {
         assert_eq!(mk("[1]", "").age_category.as_deref(), Some("R15"));
         assert_eq!(mk("[]", "6650:裸露").age_category.as_deref(), Some("R15"));
         assert_eq!(mk("[]", "").age_category.as_deref(), Some("全年龄"));
+    }
+
+    // -----------------------------------------------------------------------
+    // v0.4.0：FANZA 双商城解析（内联夹具，取自 _local 真实页面裁剪）
+    // -----------------------------------------------------------------------
+
+    const FANZA_DL_HTML: &str = r#"
+<h1>Role player:小粥姉妹の粘膜ポトレ ぐりぐちゃLIVE！</h1>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Role player:小粥姉妹の粘膜ポトレ ぐりぐちゃLIVE！","image":"https://pics.dmm.co.jp/digital/pcgame/akbs_0126/akbs_0126pl.jpg","description":"2025/11/10　以下更新内容にて、製品データの差し替えを行いました。","aggregateRating":{"@type":"AggregateRating","ratingValue":4.8,"ratingCount":139,"bestRating":5,"worstRating":1,"reviewCount":60}}</script>
+<div class="contentsDetailTop__tableRow"><div>ブランド</div><div>あかべぇそふとつぅ</div></div>
+<div class="contentsDetailBottom__tableRow"><div>原画</div><div>浅海朝美</div></div>
+<div class="contentsDetailBottom__tableRow"><div>シナリオ</div><div>泰良則充</div></div>
+<div class="contentsDetailBottom__tableRow"><div>声優</div><div>葵時緒</div><div>蒼乃むすび</div></div>
+<div class="contentsDetailBottom__tableRow"><div>ゲームジャンル</div><div>ADV</div></div>
+<div class="contentsDetailBottom__tableRow"><div>シリーズ</div><div>Role player</div></div>
+<div class="contentsDetailBottom__tableRow"><div>ダウンロード版配信開始日</div><div>2021/06/25 00:00</div></div>
+<div class="contentsDetailBottom__tableRow"><div>ジャンル</div><div><a href="https://dlsoft.dmm.co.jp/list/?keyword=7037">巨乳</a><a href="https://dlsoft.dmm.co.jp/list/?keyword=7041">姉・妹</a><a href="https://dlsoft.dmm.co.jp/list/?keyword=7267">セット商品</a></div></div>
+<div class="sample-video" data-sample-src="https://contents.movie-api.games.dmm.com/movies/a/ak/akbs_0126/akbs_0126.m3u8" data-sample-poster="https://contents.movie-api.games.dmm.com/movies/a/ak/akbs_0126/akbs_0126-thumb.0000001.jpg"></div>
+<img src="https://pics.dmm.co.jp/digital/pcgame/akbs_0126/akbs_0126jp-001.jpg">
+<img src="https://pics.dmm.co.jp/digital/pcgame/akbs_0126/akbs_0126jp-002.jpg">
+<img src="https://pics.dmm.co.jp/digital/pcgame/akbs_0126/akbs_0126js-001.jpg">
+"#;
+
+    const FANZA_MONO_HTML: &str = r#"
+<h1>Role player:小粥姉妹の粘膜ポトレ ぐりぐちゃLIVE！ 通常版</h1>
+<table class="mg-b20">
+<tr><td>発売日：</td><td>2021/06/25</td></tr>
+<tr><td>メディア：</td><td>DVD-ROM</td></tr>
+<tr><td>シリーズ：</td><td>----</td></tr>
+<tr><td>ブランド：</td><td>あかべぇそふとつぅ</td></tr>
+<tr><td>ゲームジャンル：</td><td>破廉恥BODYのレイヤー姉妹とロールプレイHするアドベンチャー</td></tr>
+<tr><td>原画：</td><td>浅海朝美</td></tr>
+<tr><td>シナリオ：</td><td>泰良則充</td></tr>
+<tr><td>ボイス：</td><td>あり</td></tr>
+<tr><td>品番：</td><td>1194aka0050</td></tr>
+</table>
+<div class="mg-b20 lh4">性欲が溶け合うえっちな粘膜ロール</div>
+<a href="https://www.dmm.co.jp/mono/pcgame/-/list/=/article=keyword/id=30057/">巨乳</a>
+<a href="https://www.dmm.co.jp/mono/pcgame/-/list/=/article=keyword/id=30092/">寝取り・寝取られ</a>
+<a href="https://www.dmm.co.jp/mono/pcgame/-/list/=/article=keyword/id=30033/">孕ませ</a>
+<a href="https://www.dmm.co.jp/mono/pcgame/-/list/=/article=keyword/id=30154/">セット商品</a>
+<div id="sample-image-block">
+  <img src="https://pics.dmm.co.jp/digital/pcgame/1194aka0050/1194aka0050ps.jpg">
+  <img src="https://pics.dmm.co.jp/digital/pcgame/1194aka0050/1194aka0052js-001.jpg">
+  <img src="https://pics.dmm.co.jp/digital/pcgame/1194aka0050/1194aka0052js-002.jpg">
+</div>
+<a class="sample-video" href="javascript:void(0);" onclick="gaEventVideoStart('{&quot;video_provider&quot;:&quot;dmm&quot;,&quot;video_url&quot;:&quot;https:\/\/tencc3001.dmm.co.jp\/pv\/token\/1194aka0050_t_mhb_w.mp4&quot;,&quot;video_start_method&quot;:&quot;auto&quot;}','{&quot;via_info&quot;:&quot;sample&quot;}')">サンプル動画</a>
+"#;
+
+    #[test]
+    fn test_parse_fanza_dl_detail() {
+        let detail = parse_fanza_dl_detail(FANZA_DL_HTML);
+        assert_eq!(detail.title, "Role player:小粥姉妹の粘膜ポトレ ぐりぐちゃLIVE！");
+        assert_eq!(
+            detail.cover_url.as_deref(),
+            Some("https://pics.dmm.co.jp/digital/pcgame/akbs_0126/akbs_0126pl.jpg")
+        );
+        assert_eq!(detail.rating, Some(4.8));
+        assert_eq!(detail.brand.as_deref(), Some("あかべぇそふとつぅ"));
+        assert_eq!(detail.series.as_deref(), Some("Role player"));
+        assert_eq!(detail.illust, vec!["浅海朝美"]);
+        assert_eq!(detail.scenario, vec!["泰良則充"]);
+        assert_eq!(detail.voice, vec!["葵時緒", "蒼乃むすび"]);
+        assert_eq!(detail.release_date.as_deref(), Some("2021/06/25"));
+        assert_eq!(detail.genre.as_deref(), Some("ADV"));
+        assert!(detail.description.as_deref().unwrap_or("").contains("差し替え"));
+        // 标签：3 项（含噪声 7267）
+        assert_eq!(detail.tags.len(), 3);
+        assert_eq!(detail.tags[0], ("7037".to_string(), "巨乳".to_string()));
+        // 样本图：jp- 优先，js- 被排除
+        assert_eq!(
+            detail.samples,
+            vec![
+                "https://pics.dmm.co.jp/digital/pcgame/akbs_0126/akbs_0126jp-001.jpg".to_string(),
+                "https://pics.dmm.co.jp/digital/pcgame/akbs_0126/akbs_0126jp-002.jpg".to_string(),
+            ]
+        );
+        // 视频：m3u8 + poster
+        assert!(detail
+            .video_url
+            .as_deref()
+            .unwrap_or("")
+            .ends_with("akbs_0126.m3u8"));
+        assert!(detail
+            .video_poster
+            .as_deref()
+            .unwrap_or("")
+            .ends_with("akbs_0126-thumb.0000001.jpg"));
+    }
+
+    #[test]
+    fn test_build_fanza_dl_metadata() {
+        let detail = parse_fanza_dl_detail(FANZA_DL_HTML);
+        let meta = build_fanza_dl_metadata(1, "akbs_0126", &detail);
+        assert_eq!(meta.source, "fanza_dl");
+        assert_eq!(meta.workno.as_deref(), Some("akbs_0126"));
+        assert_eq!(meta.work_type.as_deref(), Some("冒险"), "ゲームジャンル ADV → 冒险");
+        assert_eq!(meta.age_category.as_deref(), Some("R18"));
+        assert_eq!(meta.rating, Some(4.8));
+        assert_eq!(meta.maker_name.as_deref(), Some("あかべぇそふとつぅ"));
+        assert_eq!(meta.series_name.as_deref(), Some("Role player"));
+        // 7037 → 182；7041 → 220+212（一对多）；7267 噪声忽略
+        assert_eq!(meta.tags, vec!["182", "220", "212"]);
+        assert!(meta.raw_tags.is_empty(), "DL 版噪声标签不进 raw_tags");
+        // 视频：HLS 不下载
+        assert_eq!(meta.videos.len(), 1);
+        assert!(meta.videos[0].url.ends_with(".m3u8"));
+        assert!(meta.videos[0].local_path.is_none());
+        assert!(meta.videos[0].thumb_url.is_some());
+        // 样本图 2 张
+        assert_eq!(meta.samples.len(), 2);
+        // 声优两人
+        assert_eq!(meta.creators.voice_by, vec!["葵時緒", "蒼乃むすび"]);
+        assert_eq!(
+            meta.details.first().map(|d| d.body.as_str()),
+            detail.description.as_deref()
+        );
+    }
+
+    #[test]
+    fn test_parse_fanza_mono_detail() {
+        let detail = parse_fanza_mono_detail(FANZA_MONO_HTML);
+        assert_eq!(
+            detail.title,
+            "Role player:小粥姉妹の粘膜ポトレ ぐりぐちゃLIVE！ 通常版"
+        );
+        assert_eq!(detail.brand.as_deref(), Some("あかべぇそふとつぅ"));
+        assert_eq!(detail.series.as_deref(), Some("----"));
+        assert_eq!(detail.release_date.as_deref(), Some("2021/06/25"));
+        assert!(
+            detail.genre.as_deref().unwrap_or("").contains("アドベンチャー"),
+            "通販ゲームジャンル为长句: {:?}",
+            detail.genre
+        );
+        assert!(detail
+            .description
+            .as_deref()
+            .unwrap_or("")
+            .contains("性欲が溶け合う"));
+        // 标签 4 项（含噪声 30154）
+        assert_eq!(detail.tags.len(), 4);
+        // 封面 = 第一张 ps.jpg，样本 = 其余
+        assert_eq!(
+            detail.cover_url.as_deref(),
+            Some("https://pics.dmm.co.jp/digital/pcgame/1194aka0050/1194aka0050ps.jpg")
+        );
+        assert_eq!(detail.samples.len(), 2);
+        // 视频：带 token 的 mp4 直链（从 gaEventVideoStart 的 JSON 里解出）
+        assert_eq!(
+            detail.video_url.as_deref(),
+            Some("https://tencc3001.dmm.co.jp/pv/token/1194aka0050_t_mhb_w.mp4")
+        );
+        // 声优名单在通販页缺省（只有 ボイス：あり）
+        assert!(detail.voice.is_empty());
+    }
+
+    #[test]
+    fn test_build_fanza_mono_metadata() {
+        let detail = parse_fanza_mono_detail(FANZA_MONO_HTML);
+        let meta = build_fanza_mono_metadata(1, "1194aka0050", &detail);
+        assert_eq!(meta.source, "fanza_mono");
+        assert_eq!(meta.work_type.as_deref(), Some("冒险"), "长句含アドベンチャー");
+        assert_eq!(meta.age_category.as_deref(), Some("R18"));
+        assert!(meta.series_name.is_none(), "シリーズ=---- 应被过滤");
+        // 30057 → 182；30092 → 048+302；30033 → 129；30154 噪声忽略
+        assert_eq!(meta.tags, vec!["182", "048", "302", "129"]);
+        assert!(meta.raw_tags.is_empty());
+        // 通販 mp4 → 强制下载判定
+        assert_eq!(meta.videos.len(), 1);
+        assert!(meta.videos[0].url.contains(".mp4"));
+        assert!(meta.videos[0].local_path.is_none(), "本地下载由抓取管线负责");
+        assert!(
+            fanza_mono_forces_video_download(&meta),
+            "通販 mp4 应强制下载（忽略下载视频开关）"
+        );
+        // DL 版不强制下载
+        let dl_detail = parse_fanza_dl_detail(FANZA_DL_HTML);
+        let dl_meta = build_fanza_dl_metadata(1, "akbs_0126", &dl_detail);
+        assert!(!fanza_mono_forces_video_download(&dl_meta));
+    }
+
+    #[test]
+    fn test_is_fanza_cid() {
+        assert_eq!(is_fanza_cid("akbs_0126").as_deref(), Some("akbs_0126"));
+        assert_eq!(is_fanza_cid("1194aka0050").as_deref(), Some("1194aka0050"));
+        assert_eq!(is_fanza_cid(" akbs_0126 ").as_deref(), Some("akbs_0126"));
+        assert_eq!(is_fanza_cid("akbs"), None, "纯字母视为关键词");
+        assert_eq!(is_fanza_cid("12345"), None, "纯数字视为关键词");
+        assert_eq!(is_fanza_cid("a1"), None, "过短");
+        assert_eq!(is_fanza_cid(""), None);
+    }
+
+    #[test]
+    fn test_fanza_detail_kind_from_url() {
+        assert_eq!(
+            fanza_detail_kind_from_url("https://dlsoft.dmm.co.jp/detail/akbs_0126/"),
+            Some((FanzaKind::Dl, "akbs_0126".to_string()))
+        );
+        assert_eq!(
+            fanza_detail_kind_from_url(
+                "https://www.dmm.co.jp/mono/pcgame/-/detail/=/cid=1194aka0050/"
+            ),
+            Some((FanzaKind::Mono, "1194aka0050".to_string()))
+        );
+        assert_eq!(fanza_detail_kind_from_url("akbs_0126"), None);
+        assert_eq!(fanza_detail_kind_from_url("小粥姉妹"), None);
+    }
+
+    #[test]
+    fn test_parse_fanza_searches() {
+        let dl_html = r#"
+<ul>
+<li class="productListItem"><a href="https://dlsoft.dmm.co.jp/detail/akbs_0126/" title="Role player"><img src="https://pics.dmm.co.jp/x.jpg" alt="Role player"></a></li>
+<li class="productListItem"><a href="https://dlsoft.dmm.co.jp/detail/akbs_9999/"><img src="https://pics.dmm.co.jp/y.jpg" alt="別作品"></a></li>
+</ul>"#;
+        let dl_items = parse_fanza_dl_search(dl_html);
+        assert_eq!(dl_items.len(), 2);
+        assert_eq!(dl_items[0].workno, "akbs_0126");
+        assert_eq!(dl_items[0].title, "Role player");
+        assert_eq!(dl_items[0].source, "fanza_dl");
+
+        let mono_html = r#"
+<div id="list"><ul>
+<li><a href="https://www.dmm.co.jp/mono/pcgame/-/detail/=/cid=1194aka0050/"><img src="https://pics.dmm.co.jp/z.jpg" alt="通常版"></a></li>
+</ul></div>"#;
+        let mono_items = parse_fanza_mono_search(mono_html);
+        assert_eq!(mono_items.len(), 1);
+        assert_eq!(mono_items[0].workno, "1194aka0050");
+        assert_eq!(mono_items[0].title, "通常版");
+        assert_eq!(mono_items[0].source, "fanza_mono");
     }
 }
