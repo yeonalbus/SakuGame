@@ -325,6 +325,18 @@ export interface MetadataSearchItem {
   work_type: string | null;
   thumb_url: string | null;
   intro: string | null;
+  /** 数据源：dlsite | steam | fanza_dl | fanza_mono */
+  source: string;
+}
+
+/** v0.4.0：打开「下载在线元数据」弹窗时的标识层自动识别结果（规格 L3.1） */
+export interface SearchHint {
+  /** steam | dlsite | fanza；未命中编号时为 null */
+  suggested_source: string | null;
+  /** 精确编号（命中时）或清洗后的游戏名 */
+  query: string;
+  /** true = 命中编号，可直接精确直查 */
+  auto_search: boolean;
 }
 
 export interface MetadataCreators {

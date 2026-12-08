@@ -729,6 +729,17 @@ fn default_dlsite_source() -> String {
     "dlsite".to_string()
 }
 
+/// v0.4.0：打开「下载在线元数据」弹窗时的游戏标识层自动识别结果（规格 L3.1）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchHint {
+    /// `steam` | `dlsite` | `fanza`；未命中编号时为 None（沿用当前数据源）
+    pub suggested_source: Option<String>,
+    /// 精确编号（命中时为空则自动直查）或清洗后的游戏名
+    pub query: String,
+    /// true = 命中编号可直接精确直查；false = 需要按关键词搜索
+    pub auto_search: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MetadataCreators {
     #[serde(default)]

@@ -2,6 +2,7 @@
 import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, errorText, onMetadataProgress } from "../api";
+import { askConfirm } from "../confirm";
 import type {
   MetadataConflictChoice,
   MetadataConflictField,
@@ -22,17 +23,39 @@ const emit = defineEmits<{
 }>();
 
 type DialogPhase = "search" | "loading" | "conflict";
+type SourceTab = "dlsite" | "steam" | "fanza";
+type FanzaFilter = "all" | "dl" | "mono";
+
+const SOURCE_TABS: [SourceTab, string][] = [
+  ["dlsite", "DLsite"],
+  ["steam", "Steam"],
+  ["fanza", "FANZA"],
+];
+const FANZA_FILTERS: [FanzaFilter, string][] = [
+  ["all", "全部"],
+  ["dl", "仅 DL"],
+  ["mono", "仅通販"],
+];
+const SOURCE_LABELS: Record<string, string> = {
+  dlsite: "DLsite",
+  steam: "Steam",
+  fanza: "FANZA",
+  fanza_dl: "FANZA",
+  fanza_mono: "FANZA",
+};
 
 const phase = ref<DialogPhase>("search");
+const source = ref<SourceTab>("dlsite");
 const keyword = ref("");
 const searching = ref(false);
 const searchState = ref<"idle" | "results" | "empty" | "error">("idle");
 const searchError = ref("");
 const results = ref<MetadataSearchItem[]>([]);
+const fanzaFilter = ref<FanzaFilter>("all");
 
 // Loading 态
 const activeWorkno = ref("");
-const progressText = ref("正在获取 DLsite 商品信息...");
+const progressText = ref("");
 const progressPct = ref(15);
 
 // 冲突对比态
@@ -43,6 +66,46 @@ const expandedFolds = ref<Record<string, boolean>>({});
 const resolving = ref(false);
 
 let unlistenProgress: UnlistenFn | null = null;
+
+function sourceLabelOf(itemSource: string): string {
+  return SOURCE_LABELS[itemSource] ?? itemSource;
+}
+
+function badgeOf(item: MetadataSearchItem): string {
+  if (item.source === "fanza_dl") return "[DL]";
+  if (item.source === "fanza_mono") return "[通販]";
+  return "";
+}
+
+/** 从粘贴内容识别数据源（规格 L3.2） */
+function detectSourceFromInput(text: string): SourceTab | null {
+  if (/store\.steampowered\.com\/app\/\d+/.test(text)) return "steam";
+  if (/dlsite\.com\/.*product_id\/(?:RJ|VJ|BJ)\d+/i.test(text)) return "dlsite";
+  if (
+    /dlsoft\.dmm\.co\.jp\/detail\//.test(text) ||
+    /dmm\.co\.jp\/mono\/pcgame\/.*cid=/.test(text)
+  ) {
+    return "fanza";
+  }
+  return null;
+}
+
+const filteredResults = computed(() => {
+  if (source.value !== "fanza") return results.value;
+  if (fanzaFilter.value === "dl") return results.value.filter((r) => r.source === "fanza_dl");
+  if (fanzaFilter.value === "mono") {
+    return results.value.filter((r) => r.source === "fanza_mono");
+  }
+  return results.value;
+});
+
+function switchSource(tab: SourceTab) {
+  if (source.value === tab) return;
+  source.value = tab;
+  results.value = [];
+  searchState.value = "idle";
+  // 切换数据源时保留搜索框内容（规格 L2.1）
+}
 
 watch(
   () => props.open,
@@ -57,8 +120,29 @@ watch(
     choices.value = {};
     expandedFolds.value = {};
     sessionId.value = "";
+    fanzaFilter.value = "all";
+    // v0.4.0：打开即自动识别目录编号 / 清洗游戏名并预填（规格 L2.1.4）
+    void bootstrapHint();
   },
 );
+
+async function bootstrapHint() {
+  try {
+    const hint = await api.detectGameSearchHint(props.gameId);
+    if (!props.open) return;
+    const suggested = hint.suggested_source;
+    if (suggested === "steam" || suggested === "dlsite" || suggested === "fanza") {
+      source.value = suggested;
+    }
+    keyword.value = hint.query;
+    // 命中编号 → 精确直查；清洗后的游戏名 → 关键词搜索（后端按输入形态自动分流）
+    if (hint.query.trim()) {
+      void doSearch();
+    }
+  } catch {
+    /* 识别失败不阻塞手动搜索 */
+  }
+}
 
 onMounted(async () => {
   unlistenProgress = await onMetadataProgress((ev: MetadataProgressEvent) => {
@@ -86,10 +170,12 @@ function handleMaskClick() {
 async function doSearch() {
   const kw = keyword.value.trim();
   if (!kw || searching.value) return;
+  const fromUrl = detectSourceFromInput(kw);
+  if (fromUrl) switchSource(fromUrl);
   searching.value = true;
   searchError.value = "";
   try {
-    const items = await api.searchDlsiteMetadata(kw);
+    const items = await api.searchMetadata(source.value, kw);
     results.value = items;
     searchState.value = items.length > 0 ? "results" : "empty";
   } catch (e) {
@@ -101,13 +187,27 @@ async function doSearch() {
 }
 
 async function pickResult(item: MetadataSearchItem) {
-  activeWorkno.value = item.workno;
-  progressText.value = "正在获取 DLsite 商品信息...";
+  const badge = badgeOf(item);
+  activeWorkno.value = badge ? `${item.workno} ${badge}` : item.workno;
+  progressText.value = `正在获取 ${sourceLabelOf(item.source)} 商品信息...`;
   progressPct.value = 12;
   phase.value = "loading";
 
   try {
-    const outcome = await api.fetchDlsiteMetadata(props.gameId, item.workno);
+    let outcome = await api.fetchMetadata(props.gameId, item.source, item.workno, false);
+    // 跨主源（dlsite / steam / fanza 之间切换）：后端返回 needs_overwrite，确认后整条覆盖
+    if (outcome.status === "needs_overwrite") {
+      const ok = await askConfirm(
+        "切换数据源将整条覆盖在线元数据",
+        "当前档案已有其他数据源的在线元数据。确认后将清理旧的本地封面 / 样本图 / 视频缓存，写入新数据源的完整元数据。",
+        { confirmText: "整条覆盖", danger: true },
+      );
+      if (!ok) {
+        phase.value = "search";
+        return;
+      }
+      outcome = await api.fetchMetadata(props.gameId, item.source, item.workno, true);
+    }
     if (outcome.status === "cancelled") {
       phase.value = "search";
       emit("toast", "已取消元数据下载");
@@ -132,7 +232,9 @@ async function pickResult(item: MetadataSearchItem) {
       }
       choices.value = map;
       phase.value = "conflict";
+      return;
     }
+    phase.value = "search";
   } catch (e) {
     phase.value = "search";
     emit("toast", errorText(e), true);
@@ -196,7 +298,11 @@ async function cancelConflict() {
           <span v-else-if="phase === 'loading'">元数据获取中</span>
           <span v-else>冲突检查与覆写确认</span>
           <span class="meta-source-pill">
-            {{ phase === "search" ? "数据源：DLsite" : activeWorkno || "DLsite" }}
+            {{
+              phase === "search"
+                ? "数据源：" + SOURCE_LABELS[source]
+                : activeWorkno || SOURCE_LABELS[source]
+            }}
           </span>
         </div>
         <button
@@ -217,14 +323,53 @@ async function cancelConflict() {
 
       <!-- 1. 搜索态 -->
       <div v-if="phase === 'search'" class="meta-dialog-body">
+        <div class="meta-source-tabs">
+          <button
+            v-for="tab in SOURCE_TABS"
+            :key="tab[0]"
+            type="button"
+            class="meta-source-tab"
+            :class="{ active: source === tab[0] }"
+            :disabled="searching"
+            @click="switchSource(tab[0])"
+          >
+            {{ tab[1] }}
+          </button>
+        </div>
+
+        <div v-if="source === 'steam'" class="meta-source-tip">
+          Steam 搜索单次最多返回 10 条且受商店登记语种影响；若未命中可换中 / 英文名，或直接粘贴 Steam 链接 / AppID。
+        </div>
+        <div v-else-if="source === 'fanza'" class="meta-filter-bar">
+          <span class="meta-filter-label">商城筛选</span>
+          <button
+            v-for="opt in FANZA_FILTERS"
+            :key="opt[0]"
+            type="button"
+            class="meta-filter-chip"
+            :class="{ active: fanzaFilter === opt[0] }"
+            @click="fanzaFilter = opt[0]"
+          >
+            {{ opt[1] }}
+          </button>
+        </div>
+
         <div class="meta-results-box">
-          <div v-if="searching" class="meta-empty-tip">正在检索 DLsite...</div>
+          <div v-if="searching" class="meta-empty-tip">正在检索 {{ SOURCE_LABELS[source] }}...</div>
           <div v-else-if="searchState === 'idle'" class="meta-empty-tip">
-            请在下方输入 DLsite 作品编号（如 RJ01452332 / VJ011095）或游戏关键词开始检索
+            <template v-if="source === 'dlsite'">
+              输入 DLsite 作品编号（如 RJ01452332 / VJ011095）、作品链接或游戏关键词开始检索
+            </template>
+            <template v-else-if="source === 'steam'">
+              输入 Steam AppID（如 4419990）、商店链接或游戏关键词开始检索
+            </template>
+            <template v-else>
+              输入 FANZA CID（如 akbs_0126）、详情链接或作品关键词开始检索（DL 版与通販版会同时搜索）
+            </template>
           </div>
           <div v-else-if="searchState === 'empty'" class="meta-empty-tip">
             <div class="meta-tip-title">未找到匹配结果</div>
-            <div>搜索不到内容，请检查关键词或确认代理地区是日区</div>
+            <div>搜索不到内容，请检查关键词、编号或确认代理地区是日区</div>
           </div>
           <div v-else-if="searchState === 'error'" class="meta-empty-tip error">
             <div class="meta-tip-title">网络请求失败</div>
@@ -232,8 +377,8 @@ async function cancelConflict() {
           </div>
           <template v-else>
             <div
-              v-for="item in results"
-              :key="item.workno"
+              v-for="item in filteredResults"
+              :key="item.source + ':' + item.workno"
               class="meta-result-item"
               @click="pickResult(item)"
             >
@@ -244,6 +389,13 @@ async function cancelConflict() {
               <div class="meta-result-info">
                 <div class="meta-result-head">
                   <span class="meta-code-pill">{{ item.workno }}</span>
+                  <span
+                    v-if="badgeOf(item)"
+                    class="meta-badge"
+                    :class="{ mono: item.source === 'fanza_mono' }"
+                  >
+                    {{ badgeOf(item) }}
+                  </span>
                   <span class="meta-result-title">{{ item.title }}</span>
                 </div>
                 <div class="meta-result-intro">
@@ -258,7 +410,7 @@ async function cancelConflict() {
           <input
             v-model="keyword"
             type="text"
-            placeholder="输入 DLsite 作品编号（RJ/VJ）或游戏关键词..."
+            placeholder="作品编号 / 作品链接 / 游戏关键词（粘贴任一平台链接会自动切源）"
             autofocus
           />
           <button type="submit" class="primary" :disabled="searching || !keyword.trim()">
@@ -373,3 +525,71 @@ async function cancelConflict() {
     </div>
   </div>
 </template>
+
+<style scoped>
+.meta-source-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 2px 0 8px;
+}
+
+.meta-source-tab {
+  font-size: 12px;
+  padding: 5px 14px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.meta-source-tab.active {
+  background: var(--bg-active);
+  border-color: var(--accent);
+}
+
+.meta-source-tip {
+  font-size: 12px;
+  color: var(--text-faint);
+  padding: 0 2px 6px;
+  line-height: 1.5;
+}
+
+.meta-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px 8px;
+}
+
+.meta-filter-label {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.meta-filter-chip {
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.meta-filter-chip.active {
+  background: var(--bg-active);
+  border-color: var(--accent);
+}
+
+.meta-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--accent-dim);
+  color: var(--accent);
+}
+
+.meta-badge.mono {
+  border-color: var(--border);
+  color: var(--text-faint);
+}
+</style>

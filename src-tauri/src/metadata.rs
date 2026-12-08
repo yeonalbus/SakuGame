@@ -17,11 +17,12 @@ use tauri::{AppHandle, Emitter};
 
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
+use crate::locator;
 use crate::models::{
     GameMetadata, GameMetadataPatch, MetadataChangelogItem, MetadataConflictChoice,
     MetadataConflictField, MetadataCreators, MetadataDetailSection, MetadataFetchOutcome,
     MetadataImageAsset, MetadataProgressEvent, MetadataSearchItem, MetadataVideoAsset,
-    MetaImageKind, NetworkConfig, VideoAvailability,
+    MetaImageKind, NetworkConfig, SearchHint, VideoAvailability,
 };
 use crate::scanner;
 
@@ -2641,6 +2642,186 @@ pub fn fanza_mono_forces_video_download(meta: &GameMetadata) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// v0.4.0：游戏标识层零配置自动识别（规格 L3.1）
+// ---------------------------------------------------------------------------
+
+/// 目录名噪音清洗（规格 L3.1 优先级 5）：
+/// 剥离 `[...]` / `(...)` / `【...】` / `〔...〕`、版本号、容量、汉化/存档/补丁等后缀。
+fn clean_folder_name(name: &str) -> String {
+    let mut text = name.to_string();
+    for (open, close) in [('[', ']'), ('(', ')'), ('（', '）'), ('【', '】'), ('〔', '〕')] {
+        let pattern = format!(
+            "{}[^{}]*{}",
+            regex::escape(&open.to_string()),
+            regex::escape(&close.to_string()),
+            regex::escape(&close.to_string())
+        );
+        if let Ok(re) = Regex::new(&pattern) {
+            text = re.replace_all(&text, " ").to_string();
+        }
+    }
+    for pattern in [r"(?i)\bv?\d+(?:\.\d+)+", r"(?i)\b[0-9.]+\s*[GM]B\b"] {
+        if let Ok(re) = Regex::new(pattern) {
+            text = re.replace_all(&text, " ").to_string();
+        }
+    }
+    for noise in [
+        "+存档",
+        "+補丁",
+        "+补丁",
+        "汉化版",
+        "免安装",
+        "汉化",
+        "破解版",
+        "破解",
+        "简体中文",
+        "中文版",
+        "完整版",
+        "存档",
+        "补丁",
+    ] {
+        text = text.replace(noise, " ");
+    }
+    if let Ok(re) = Regex::new(r"[\s_\-]+") {
+        text = re.replace_all(&text, " ").to_string();
+    }
+    text.trim().to_string()
+}
+
+/// 打开「下载在线元数据」弹窗时自动识别目录编号或清洗游戏名预填搜索（规格 L3.1）。
+///
+/// 优先级：`steam_appid.txt` → `RJ/VJ/BJ` → `ST/Steam/AppID` 数字 → `CID/DMM` → 清洗目录名。
+pub fn detect_game_search_hint(db: &Db, game_id: i64) -> AppResult<SearchHint> {
+    let (root, rel_path) = db.with(|conn| {
+        let (repo_id, rel): (i64, String) = conn
+            .query_row(
+                "SELECT repository_id, relative_path FROM games WHERE id=?1",
+                params![game_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or(AppError::GameNotFound(game_id))?;
+        let relative_root: String = conn
+            .query_row(
+                "SELECT relative_root FROM repositories WHERE id=?1",
+                params![repo_id],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        // 优先可用的 locator 路径，回退仓库登记的 relative_root
+        let mut root = relative_root;
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT path_template FROM repository_locators WHERE repository_id=?1 ORDER BY last_ok_at DESC",
+        ) {
+            if let Ok(mut rows) = stmt.query_map(params![repo_id], |r| r.get::<_, String>(0)) {
+                if let Some(Ok(candidate)) = rows.next() {
+                    if locator::probe_path(&candidate) {
+                        root = candidate;
+                    }
+                }
+            }
+        }
+        Ok((root, rel))
+    })?;
+
+    let rel_dir = Path::new(&rel_path);
+    let dir = if Path::new(&root).is_absolute() {
+        Path::new(&root).join(rel_dir)
+    } else {
+        rel_dir.to_path_buf()
+    };
+    let folder = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .or_else(|| rel_dir.file_name().and_then(|n| n.to_str()))
+        .unwrap_or("")
+        .to_string();
+
+    // 1. 目录下 steam_appid.txt 首行纯数字（4~7 位）
+    if let Ok(text) = fs::read_to_string(scanner::extend_path(&dir.join("steam_appid.txt"))) {
+        if let Some(first) = text.lines().next().map(str::trim) {
+            if Regex::new(r"^\d{4,7}$")
+                .map(|re| re.is_match(first))
+                .unwrap_or(false)
+            {
+                return Ok(SearchHint {
+                    suggested_source: Some("steam".into()),
+                    query: first.to_string(),
+                    auto_search: true,
+                });
+            }
+        }
+    }
+
+    // 2. 目录名含 DLsite 作品编号
+    if let Ok(re) = Regex::new(r"(?i)(?:RJ|VJ|BJ)\d{6,8}") {
+        if let Some(m) = re.find(&folder) {
+            return Ok(SearchHint {
+                suggested_source: Some("dlsite".into()),
+                query: m.as_str().to_ascii_uppercase(),
+                auto_search: true,
+            });
+        }
+    }
+
+    // 3. 目录名含 Steam AppID（ST4419990 / Steam_4419990 / AppID4419990）
+    //    注意：Rust regex 不支持 lookahead，用 `\b` 代替规格里的 `(?!\d)`
+    if let Ok(re) = Regex::new(r"(?i)(?:ST|Steam[_-]?|AppID[_-]?)\s*(\d{4,7})\b") {
+        if let Some(cap) = re.captures(&folder) {
+            return Ok(SearchHint {
+                suggested_source: Some("steam".into()),
+                query: cap[1].to_string(),
+                auto_search: true,
+            });
+        }
+    }
+
+    // 4. 目录名含 FANZA CID（CID_akbs_0126 / DMM_akbs_0126）
+    if let Ok(re) = Regex::new(r"(?i)(?:CID[=_]?|DMM[=_]?)([a-z0-9_]{5,20})") {
+        if let Some(cap) = re.captures(&folder) {
+            return Ok(SearchHint {
+                suggested_source: Some("fanza".into()),
+                query: cap[1].to_string(),
+                auto_search: true,
+            });
+        }
+    }
+
+    // 5. 清洗目录名，交由前端按当前数据源触发关键词搜索
+    Ok(SearchHint {
+        suggested_source: None,
+        query: clean_folder_name(&folder),
+        auto_search: false,
+    })
+}
+
+/// 统一搜索入口（Phase 6）：`dlsite` / `steam` / `fanza`（fanza = DL + 通販双路）
+pub fn search_metadata(
+    cfg: &NetworkConfig,
+    source: &str,
+    keyword: &str,
+) -> AppResult<Vec<MetadataSearchItem>> {
+    match source {
+        "steam" => search_steam(cfg, keyword),
+        "fanza" => search_fanza(cfg, keyword),
+        _ => search_dlsite(cfg, keyword),
+    }
+}
+
+/// 统一抓取入口（Phase 6）：跨主源整条覆盖需 `force_overwrite = true`
+pub fn fetch_metadata(
+    app: &AppHandle,
+    db: &Db,
+    game_id: i64,
+    source: &str,
+    workno: &str,
+    force_overwrite: bool,
+    cancel: &AtomicBool,
+) -> AppResult<(MetadataFetchOutcome, Option<PendingMetaSession>)> {
+    fetch_and_prepare(app, db, game_id, source, workno, force_overwrite, cancel)
+}
+
+// ---------------------------------------------------------------------------
 // 数据库读写 & 冲突比对
 // ---------------------------------------------------------------------------
 
@@ -2925,7 +3106,8 @@ pub fn cleanup_unused_media(repo_id: i64, game_uuid: &str, keep: &HashSet<String
         return 0;
     };
     let mut removed = 0usize;
-    for sub in [DETAIL_IMAGE_DIR, SAMPLE_IMAGE_DIR] {
+    // v0.4.0：跨源覆盖时旧视频 / 视频缩略图也要清理，避免磁盘残留
+    for sub in [DETAIL_IMAGE_DIR, SAMPLE_IMAGE_DIR, "videos"] {
         let dir = meta_dir.join(sub);
         if !dir.exists() {
             continue;
@@ -2950,7 +3132,7 @@ pub fn cleanup_unused_media(repo_id: i64, game_uuid: &str, keep: &HashSet<String
                 continue;
             }
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !name.starts_with("cover.") {
+            if !(name.starts_with("cover.") || name.starts_with("thumb.")) {
                 continue;
             }
             if keep.contains(&path.to_string_lossy().to_string()) {
@@ -3233,11 +3415,13 @@ pub fn fetch_and_prepare(
     app: &AppHandle,
     db: &Db,
     game_id: i64,
+    source: &str,
     workno: &str,
+    force_overwrite: bool,
     cancel: &AtomicBool,
 ) -> AppResult<(MetadataFetchOutcome, Option<PendingMetaSession>)> {
     cancel.store(false, Ordering::SeqCst);
-    emit_progress(app, game_id, "正在获取 DLsite 商品信息...", 0, 1);
+    emit_progress(app, game_id, "正在获取在线商品信息...", 0, 1);
 
     let cfg = get_network_config(db)?;
     let (repo_id, game_uuid, old_meta) = db.with(|conn| {
@@ -3267,31 +3451,55 @@ pub fn fetch_and_prepare(
         ));
     }
 
-    let mut new_meta = scrape_dlsite_work(&cfg, game_id, workno)?;
-    let cmp_list = compare_metadata(old_meta.as_ref(), &new_meta, cfg.download_video);
-    let cmp_map: HashMap<String, FieldCompare> = cmp_list.into_iter().collect();
+    // ── 按数据源抓取（dlsite / steam / fanza_dl / fanza_mono）──
+    let mut new_meta = match source {
+        "steam" => fetch_steam_detail(&cfg, game_id, workno)?,
+        "fanza_dl" => fetch_fanza_dl_detail(&cfg, game_id, workno)?,
+        "fanza_mono" => fetch_fanza_mono_detail(&cfg, game_id, workno)?,
+        _ => scrape_dlsite_work(&cfg, game_id, workno)?,
+    };
 
-    let need_cover = matches!(
-        cmp_map.get("cover"),
-        Some(FieldCompare::AutoFill | FieldCompare::Conflict)
-    );
-    let need_thumb = matches!(
-        cmp_map.get("thumb"),
-        Some(FieldCompare::AutoFill | FieldCompare::Conflict)
-    );
-    let need_samples = matches!(
-        cmp_map.get("samples"),
-        Some(FieldCompare::AutoFill | FieldCompare::Conflict)
-    );
-    let need_details = matches!(
-        cmp_map.get("details"),
-        Some(FieldCompare::AutoFill | FieldCompare::Conflict)
-    );
-    let need_video_thumbs = matches!(
-        cmp_map.get("videos"),
-        Some(FieldCompare::AutoFill | FieldCompare::Conflict)
-    );
-    let need_videos = cfg.download_video && need_video_thumbs;
+    // 跨主源（dlsite / steam / fanza 三大类之间）必须整条覆盖：前端确认后传 force_overwrite
+    let same_main = old_meta
+        .as_ref()
+        .map(|m| main_source(&m.source) == main_source(&new_meta.source));
+    if old_meta.is_some() && same_main == Some(false) && !force_overwrite {
+        return Ok((
+            MetadataFetchOutcome {
+                status: "needs_overwrite".into(),
+                session_id: None,
+                conflicts: Vec::new(),
+                auto_filled_count: 0,
+                skipped_same_count: 0,
+            },
+            None,
+        ));
+    }
+    let overwrite = old_meta.is_some() && same_main == Some(false) && force_overwrite;
+
+    // 同主源：字段级比对；跨主源整条覆盖：跳过比对、媒体全量刷新
+    let cmp_map: HashMap<String, FieldCompare> = if overwrite {
+        HashMap::new()
+    } else {
+        compare_metadata(old_meta.as_ref(), &new_meta, cfg.download_video)
+            .into_iter()
+            .collect()
+    };
+    let need = |key: &str| -> bool {
+        overwrite
+            || matches!(
+                cmp_map.get(key),
+                Some(FieldCompare::AutoFill | FieldCompare::Conflict)
+            )
+    };
+    let need_cover = need("cover");
+    let need_thumb = need("thumb");
+    let need_samples = need("samples");
+    let need_details = need("details");
+    let need_video_thumbs = need("videos");
+    // 通販版带 token 的 .mp4 直链强制下载（防过期），无视「下载视频」开关
+    let force_videos = fanza_mono_forces_video_download(&new_meta);
+    let need_videos = (cfg.download_video || force_videos) && need_video_thumbs;
 
     let mut total_downloads = 0usize;
     if need_cover && new_meta.cover_url.is_some() {
@@ -3499,14 +3707,37 @@ pub fn fetch_and_prepare(
         }
     }
 
+    // ── 跨主源整条覆盖：跳过 compare，直接把新元数据写入并清理旧磁盘缓存 ──
+    if overwrite {
+        let mut final_meta = new_meta.clone();
+        for key in ["cover", "thumb", "samples", "details", "videos"] {
+            apply_field_from_new(&mut final_meta, &new_meta, key, &meta_dir)?;
+        }
+        write_meta_anchor(&meta_dir, &game_uuid, final_meta.workno.as_deref())?;
+        db.with(|conn| save_game_metadata(conn, &final_meta))?;
+        let keep = collect_local_paths(&final_meta);
+        let _ = cleanup_unused_media(repo_id, &game_uuid, &keep);
+        let _ = fs::remove_dir_all(scanner::extend_path(&staging_dir));
+        return Ok((
+            MetadataFetchOutcome {
+                status: "applied".into(),
+                session_id: None,
+                conflicts: Vec::new(),
+                auto_filled_count: 0,
+                skipped_same_count: 0,
+            },
+            None,
+        ));
+    }
+
     // 构建自动填入后的基线 & 冲突列表
     let mut merged_auto = old_meta.clone().unwrap_or_else(|| GameMetadata {
         game_id,
-        source: "dlsite".into(),
+        source: new_meta.source.clone(),
         updated_at: Db::now(),
         ..Default::default()
     });
-    merged_auto.source = "dlsite".into();
+    merged_auto.source = new_meta.source.clone();
     merged_auto.updated_at = Db::now();
 
     let mut auto_filled = 0usize;
@@ -3577,6 +3808,47 @@ fn cancelled_outcome() -> MetadataFetchOutcome {
         auto_filled_count: 0,
         skipped_same_count: 0,
     }
+}
+
+/// 数据源 → 主源（跨源覆盖判定用：`dlsite` / `steam` / `fanza` 三大类）
+pub fn main_source(source: &str) -> &'static str {
+    match source {
+        "steam" => "steam",
+        s if s.starts_with("fanza") => "fanza",
+        _ => "dlsite",
+    }
+}
+
+/// 收集元数据引用的全部本地文件（整条覆盖时用于清理旧缓存）
+fn collect_local_paths(meta: &GameMetadata) -> HashSet<String> {
+    let mut keep: HashSet<String> = HashSet::new();
+    if let Some(p) = &meta.cover_local {
+        keep.insert(p.clone());
+    }
+    if let Some(p) = &meta.thumb_local {
+        keep.insert(p.clone());
+    }
+    for s in &meta.samples {
+        if let Some(p) = &s.local_path {
+            keep.insert(p.clone());
+        }
+    }
+    for sec in &meta.details {
+        for im in &sec.images {
+            if let Some(p) = &im.local_path {
+                keep.insert(p.clone());
+            }
+        }
+    }
+    for v in &meta.videos {
+        if let Some(p) = &v.local_path {
+            keep.insert(p.clone());
+        }
+        if let Some(p) = &v.thumb_local {
+            keep.insert(p.clone());
+        }
+    }
+    keep
 }
 
 fn move_file_into_meta(src_opt: &Option<String>, dest: PathBuf) -> AppResult<Option<String>> {
@@ -5155,5 +5427,125 @@ $J( function() {
         assert_eq!(mono_items[0].workno, "1194aka0050");
         assert_eq!(mono_items[0].title, "通常版");
         assert_eq!(mono_items[0].source, "fanza_mono");
+    }
+
+    // -----------------------------------------------------------------------
+    // v0.4.0：标识层自动识别 / 跨源覆盖
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_clean_folder_name() {
+        assert_eq!(
+            clean_folder_name("[汉化] 勇者伊尔米娜英雄传0 v1.0 [2G]"),
+            "勇者伊尔米娜英雄传0"
+        );
+        assert_eq!(clean_folder_name("（同人）淫妖蟲 v2.0.1"), "淫妖蟲");
+        assert_eq!(clean_folder_name("【RJ01452332】月夜鴉"), "月夜鴉");
+        assert_eq!(clean_folder_name("Loop Queen"), "Loop Queen");
+    }
+
+    #[test]
+    fn test_main_source_mapping() {
+        assert_eq!(main_source("dlsite"), "dlsite");
+        assert_eq!(main_source("steam"), "steam");
+        assert_eq!(main_source("fanza_dl"), "fanza");
+        assert_eq!(main_source("fanza_mono"), "fanza");
+        assert_eq!(main_source("manual"), "dlsite");
+    }
+
+    #[test]
+    fn test_collect_local_paths() {
+        let meta = GameMetadata {
+            cover_local: Some("c/cover.jpg".into()),
+            thumb_local: Some("c/thumb.jpg".into()),
+            samples: vec![MetadataImageAsset {
+                url: "u".into(),
+                local_path: Some("c/smp.jpg".into()),
+            }],
+            details: vec![MetadataDetailSection {
+                heading: None,
+                body: "b".into(),
+                images: vec![MetadataImageAsset {
+                    url: "u".into(),
+                    local_path: Some("c/det.jpg".into()),
+                }],
+            }],
+            videos: vec![MetadataVideoAsset {
+                url: "v".into(),
+                local_path: Some("c/pv.mp4".into()),
+                title: None,
+                thumb_url: None,
+                thumb_local: Some("c/pv_thumb.jpg".into()),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(collect_local_paths(&meta).len(), 6);
+    }
+
+    #[test]
+    fn test_detect_game_search_hint_rules() {
+        let (db, dir) = temp_db("hint");
+        let game_id = seed_game(&db);
+        let set_rel = |rel: &str| {
+            db.with(|c| {
+                c.execute(
+                    "UPDATE games SET relative_path=?1 WHERE id=?2",
+                    params![rel, game_id],
+                )?;
+                Ok(())
+            })
+            .unwrap()
+        };
+
+        // 目录名含 DLsite 编号
+        set_rel("RJ01452332");
+        let hint = detect_game_search_hint(&db, game_id).unwrap();
+        assert_eq!(hint.suggested_source.as_deref(), Some("dlsite"));
+        assert_eq!(hint.query, "RJ01452332");
+        assert!(hint.auto_search);
+
+        // ST 编号 → Steam
+        set_rel("ST4419990");
+        let hint = detect_game_search_hint(&db, game_id).unwrap();
+        assert_eq!(hint.suggested_source.as_deref(), Some("steam"));
+        assert_eq!(hint.query, "4419990");
+        assert!(hint.auto_search);
+
+        // CID_ → FANZA
+        set_rel("CID_akbs_0126");
+        let hint = detect_game_search_hint(&db, game_id).unwrap();
+        assert_eq!(hint.suggested_source.as_deref(), Some("fanza"));
+        assert_eq!(hint.query, "akbs_0126");
+        assert!(hint.auto_search);
+
+        // 无编号 → 清洗目录名
+        set_rel("[汉化] 勇者伊尔米娜英雄传0 v1.0 [2G]");
+        let hint = detect_game_search_hint(&db, game_id).unwrap();
+        assert_eq!(hint.suggested_source, None);
+        assert_eq!(hint.query, "勇者伊尔米娜英雄传0");
+        assert!(!hint.auto_search);
+
+        // steam_appid.txt 优先于目录名编号
+        let game_dir = dir.join("RJ01452332");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::write(game_dir.join("steam_appid.txt"), "4419990\n").unwrap();
+        db.with(|c| {
+            c.execute(
+                "UPDATE repositories SET relative_root=?1 WHERE id=1",
+                params![dir.to_string_lossy().to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        set_rel("RJ01452332");
+        let hint = detect_game_search_hint(&db, game_id).unwrap();
+        assert_eq!(
+            hint.suggested_source.as_deref(),
+            Some("steam"),
+            "steam_appid.txt 应优先于目录名编号"
+        );
+        assert_eq!(hint.query, "4419990");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

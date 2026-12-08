@@ -21,8 +21,8 @@ use crate::models::{
     GameDetail, GameMetadataPatch, GameRow, GameVersionRow, LocatorKind, MetaImageKind,
     MetadataConflictChoice, MetadataFetchOutcome, MetadataSearchItem, MissingGameRow,
     NetworkConfig, NewRepository, RepositoryDeletePreview, RepositoryLocator, RepositoryRow,
-    ScanPhase, ScanProgress, ScanScope, ScanSummary, TransferPreflight, TransferTaskView,
-    UnblockOutcome, VersionState, VideoAvailability, WritebackCandidates,
+    ScanPhase, ScanProgress, ScanScope, ScanSummary, SearchHint, TransferPreflight,
+    TransferTaskView, UnblockOutcome, VersionState, VideoAvailability, WritebackCandidates,
 };
 use crate::scanner::{self, ScanConfig, ScanControl};
 use crate::state::{ActiveScan, AppState, ScanSlot};
@@ -2147,6 +2147,22 @@ pub async fn search_dlsite_metadata(
     .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
+/// v0.4.0：统一搜索入口（`source` = `dlsite` | `steam` | `fanza`）
+#[tauri::command]
+pub async fn search_metadata(
+    state: State<'_, AppState>,
+    source: String,
+    keyword: String,
+) -> AppResult<Vec<MetadataSearchItem>> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = metadata::get_network_config(&db)?;
+        metadata::search_metadata(&cfg, &source, &keyword)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+}
+
 #[tauri::command]
 pub async fn fetch_dlsite_metadata(
     app: AppHandle,
@@ -2159,7 +2175,7 @@ pub async fn fetch_dlsite_metadata(
     let sessions = state.meta_sessions.clone();
 
     let (outcome, pending) = tauri::async_runtime::spawn_blocking(move || {
-        metadata::fetch_and_prepare(&app, &db, game_id, &workno, &cancel)
+        metadata::fetch_and_prepare(&app, &db, game_id, "dlsite", &workno, false, &cancel)
     })
     .await
     .map_err(|e| AppError::Internal(e.to_string()))??;
@@ -2170,6 +2186,47 @@ pub async fn fetch_dlsite_metadata(
         }
     }
     Ok(outcome)
+}
+
+/// v0.4.0：统一抓取入口（`source` = `dlsite` | `steam` | `fanza_dl` | `fanza_mono`）
+///
+/// 跨主源（dlsite / steam / fanza 之间切换）且 `force_overwrite` 为 false 时，
+/// 后端返回 `status = "needs_overwrite"`，前端确认后带 true 重试执行整条覆盖。
+#[tauri::command]
+pub async fn fetch_metadata(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: i64,
+    source: String,
+    workno: String,
+    force_overwrite: Option<bool>,
+) -> AppResult<MetadataFetchOutcome> {
+    let db = state.db.clone();
+    let cancel = state.meta_cancel.clone();
+    let sessions = state.meta_sessions.clone();
+    let force = force_overwrite.unwrap_or(false);
+
+    let (outcome, pending) = tauri::async_runtime::spawn_blocking(move || {
+        metadata::fetch_and_prepare(&app, &db, game_id, &source, &workno, force, &cancel)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))??;
+
+    if let (Some(sid), Some(p)) = (&outcome.session_id, pending) {
+        if let Ok(mut guard) = sessions.lock() {
+            guard.insert(sid.clone(), p);
+        }
+    }
+    Ok(outcome)
+}
+
+/// v0.4.0：打开弹窗时自动识别目录编号 / 清洗游戏名（规格 L3.1）
+#[tauri::command]
+pub fn detect_game_search_hint(
+    state: State<'_, AppState>,
+    game_id: i64,
+) -> AppResult<SearchHint> {
+    metadata::detect_game_search_hint(&state.db, game_id)
 }
 
 #[tauri::command]
@@ -2273,8 +2330,9 @@ pub fn update_game_metadata(
         Ok(meta)
     })?;
 
-    // 图集：删除不再被引用的本地文件（限 detail_images / samples 与旧 cover.*）
+    // 图集：删除不再被引用的本地文件（detail_images / samples / videos 与旧 cover.*、thumb.*）
     let keep: HashSet<String> = std::iter::once(meta.cover_local.clone())
+        .chain(std::iter::once(meta.thumb_local.clone()))
         .flatten()
         .chain(meta.samples.iter().filter_map(|s| s.local_path.clone()))
         .chain(
@@ -2282,6 +2340,12 @@ pub fn update_game_metadata(
                 .iter()
                 .flat_map(|sec| sec.images.iter())
                 .filter_map(|img| img.local_path.clone()),
+        )
+        .chain(
+            meta.videos
+                .iter()
+                .flat_map(|v| [v.local_path.clone(), v.thumb_local.clone()])
+                .flatten(),
         )
         .collect();
     if let Ok((repository_id, game_uuid)) = game_meta_identity(&state, game_id) {

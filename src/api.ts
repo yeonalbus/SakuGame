@@ -22,6 +22,7 @@ import type {
   RepositoryRow,
   ScanProgress,
   ScanSummary,
+  SearchHint,
   TransferPreflight,
   TransferProgressEvent,
   TransferTaskView,
@@ -145,8 +146,22 @@ export const api = {
   setNetworkConfig: (config: NetworkConfig) => invoke<void>("set_network_config", { config }),
   searchDlsiteMetadata: (keyword: string) =>
     invoke<MetadataSearchItem[]>("search_dlsite_metadata", { keyword }),
+  /** v0.4.0：多源搜索（source = dlsite | steam | fanza） */
+  searchMetadata: (source: string, keyword: string) =>
+    invoke<MetadataSearchItem[]>("search_metadata", { source, keyword }),
   fetchDlsiteMetadata: (gameId: number, workno: string) =>
     invoke<MetadataFetchOutcome>("fetch_dlsite_metadata", { gameId, workno }),
+  /** v0.4.0：多源抓取（source = dlsite | steam | fanza_dl | fanza_mono） */
+  fetchMetadata: (gameId: number, source: string, workno: string, forceOverwrite = false) =>
+    invoke<MetadataFetchOutcome>("fetch_metadata", {
+      gameId,
+      source,
+      workno,
+      forceOverwrite,
+    }),
+  /** v0.4.0：打开弹窗时自动识别目录编号 / 清洗游戏名 */
+  detectGameSearchHint: (gameId: number) =>
+    invoke<SearchHint>("detect_game_search_hint", { gameId }),
   cancelMetadataFetch: () => invoke<void>("cancel_metadata_fetch"),
   resolveMetadataConflict: (sessionId: string, choices: MetadataConflictChoice[]) =>
     invoke<void>("resolve_metadata_conflict", { sessionId, choices }),

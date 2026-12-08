@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, onUnmounted } from "vue";
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from "vue";
+import Hls from "hls.js";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -129,12 +130,20 @@ const activeVideoSrc = computed(() => {
   return cur.url;
 });
 
-/** 视频是否可内嵌播放（.mp4 / .webm / Tauri asset 协议） */
+/** HLS 流媒体地址（WebView2 原生 <video> 不支持 .m3u8，需 hls.js 挂载） */
+const isHls = computed(() => {
+  const src = activeVideoSrc.value?.toLowerCase() ?? "";
+  return src.includes(".m3u8");
+});
+
+/** 视频是否可内嵌播放（.mp4 / .webm / Tauri asset 协议，以及 HLS .m3u8 由 hls.js 挂载） */
 const embeddableVideo = computed(() => {
   const src = activeVideoSrc.value;
   if (!src) return false;
+  if (src.startsWith("asset:")) return true;
+  if (isHls.value) return true;
   const lower = src.toLowerCase();
-  return lower.includes(".mp4") || lower.includes(".webm") || lower.startsWith("asset:");
+  return lower.includes(".mp4") || lower.includes(".webm");
 });
 
 /** 视频专属封面（加载失败时置空，自动降级到首帧 / 主封面） */
@@ -150,12 +159,61 @@ const fallbackCoverSrc = computed(() => {
   return p ? convertFileSrc(p) : null;
 });
 
-/** 首帧预览地址：无 # 时拼 #t=0.1，只抓元数据 + 首帧，不整段下载 */
+/** 首帧预览地址：无 # 时拼 #t=0.1，只抓元数据 + 首帧，不整段下载（HLS 不适用） */
 const videoPreviewSrc = computed(() => {
   const src = activeVideoSrc.value;
-  if (!src || !embeddableVideo.value) return null;
+  if (!src || !embeddableVideo.value || isHls.value) return null;
   return src.includes("#") ? src : `${src}#t=0.1`;
 });
+
+// v0.4.0：HLS 播放（hls.js 动态挂载 / 销毁）
+const videoEl = ref<HTMLVideoElement | null>(null);
+let hls: Hls | null = null;
+
+function destroyHls() {
+  if (hls) {
+    hls.destroy();
+    hls = null;
+  }
+}
+
+async function startHls() {
+  destroyHls();
+  const src = activeVideoSrc.value;
+  if (!src || !isHls.value) return;
+  await nextTick();
+  const el = videoEl.value;
+  if (!el) return;
+  if (Hls.isSupported()) {
+    hls = new Hls({ maxBufferLength: 30 });
+    hls.loadSource(src);
+    hls.attachMedia(el);
+    hls.on(Hls.Events.ERROR, (_evt, data) => {
+      if (!data.fatal) return;
+      destroyHls();
+      videoPlaying.value = false;
+      emit("toast", "在线流媒体加载失败（需联网 / 日区代理），已切换为封面预览", true);
+    });
+  } else if (el.canPlayType("application/vnd.apple.mpegurl")) {
+    el.src = src;
+  } else {
+    videoPlaying.value = false;
+    emit("toast", "当前环境不支持 HLS 播放，请使用「在浏览器中打开」", true);
+  }
+}
+
+watch(
+  () => [videoPlaying.value, activeVideoSrc.value] as const,
+  ([playing, src]) => {
+    if (playing && src && isHls.value) {
+      void startHls();
+    } else {
+      destroyHls();
+    }
+  },
+);
+
+onUnmounted(() => destroyHls());
 
 function posterOk(src: string | null | undefined): boolean {
   return Boolean(src && !failedPosters.value.has(src));
@@ -711,7 +769,8 @@ onUnmounted(() => {
               <video
                 v-if="videoPlaying && embeddableVideo"
                 :key="activeVideoSrc || undefined"
-                :src="activeVideoSrc || undefined"
+                ref="videoEl"
+                :src="isHls ? undefined : (activeVideoSrc || undefined)"
                 :poster="videoPosterSrc || fallbackCoverSrc || undefined"
                 controls
                 autoplay
@@ -745,6 +804,13 @@ onUnmounted(() => {
                   class="gdet-stage-img"
                 />
                 <button class="gdet-play-circle gdet-play-center" @click="toggleVideoPlay">▶</button>
+                <!-- v0.4.0：HLS 在线流媒体（WebView2 需 hls.js 才能播放） -->
+                <div
+                  v-if="isHls && !videoPlaying"
+                  style="position: absolute; left: 50%; bottom: 56px; transform: translateX(-50%); font-size: 12px; color: var(--text-faint); background: rgba(0, 0, 0, 0.55); padding: 3px 10px; border-radius: 6px; pointer-events: none;"
+                >
+                  在线流媒体（需联网）
+                </div>
                 <button
                   class="sm gdet-video-open"
                   @click.stop="openVideoExternal(currentLightbox.url)"
