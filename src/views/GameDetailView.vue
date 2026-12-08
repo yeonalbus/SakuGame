@@ -8,6 +8,7 @@ import {
   api,
   errorText,
   formatBytes,
+  onPlayState,
   onScanFinished,
   onTransferProgress,
   onTransferState,
@@ -19,6 +20,8 @@ import WritebackDialog from "../components/WritebackDialog.vue";
 import type {
   GameDetail,
   GameVersionRow,
+  PlayStateEvent,
+  PlayStatus,
   TransferProgressEvent,
   VersionState,
   VideoAvailability,
@@ -285,6 +288,7 @@ async function onArchiveSaved(msg: string) {
 let unlisten: UnlistenFn | null = null;
 let unProgress: UnlistenFn | null = null;
 let unState: UnlistenFn | null = null;
+let unPlay: UnlistenFn | null = null;
 
 const versions = computed(() => detail.value?.versions ?? []);
 
@@ -312,6 +316,57 @@ const launchExe = computed(() => {
   if (!v) return "";
   return v.executables.find((e) => e.is_selected)?.file_name ?? "";
 });
+
+// ---------------------------------------------------------------------------
+// v0.5.0：游玩状态与统计（次数 / 累计时长）
+// ---------------------------------------------------------------------------
+
+/** 单个版本的游玩状态（后端会话未建立即 idle） */
+function playStatusOf(v: GameVersionRow): PlayStatus {
+  return versionStates.value[v.id]?.play_status ?? "idle";
+}
+
+/** 启动中 / 游玩中：禁用启动按钮与「移出缓存」 */
+function playBusyOf(v: GameVersionRow): boolean {
+  return playStatusOf(v) !== "idle";
+}
+
+const currentPlay = computed(() => {
+  const v = currentVersion.value;
+  return {
+    status: v ? playStatusOf(v) : ("idle" as PlayStatus),
+    busy: v ? playBusyOf(v) : false,
+    count: v?.play_count ?? 0,
+    secs: v?.play_duration_secs ?? 0,
+  };
+});
+
+/** 统一格式：`{H}h{M}min{S}s`（未满 1 小时也补齐，保持口径一致） */
+function formatPlayDuration(total: number): string {
+  const secs = Math.max(0, Math.floor(total || 0));
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  return `${h}h${m}min${s}s`;
+}
+
+/** 游玩记录为空 = 从未通过 SakuGame 启动过 */
+const currentPlayEmpty = computed(() => currentPlay.value.count === 0 && currentPlay.value.secs === 0);
+
+/** 只刷新版本详情里的次数 / 时长，不重置灯箱与视频播放态 */
+async function refreshVersionStats() {
+  try {
+    detail.value = await api.getGame(props.gameId);
+  } catch {
+    /* 统计刷新失败不打扰用户，下一轮事件会再刷 */
+  }
+}
+
+async function onPlayStateEvent(ev: PlayStateEvent) {
+  await loadStates();
+  await refreshVersionStats();
+  if (ev.reason === "timeout") emit("toast", "未检测到游戏进程", true);
+}
 
 function hasLaunchItem(v: GameVersionRow) {
   return v.executables.some((e) => e.is_selected);
@@ -457,6 +512,9 @@ function selectVersion(id: number) {
 
 function primaryLabel(v: GameVersionRow): string {
   if (v.game_type === "archive") return "未就绪";
+  const ps = playStatusOf(v);
+  if (ps === "starting") return "启动中...";
+  if (ps === "playing") return "游玩中";
   const task = taskOf(v);
   if (task) {
     switch (task.status) {
@@ -486,6 +544,8 @@ function primaryClass(v: GameVersionRow): string {
 
 function primaryDisabled(v: GameVersionRow): boolean {
   if (v.game_type === "archive") return true;
+  // 启动中 / 游玩中：锁定主按钮（等 play://state 事件解锁）
+  if (playBusyOf(v)) return true;
   if (busyVersion.value === v.id) return true;
   const task = taskOf(v);
   if (!task) return false;
@@ -522,6 +582,8 @@ async function onPrimary(v: GameVersionRow) {
         await load();
       }
       await api.launchGame(props.gameId);
+      // 后端已把该版本置为 starting 并推送事件；这里立刻拉一次，避免事件早于渲染
+      await loadStates();
     } catch (e) {
       emit("toast", errorText(e), true);
     } finally {
@@ -728,6 +790,7 @@ onMounted(async () => {
       if (mine?.task) openDialog(mine.task.task_id);
     });
   });
+  unPlay = await onPlayState((ev) => void onPlayStateEvent(ev));
 });
 
 onUnmounted(() => {
@@ -735,6 +798,7 @@ onUnmounted(() => {
   unlisten?.();
   unProgress?.();
   unState?.();
+  unPlay?.();
 });
 </script>
 
@@ -1029,6 +1093,7 @@ onUnmounted(() => {
                 v-if="currentCached && !currentTask"
                 type="button"
                 title="检测变更组并回写后移除缓存"
+                :disabled="currentPlay.busy"
                 @click="removeCacheOf(currentVersion)"
               >
                 移出缓存
@@ -1039,6 +1104,16 @@ onUnmounted(() => {
                 <span class="mono">
                   {{ formatBytes(currentProgress.written) }} / {{ formatBytes(currentProgress.total) }}
                 </span>
+              </div>
+              <!-- v0.5.0：游玩次数 / 累计时长（与搬运进度条严格互斥，未缓存也照常显示历史） -->
+              <div v-else class="launch-play-stats">
+                <template v-if="currentPlayEmpty">
+                  <span>游玩次数：未启动过</span>
+                </template>
+                <template v-else>
+                  <span>游玩次数：{{ currentPlay.count }}</span>
+                  <span>游玩时长：{{ formatPlayDuration(currentPlay.secs) }}</span>
+                </template>
               </div>
             </div>
 

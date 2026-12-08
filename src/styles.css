@@ -2803,6 +2803,22 @@ button.xs {
   flex-shrink: 0;
 }
 
+/* v0.5.0：游玩次数 / 累计时长（与搬运进度条互斥，靠右对齐） */
+.launch-play-stats {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.launch-play-stats > span {
+  flex-shrink: 0;
+}
+
 .gdet-title-line {
   display: flex;
   flex-wrap: wrap;
@@ -3965,6 +3981,39 @@ button.xs {
 .earc-tip {
   margin-top: 6px;
   font-size: 12px;
+}
+
+/* v0.5.0：游玩时长（时 / 分 / 秒）三连紧凑输入 */
+.earc-hms-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.earc-hms-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.earc-body .earc-hms-cell input {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  font-family: Consolas, "Courier New", monospace;
+}
+
+.earc-hms-unit {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.earc-play-lock {
+  margin-top: -6px;
+  color: var(--gold);
 }
 
 .earc-draft-card {

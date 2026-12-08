@@ -13,6 +13,7 @@ import type {
   GameDetail,
   GameMetadataPatch,
   GameVersionRow,
+  PlayStatus,
   VersionState,
 } from "../types";
 
@@ -39,6 +40,12 @@ interface VerDraft {
   note: string;
   userPath: string;
   exeId: number | null;
+  /** v0.5.0：游玩次数（字符串草稿，保存时校验非负整数） */
+  playCount: string;
+  /** v0.5.0：游玩时长三件套（时 / 分 / 秒） */
+  playHours: string;
+  playMins: string;
+  playSecs: string;
 }
 
 interface NewVersionDraft {
@@ -149,6 +156,74 @@ const selectOptions = computed(() =>
   })),
 );
 
+// ---------------------------------------------------------------------------
+// v0.5.0：游玩次数 / 游玩时长（草稿 + 校验 + 运行中锁定）
+// ---------------------------------------------------------------------------
+
+/** 秒 → 时 / 分 / 秒（草稿字符串） */
+function splitPlayDuration(total: number): { h: string; m: string; s: string } {
+  const secs = Math.max(0, Math.floor(total || 0));
+  return {
+    h: String(Math.floor(secs / 3600)),
+    m: String(Math.floor((secs % 3600) / 60)),
+    s: String(secs % 60),
+  };
+}
+
+/** 版本行 → 草稿（名称 / 备注 / 用户路径 / 启动项 / 游玩统计） */
+function buildVerDraft(v: GameVersionRow): VerDraft {
+  const d = splitPlayDuration(v.play_duration_secs);
+  return {
+    name: v.display_name,
+    note: v.note ?? "",
+    userPath: v.user_path ?? "",
+    exeId: v.executables.find((e) => e.is_selected)?.id ?? null,
+    playCount: String(v.play_count ?? 0),
+    playHours: d.h,
+    playMins: d.m,
+    playSecs: d.s,
+  };
+}
+
+/** 非负整数解析：空值按 0；负数 / 小数 / 字母等非法输入返回 null */
+function parseNonNegInt(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return 0;
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+/** 校验游玩数据草稿：非法时返回错误文案，合法时返回 (次数, 秒) */
+function playStatsOf(d: VerDraft): { count: number; secs: number } | { error: string } {
+  const count = parseNonNegInt(d.playCount);
+  const h = parseNonNegInt(d.playHours);
+  const m = parseNonNegInt(d.playMins);
+  const s = parseNonNegInt(d.playSecs);
+  if (count === null || h === null || m === null || s === null) {
+    return { error: "游玩次数与时 / 分 / 秒必须为非负整数" };
+  }
+  if (m >= 60 || s >= 60) {
+    return { error: "游玩时长的分 / 秒需小于 60（时无上限）" };
+  }
+  return { count, secs: h * 3600 + m * 60 + s };
+}
+
+/** 单个版本的游玩状态（后端会话未建立即 idle） */
+function playStatusOfVersion(v: GameVersionRow): PlayStatus {
+  return states.value[v.id]?.play_status ?? "idle";
+}
+
+/** 当前版本是否处于「启动中 / 游玩中」（此时禁用游玩数据编辑） */
+const activePlayStatus = computed<PlayStatus>(() => {
+  const v = activeVersion.value;
+  return v ? playStatusOfVersion(v) : "idle";
+});
+const playEditLocked = computed(() => activePlayStatus.value !== "idle");
+const playEditLockHint = computed(() =>
+  activePlayStatus.value === "playing" ? "游玩中不可编辑" : "启动中不可编辑",
+);
+
 const versionDirty = computed(() => {
   if (newDraft.value) return true;
   for (const v of versions.value) {
@@ -159,6 +234,12 @@ const versionDirty = computed(() => {
     if (d.userPath.trim() !== (v.user_path ?? "")) return true;
     const cur = v.executables.find((e) => e.is_selected)?.id ?? null;
     if (d.exeId !== null && d.exeId !== cur) return true;
+    // 启动中 / 游玩中：统计由后台计时接管，草稿差异不算脏（也禁止保存）
+    if (playStatusOfVersion(v) === "idle") {
+      const stats = playStatsOf(d);
+      if ("error" in stats) return true;
+      if (stats.count !== v.play_count || stats.secs !== v.play_duration_secs) return true;
+    }
   }
   return false;
 });
@@ -968,12 +1049,7 @@ function addDraftManual() {
 function buildDrafts(): Record<number, VerDraft> {
   const next: Record<number, VerDraft> = {};
   for (const v of versions.value) {
-    next[v.id] = {
-      name: v.display_name,
-      note: v.note ?? "",
-      userPath: v.user_path ?? "",
-      exeId: v.executables.find((e) => e.is_selected)?.id ?? null,
-    };
+    next[v.id] = buildVerDraft(v);
   }
   return next;
 }
@@ -1007,12 +1083,7 @@ function resetFromDetail() {
 function syncAfterRefresh() {
   for (const v of versions.value) {
     if (!drafts.value[v.id]) {
-      drafts.value[v.id] = {
-        name: v.display_name,
-        note: v.note ?? "",
-        userPath: v.user_path ?? "",
-        exeId: v.executables.find((e) => e.is_selected)?.id ?? null,
-      };
+      drafts.value[v.id] = buildVerDraft(v);
     }
   }
   for (const key of Object.keys(drafts.value)) {
@@ -1270,6 +1341,19 @@ async function saveAll() {
     }
   }
 
+  // v0.5.0：先校验全部版本的游玩数据（非法即拦截保存，不做半截写入）
+  for (const v of versions.value) {
+    const d = drafts.value[v.id];
+    if (!d) continue;
+    // 启动中 / 游玩中由后台计时接管，不走手动保存
+    if (playStatusOfVersion(v) !== "idle") continue;
+    const stats = playStatsOf(d);
+    if ("error" in stats) {
+      emit("toast", `${v.display_name}：${stats.error}`, true);
+      return;
+    }
+  }
+
   saving.value = true;
   try {
     if (metaDirty.value) {
@@ -1299,6 +1383,14 @@ async function saveAll() {
       const cur = v.executables.find((e) => e.is_selected)?.id ?? null;
       if (d.exeId !== null && d.exeId !== cur) {
         await api.setSelectedExecutable(v.id, d.exeId);
+      }
+      const stats = playStatsOf(d);
+      if (
+        playStatusOfVersion(v) === "idle" &&
+        !("error" in stats) &&
+        (stats.count !== v.play_count || stats.secs !== v.play_duration_secs)
+      ) {
+        await api.updateVersionPlayStats(v.id, stats.count, stats.secs);
       }
     }
 
@@ -1417,6 +1509,55 @@ async function requestClose() {
                 <label class="earc-label">备注</label>
                 <input v-model="activeDraft.note" placeholder="例如：已打 1.20 汉化补丁" />
               </div>
+            </div>
+
+            <!-- v0.5.0：游玩次数 / 游玩时长（挂在版本上，随版本保留；运行中禁用编辑） -->
+            <div class="earc-grid2">
+              <div>
+                <label class="earc-label">游玩次数</label>
+                <input
+                  v-model="activeDraft.playCount"
+                  class="mono"
+                  inputmode="numeric"
+                  placeholder="0"
+                  :disabled="playEditLocked"
+                />
+              </div>
+              <div>
+                <label class="earc-label">游玩时长（时 / 分 / 秒）</label>
+                <div class="earc-hms-row">
+                  <div class="earc-hms-cell">
+                    <input
+                      v-model="activeDraft.playHours"
+                      inputmode="numeric"
+                      placeholder="0"
+                      :disabled="playEditLocked"
+                    />
+                    <span class="earc-hms-unit">时</span>
+                  </div>
+                  <div class="earc-hms-cell">
+                    <input
+                      v-model="activeDraft.playMins"
+                      inputmode="numeric"
+                      placeholder="0"
+                      :disabled="playEditLocked"
+                    />
+                    <span class="earc-hms-unit">分</span>
+                  </div>
+                  <div class="earc-hms-cell">
+                    <input
+                      v-model="activeDraft.playSecs"
+                      inputmode="numeric"
+                      placeholder="0"
+                      :disabled="playEditLocked"
+                    />
+                    <span class="earc-hms-unit">秒</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div v-if="playEditLocked" class="faint earc-tip earc-play-lock">
+              {{ playEditLockHint }}（避免与后台计时互相覆写）
             </div>
 
             <!-- 启动项（通栏） -->

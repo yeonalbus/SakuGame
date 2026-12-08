@@ -117,6 +117,10 @@ export interface GameVersionRow {
   status: GameStatus;
   /** v2.1：用户目录绝对路径；null = 未配置 */
   user_path: string | null;
+  /** v0.5.0：累计游玩次数（单次会话 > 30s 才 +1） */
+  play_count: number;
+  /** v0.5.0：累计游玩时长（秒；≤ 30s 的会话只加时长不加次数） */
+  play_duration_secs: number;
   executables: ExecutableRow[];
   updated_at: string;
 }
@@ -259,12 +263,25 @@ export interface TransferProgressEvent {
   status: TransferStatus;
 }
 
+/** v0.5.0：游玩状态机（`idle` 未运行 / `starting` 已拉起待扫到进程 / `playing` 计时中） */
+export type PlayStatus = "idle" | "starting" | "playing";
+
 /** 详情页按钮态机用的版本运行时状态 */
 export interface VersionState {
   version_id: number;
   cached: boolean;
   cache_missing: boolean;
   task: TransferTaskView | null;
+  /** v0.5.0：游玩状态（启动中 / 游玩中时禁用启动与移出缓存） */
+  play_status: PlayStatus;
+}
+
+/** v0.5.0：`play://state` 事件负载 */
+export interface PlayStateEvent {
+  version_id: number;
+  play_status: PlayStatus;
+  /** 仅结束类事件带原因：`timeout` = 45s 内未扫到游戏进程 */
+  reason: "timeout" | string | null;
 }
 
 export interface RepositoryDeletePreview {

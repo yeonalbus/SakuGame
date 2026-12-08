@@ -21,6 +21,7 @@ import type {
   MissingGameRow,
   NetworkConfig,
   NewRepository,
+  PlayStateEvent,
   PluginInfo,
   PluginPythonStatus,
   RepositoryDeletePreview,
@@ -69,6 +70,9 @@ export const api = {
   // 版本
   updateVersion: (versionId: number, displayName: string, note: string | null) =>
     invoke<void>("update_version", { versionId, displayName, note }),
+  /** v0.5.0：手动编辑游玩次数与累计时长（秒）；启动中 / 游玩中会被后端拒绝 */
+  updateVersionPlayStats: (versionId: number, playCount: number, playDurationSecs: number) =>
+    invoke<void>("update_version_play_stats", { versionId, playCount, playDurationSecs }),
   setSelectedVersion: (gameId: number, versionId: number) =>
     invoke<void>("set_selected_version", { gameId, versionId }),
   setSelectedExecutable: (versionId: number, executableId: number) =>
@@ -238,6 +242,11 @@ export function onMetadataProgress(
   cb: (p: MetadataProgressEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<MetadataProgressEvent>("metadata://progress", (e) => cb(e.payload));
+}
+
+/** v0.5.0：游玩状态变化（starting / playing / idle，结束类事件可能带 reason） */
+export function onPlayState(cb: (p: PlayStateEvent) => void): Promise<UnlistenFn> {
+  return listen<PlayStateEvent>("play://state", (e) => cb(e.payload));
 }
 
 /** 把后端 AppError（{ kind, message }）转成可读文本 */
