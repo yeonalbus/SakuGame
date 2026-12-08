@@ -2370,6 +2370,17 @@ pub fn import_game_meta_image(
 // v0.4.0 扩展插槽（Phase B）
 // ---------------------------------------------------------------------------
 
+/// 打开 `SakuPlugin/` 目录（不存在则创建）于系统文件管理器。
+#[tauri::command]
+pub fn open_plugin_dir(app: AppHandle) -> AppResult<()> {
+    let root = plugins::plugin_root()?;
+    std::fs::create_dir_all(&root)?;
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_path(root.to_string_lossy().to_string(), None::<String>)
+        .map_err(|e| AppError::Internal(format!("打开插件目录失败: {e}")))
+}
+
 /// 重新扫描 `SakuPlugin/`：解析清单、应用默认启用、重建激活词表与数据源注册表。
 #[tauri::command]
 pub fn scan_plugins(state: State<'_, AppState>) -> AppResult<Vec<plugins::PluginInfo>> {

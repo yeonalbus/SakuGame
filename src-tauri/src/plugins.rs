@@ -220,6 +220,8 @@ pub struct PluginInfo {
     pub catalog: Option<CatalogInfo>,
     pub providers: Vec<ProviderInfo>,
     pub settings_schema: Vec<PluginSettingDef>,
+    /// 插件私有配置（`plugin_config_<id>`，未设置时为空对象；前端以 `settings_schema.default` 兜底）
+    pub config: Value,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -262,6 +264,7 @@ pub struct TagInfo {
     pub id: String,
     pub name: String,
     pub plugin: Option<String>,
+    pub aliases: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -291,6 +294,8 @@ pub struct ProviderDto {
     pub plugin_name: String,
     pub badge: Option<String>,
     pub sub_sources: Vec<SubSourceInfo>,
+    pub url_patterns: Vec<String>,
+    pub id_patterns: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -406,7 +411,8 @@ pub(crate) fn scan_root(db: &Db, root: &Path) -> AppResult<Vec<PluginInfo>> {
             manifest,
             enabled,
         });
-        infos.push(plugin_info(&plugins[plugins.len() - 1], catalog, error));
+        let config = plugin_config(db, &plugins[plugins.len() - 1].id)?;
+        infos.push(plugin_info(&plugins[plugins.len() - 1], catalog, error, config));
     }
 
     rebuild_active(db, &plugins)?;
@@ -453,7 +459,12 @@ fn read_plugin_tags(path: &Path, plugin_id: &str) -> AppResult<Vec<PluginTag>> {
     Ok(list)
 }
 
-fn plugin_info(plugin: &ActivePlugin, catalog: Option<CatalogInfo>, error: Option<String>) -> PluginInfo {
+fn plugin_info(
+    plugin: &ActivePlugin,
+    catalog: Option<CatalogInfo>,
+    error: Option<String>,
+    config: Value,
+) -> PluginInfo {
     PluginInfo {
         id: plugin.id.clone(),
         name: plugin.name.clone(),
@@ -483,6 +494,7 @@ fn plugin_info(plugin: &ActivePlugin, catalog: Option<CatalogInfo>, error: Optio
             })
             .collect(),
         settings_schema: plugin.manifest.settings_schema.clone(),
+        config,
     }
 }
 
@@ -498,6 +510,7 @@ fn error_info(id: &str, dir: &Path, message: String) -> PluginInfo {
         catalog: None,
         providers: Vec::new(),
         settings_schema: Vec::new(),
+        config: json!({}),
     }
 }
 
@@ -622,6 +635,8 @@ pub fn active_providers() -> Vec<ProviderDto> {
                     badge: s.badge.clone(),
                 })
                 .collect(),
+            url_patterns: provider.provider.url_patterns.clone(),
+            id_patterns: provider.provider.id_patterns.clone(),
         });
     }
     out
@@ -674,6 +689,7 @@ pub fn active_catalog_dto(db: &Db) -> AppResult<ActiveCatalogDto> {
             id: genre.id.clone(),
             name: genre.name.clone(),
             plugin: genre.plugin.clone(),
+            aliases: genre.aliases.clone(),
         });
     }
     let groups = group_order

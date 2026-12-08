@@ -104,6 +104,7 @@ pub fn run() {
             commands::check_game_videos,
             commands::update_game_metadata,
             commands::import_game_meta_image,
+            commands::open_plugin_dir,
             commands::scan_plugins,
             commands::list_plugins,
             commands::set_plugin_enabled,
