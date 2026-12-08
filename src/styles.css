@@ -5809,6 +5809,14 @@ button.xs {
   position: relative;
 }
 
+/* 筛选面板里下拉需与触发框同宽、左对齐（编辑档案弹窗的原样式是右对齐 + 固定 470px） */
+.tag-picker-wrap .tag-popover {
+  left: 0;
+  right: 0;
+  width: auto;
+  max-width: none;
+}
+
 .tag-picker-wrap .tag-trigger {
   height: auto;
   min-height: 36px;
