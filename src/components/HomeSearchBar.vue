@@ -17,28 +17,40 @@ function onInput(event: Event) {
   searchDraft.value = (event.target as HTMLInputElement).value;
 }
 
-/** 聚焦时若有历史则展开下拉 */
-function onFocus() {
+/** 唤起历史下拉（无历史时不打开） */
+function openHistory() {
   historyOpen.value = searchHistory.value.length > 0;
 }
 
-/** 点击历史：以空格拼接到当前输入末尾并保持聚焦（输入框为空时直接填入，不加前导空格） */
+/** 聚焦时若有历史则展开 */
+function onFocus() {
+  openHistory();
+}
+
+/** 已聚焦状态下再次点击输入框也要唤起（focus 事件不会重复触发） */
+function onClickInput() {
+  if (!historyOpen.value) openHistory();
+}
+
+/**
+ * 点击历史：以空格拼接到当前输入末尾并保持聚焦。
+ * 下拉**保持展开**，方便连续点选多条做增量拼接；收起只由「点击输入框以外」或 Esc 触发。
+ */
 function pickHistory(entry: string) {
   const current = searchDraft.value;
   searchDraft.value = current.trim() ? `${current.replace(/\s+$/, "")} ${entry}` : entry;
-  historyOpen.value = false;
+  openHistory();
   inputEl.value?.focus();
 }
 
 function submit() {
   submitSearch(searchDraft.value);
-  historyOpen.value = false;
 }
 
 function onClear() {
   clearSearch();
-  historyOpen.value = false;
   inputEl.value?.focus();
+  openHistory();
 }
 
 function dropOne(entry: string) {
@@ -83,6 +95,7 @@ onUnmounted(() => {
         autocomplete="off"
         @input="onInput"
         @focus="onFocus"
+        @click="onClickInput"
         @keydown.enter.prevent="submit"
         @keydown.esc="historyOpen = false"
       />
