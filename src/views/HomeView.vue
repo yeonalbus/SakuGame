@@ -1,6 +1,17 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import GameCard from "../components/GameCard.vue";
+import HomeFilterPanel from "../components/HomeFilterPanel.vue";
+import HomeSearchBar from "../components/HomeSearchBar.vue";
+import {
+  activeQuery,
+  clearSearch,
+  countActiveFilters,
+  matchesPrimaryFilter,
+  matchesSearch,
+  resetFilter,
+  splitKeywords,
+} from "../homeFilterState";
 import type { GameRow, HomeScope, RepositoryRow } from "../types";
 
 const props = defineProps<{
@@ -8,7 +19,7 @@ const props = defineProps<{
   games: GameRow[];
   /** 次级筛选范围：全部 / 缓存 / 指定仓库 */
   scope: HomeScope;
-  /** 仓库列表（范围文案用；Phase 3 起也用于仓库/筛选选项） */
+  /** 仓库列表（范围文案用） */
   repositories?: RepositoryRow[];
   /** 全库档案是否仍在加载 */
   loading?: boolean;
@@ -16,15 +27,13 @@ const props = defineProps<{
 
 const emit = defineEmits<{ open: [id: number]; toast: [text: string, error?: boolean] }>();
 
-/** 次级范围过滤：只决定「最终呈现范围」，不参与首级筛选 */
-const scopedGames = computed(() => {
-  const scope = props.scope;
-  if (scope.kind === "all") return props.games;
-  if (scope.kind === "cache") return props.games.filter((g) => g.has_cached_version);
-  return props.games.filter((g) => g.repository_id === scope.repoId);
-});
+function filterByScope(list: GameRow[], scope: HomeScope): GameRow[] {
+  if (scope.kind === "all") return list;
+  if (scope.kind === "cache") return list.filter((g) => g.has_cached_version);
+  return list.filter((g) => g.repository_id === scope.repoId);
+}
 
-/** 当前范围文案（空态提示用） */
+/** 当前范围文案 */
 const scopeLabel = computed(() => {
   const scope = props.scope;
   if (scope.kind === "all") return "全部";
@@ -32,26 +41,54 @@ const scopeLabel = computed(() => {
   const repo = props.repositories?.find((r) => r.id === scope.repoId);
   return repo?.name ?? "仓库";
 });
+
+/** 计数胶囊分母：当前范围的档案总数（不含首级筛选与搜索，与样板口径一致） */
+const scopeOnlyGames = computed(() => filterByScope(props.games, props.scope));
+
+/** 第一层：首级筛选（全库生效，切换仓库不重算） */
+const primaryFiltered = computed(() => props.games.filter((g) => matchesPrimaryFilter(g)));
+
+/** 第二层：次级范围 */
+const scopedGames = computed(() => filterByScope(primaryFiltered.value, props.scope));
+
+/** 第三层：搜索词（空格分词 AND） */
+const finalGames = computed(() => {
+  const keywords = splitKeywords(activeQuery.value);
+  if (keywords.length === 0) return scopedGames.value;
+  return scopedGames.value.filter((g) => matchesSearch(g, keywords));
+});
+
+const hasFilter = computed(() => countActiveFilters() > 0);
+const hasQuery = computed(() => activeQuery.value.trim().length > 0);
 </script>
 
 <template>
-  <div class="empty" v-if="loading">加载中…</div>
-  <div class="empty" v-else-if="games.length === 0">
-    还没有游戏档案<br /><span class="faint">到「设置 → 仓库管理」添加仓库路径并扫描</span>
-  </div>
-  <div class="empty" v-else-if="scopedGames.length === 0">
-    <template v-if="scope.kind === 'cache'">
-      「缓存」范围暂无内容<br /><span class="faint"
-        >把仓库中的版本搬运到缓存池后，这里会显示对应档案</span
-      >
-    </template>
-    <template v-else>
-      「{{ scopeLabel }}」下还没有档案<br /><span class="faint"
-        >换一个范围，或到「设置 → 仓库管理」扫描该仓库</span
-      >
-    </template>
-  </div>
-  <div class="grid" v-else>
-    <GameCard v-for="g in scopedGames" :key="g.id" :game="g" @open="emit('open', $event)" />
+  <div class="home-view">
+    <HomeFilterPanel
+      :games="games"
+      :scope-label="scopeLabel"
+      :scoped-total="scopeOnlyGames.length"
+      :filtered-count="finalGames.length"
+    >
+      <HomeSearchBar />
+    </HomeFilterPanel>
+
+    <div class="empty" v-if="loading">加载中…</div>
+    <div class="empty" v-else-if="games.length === 0">
+      还没有游戏档案<br /><span class="faint">到「设置 → 仓库管理」添加仓库路径并扫描</span>
+    </div>
+    <div class="empty-box" v-else-if="finalGames.length === 0">
+      <div class="big">没有符合当前条件的游戏档案</div>
+      <div class="desc">
+        当前范围：{{ scopeLabel }} · 可尝试调整筛选条件、清空搜索或切回「全部」
+      </div>
+      <div class="home-empty-actions">
+        <button v-if="hasFilter" type="button" @click="resetFilter()">重置筛选</button>
+        <button v-if="hasQuery" type="button" @click="clearSearch()">清除搜索</button>
+      </div>
+    </div>
+    <div class="grid" v-else>
+      <GameCard v-for="g in finalGames" :key="g.id" :game="g" @open="emit('open', $event)" />
+    </div>
   </div>
 </template>
