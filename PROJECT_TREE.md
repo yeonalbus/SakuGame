@@ -18,6 +18,8 @@ SakuGame/
 ├── tsconfig.node.json   # Node 侧 TypeScript 配置
 ├── LICENSE              # 许可证
 ├── public/              # 静态资源
+├── SakuPlugin/          # 运行时扩展插件目录（exe 同级自动创建，不入库；插件含词表与数据源）
+├── SakuMeta/            # 运行时元数据缓存目录（exe 同级，不入库）
 ├── build-release.bat    # Windows 一键打包脚本（输出 release\SakuGame.exe）
 ├── src/                 # Vue 3 前端源码
 ├── src-tauri/           # Rust 后端源码（Tauri v2）
@@ -38,7 +40,7 @@ SakuGame/
 | `main.ts` | 应用入口：创建 Vue 应用并挂载 |
 | `App.vue` | 根组件：自定义标题栏、页面切换（主页 / 搬运 / 详情 / 设置）、全局确认框与 toast |
 | `confirm.ts` | 全局二次确认弹窗服务 |
-| `api.ts` | Tauri IPC 封装：仓库、档案、版本、可执行文件、黑名单、扫描、缓存池、搬运、启动、DLsite 在线元数据与本地编辑、失效记录命令 + 事件（`scan://*` / `transfer://*` / `cache://usage`） |
+| `api.ts` | Tauri IPC 封装：仓库、档案、版本、可执行文件、黑名单、扫描、缓存池、搬运、启动、在线元数据与本地编辑、失效记录命令 + 事件（`scan://*` / `transfer://*` / `cache://usage`） |
 | `types.ts` | 与 Rust `models.rs` 对应的 TS 类型（snake_case 字段，与 serde 输出一致） |
 | `styles.css` | 全局样式（含无边框暗色标题栏、全局暗色滚动条、进度条、容量环、任务卡片、详情页三区 Hero、编辑档案与元数据弹窗） |
 | `vite-env.d.ts` | Vite 类型声明 |
@@ -46,12 +48,12 @@ SakuGame/
 | `components/Sidebar.vue` | 左侧导航（主页 / 搬运 / 设置） |
 | `components/GameCard.vue` | 游戏卡片：封面、编号角标、多版本角标、长标题自适应缩字号 |
 | `components/EditArchiveDialog.vue` | v0.3.0 「编辑档案」弹窗：基础信息、封面与图集、详情与日志、版本与启动项（含手动指定与删除版本），带脏标记与放弃确认 |
-| `components/MetadataDialog.vue` | v0.3.0 DLsite 在线元数据弹窗：按编号/关键词检索、字段级冲突对比与覆写 |
+| `components/MetadataDialog.vue` | v0.3.0 在线元数据弹窗：按编号/关键词检索、字段级冲突对比与覆写 |
 | `components/MissingGamesDialog.vue` | v0.3.0 仓库失效记录管理弹窗：查看缺失档案与「已找回」划线标记 |
 | `components/ConfirmDialog.vue` | 全局二次确认弹窗组件 |
 | `components/WritebackDialog.vue` | v2.1 变更组勾选弹窗：按「游戏本体 / 用户路径」分组的树形勾选、`required` 文件锁定、删除项展示、确认回写 / 中止 |
 | `views/HomeView.vue` | 主页卡片墙：列出有效档案（1 游戏 1 卡，隐藏路径缺失档案），监听扫描完成事件刷新 |
-| `views/GameDetailView.vue` | 详情页：三区 Hero 布局（标题与两梯队 / 制作人与分级 / 启动与搬运双层卡片）、DLsite 循环灯箱、版本切换与移出缓存、入口弹窗（「编辑档案」「获取元数据」）、单档案重扫 |
+| `views/GameDetailView.vue` | 详情页：三区 Hero 布局（标题与两梯队 / 制作人与分级 / 启动与搬运双层卡片）、循环灯箱、版本切换与移出缓存、入口弹窗（「编辑档案」「获取元数据」）、单档案重扫 |
 | `views/TransferView.vue` | 搬运页：按状态分组（搬运中含待确认 / 排队中 / 暂停中 / 出错 / 完成），方向徽章、四步流水线、全局并发池条、进度 / 速率 / ETA，暂停 / 恢复 / 取消 / 重试 / 勾选回写 |
 | `views/SettingsView.vue` | 设置页：缓存池（路径 / 容量 / 单位 / 环形容量图 / 路径锁定）、仓库管理（盘符 / IP / 主机名三定位 + 失效记录管理）、网络代理（系统 / 自定义 / 直连）、扫描控制、扫描告警明细、黑名单、关于 |
 | `assets/vue.svg` | Vite 模板图标（可清理） |
@@ -67,8 +69,9 @@ SakuGame/
 | `icons/` | 应用图标（打包用） |
 | `src/main.rs` | 程序入口 |
 | `src/lib.rs` | 模块声明 + Tauri Builder 装配、命令注册 |
-| `src/commands.rs` | Tauri 命令层：仓库 CRUD（含删除预览）、档案 / 版本读写、可执行文件配置（含 `.exe`/`.bat`/`.cmd` 与手动指定）、黑名单、扫描控制、缓存池配置、预检、搬运控制、从缓存池移除、启动、版本运行时状态、DLsite 在线元数据与手动编辑/图片导入、失效档案管理 |
-| `src/metadata.rs` | v0.3.0 元数据模块：DLsite 作品页/检索/`fetchRevision` 更新情報抓取、代理客户端、封面/样本/详情图落盘与清理 |
+| `src/commands.rs` | Tauri 命令层：仓库 CRUD（含删除预览）、档案 / 版本读写、可执行文件配置（含 `.exe`/`.bat`/`.cmd` 与手动指定）、黑名单、扫描控制、缓存池配置、预检、搬运控制、从缓存池移除、启动、版本运行时状态、在线元数据与手动编辑/图片导入、失效档案管理 |
+| `src/metadata.rs` | v0.3.0 元数据模块：Steam 商店页检索/详情、插件数据源分发、代理客户端、媒体本地化与冲突比对管线 |
+| `src/plugins.rs` | v0.4.0 扩展插槽引擎：`SakuPlugin/` 扫描与 `plugin.json` 清单解析、插件词表/映射按启用状态并入激活词表、Python 短进程 JSON CLI（search / fetch，超时强杀、stderr 内存日志）、插件配置与数据源注册 |
 | `src/scanner.rs` | 扫描器：两层枚举（游戏标识层 → 版本标识层）、版本大小递归统计（含子目录）、压缩白名单与分卷聚合、排除名单、根级目录排除、可见性告警 |
 | `src/store.rs` | 两层结构幂等落库：游戏 + 版本 + 可执行文件，重扫保护矩阵，黑名单跳过 |
 | `src/db.rs` | SQLite 持久化层（WAL、外键、schema v7：v2–v5 各表 + v6 `game_metadata` 与网络代理默认配置 + v7 `games.missing_resolved`） |
@@ -94,7 +97,8 @@ SakuGame/
 | 扫描可见性告警 | `SettingsView.vue` | `scanner.rs`（`ScanWarnings`）、`commands.rs`（`ScanSummary`） |
 | 卡片墙 | `HomeView.vue`、`GameCard.vue` | `commands.rs`（`list_games`，1 游戏 1 行） |
 | 档案编辑（基础信息 / 封面图集 / 详情日志） | `GameDetailView.vue`、`EditArchiveDialog.vue` | `commands.rs`（`get_game` / `update_game_metadata` / `import_game_meta_image`）、`metadata.rs` |
-| DLsite 在线元数据与代理 | `GameDetailView.vue`、`MetadataDialog.vue`、`SettingsView.vue` | `metadata.rs`、`commands.rs` |
+| 在线元数据与代理 | `GameDetailView.vue`、`MetadataDialog.vue`、`SettingsView.vue` | `metadata.rs`、`commands.rs` |
+| 扩展插槽（插件启停 / Python 环境 / 词表与数据源） | `SettingsView.vue`、`MetadataDialog.vue`、`EditArchiveDialog.vue` | `plugins.rs`、`catalog.rs`、`commands.rs` |
 | 版本与启动项（`.exe`/`.bat`/`.cmd` 及手动指定） | `EditArchiveDialog.vue` | `commands.rs`、`store.rs` |
 | 失效档案管理 | `SettingsView.vue`、`MissingGamesDialog.vue` | `commands.rs`、`db.rs`（`games.missing_resolved`） |
 | 档案 / 版本删除与黑名单 | `GameDetailView.vue`、`SettingsView.vue` | `commands.rs`、`db.rs`（`blocklist` 表） |
