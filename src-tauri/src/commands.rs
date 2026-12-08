@@ -16,6 +16,7 @@ use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::locator;
 use crate::metadata;
+use crate::plugins;
 use crate::models::{
     AlterRef, AlterSummary, BlocklistRow, CacheConfig, CacheUsage, ExecutableRow, ExeCandidate,
     GameDetail, GameMetadataPatch, GameRow, GameVersionRow, LocatorKind, MetaImageKind,
@@ -2157,7 +2158,7 @@ pub async fn search_metadata(
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let cfg = metadata::get_network_config(&db)?;
-        metadata::search_metadata(&cfg, &source, &keyword)
+        metadata::search_metadata(&db, &cfg, &source, &keyword)
     })
     .await
     .map_err(|e| AppError::Internal(e.to_string()))?
@@ -2363,4 +2364,75 @@ pub fn import_game_meta_image(
 ) -> AppResult<String> {
     let (repository_id, game_uuid) = game_meta_identity(&state, game_id)?;
     metadata::import_meta_image(repository_id, &game_uuid, Path::new(&source_path), kind)
+}
+
+// ---------------------------------------------------------------------------
+// v0.4.0 扩展插槽（Phase B）
+// ---------------------------------------------------------------------------
+
+/// 重新扫描 `SakuPlugin/`：解析清单、应用默认启用、重建激活词表与数据源注册表。
+#[tauri::command]
+pub fn scan_plugins(state: State<'_, AppState>) -> AppResult<Vec<plugins::PluginInfo>> {
+    plugins::scan(&state.db)
+}
+
+/// 最近一次扫描结果（不触发重新扫描）。
+#[tauri::command]
+pub fn list_plugins() -> AppResult<Vec<plugins::PluginInfo>> {
+    Ok(plugins::list())
+}
+
+/// 启用 / 禁用插件：写 `settings` 后立即重新扫描以重建激活词表。
+#[tauri::command]
+pub fn set_plugin_enabled(
+    state: State<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> AppResult<Vec<plugins::PluginInfo>> {
+    state
+        .db
+        .set_setting(&format!("plugin_enabled_{id}"), if enabled { "1" } else { "0" })?;
+    plugins::scan(&state.db)
+}
+
+/// 保存插件 `settings_schema` 配置（JSON 字符串存 `settings` 表）。
+#[tauri::command]
+pub fn set_plugin_config(
+    state: State<'_, AppState>,
+    id: String,
+    config: serde_json::Value,
+) -> AppResult<()> {
+    state
+        .db
+        .set_setting(&format!("plugin_config_{id}"), &config.to_string())
+}
+
+/// 检测 Python 运行环境（`plugin_python_path` 覆盖自动探测）。
+#[tauri::command]
+pub fn plugin_python_status(state: State<'_, AppState>) -> AppResult<plugins::PythonStatus> {
+    plugins::detect_python(&state.db)
+}
+
+/// 自定义 Python 解释器路径（空串 = 恢复自动探测）。
+#[tauri::command]
+pub fn set_plugin_python_path(state: State<'_, AppState>, path: String) -> AppResult<()> {
+    state.db.set_setting("plugin_python_path", path.trim())
+}
+
+/// 激活词表快照（分组 + 词条 + Python 状态），供编辑弹窗与插件分组渲染。
+#[tauri::command]
+pub fn get_active_catalog(state: State<'_, AppState>) -> AppResult<plugins::ActiveCatalogDto> {
+    plugins::active_catalog_dto(&state.db)
+}
+
+/// 已启用插件的提供商列表（数据源胶囊动态生成用）。
+#[tauri::command]
+pub fn get_active_providers() -> AppResult<Vec<plugins::ProviderDto>> {
+    Ok(plugins::active_providers())
+}
+
+/// 插件最近一次执行的日志（stderr + 状态行；内存缓存，重启清空）。
+#[tauri::command]
+pub fn get_plugin_logs(id: String) -> AppResult<Option<String>> {
+    Ok(plugins::last_log(&id))
 }

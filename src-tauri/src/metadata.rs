@@ -2787,7 +2787,12 @@ pub fn detect_game_search_hint(db: &Db, game_id: i64) -> AppResult<SearchHint> {
         }
     }
 
-    // 5. 清洗目录名，交由前端按当前数据源触发关键词搜索
+    // 5. v0.4.0：已启用插件 provider 的 `id_patterns` / `url_patterns` 动态匹配（规格 §2.4）
+    if let Some(hint) = crate::plugins::match_provider_patterns(&folder)? {
+        return Ok(hint);
+    }
+
+    // 6. 清洗目录名，交由前端按当前数据源触发关键词搜索
     Ok(SearchHint {
         suggested_source: None,
         query: clean_folder_name(&folder),
@@ -2795,12 +2800,17 @@ pub fn detect_game_search_hint(db: &Db, game_id: i64) -> AppResult<SearchHint> {
     })
 }
 
-/// 统一搜索入口（Phase 6）：`dlsite` / `steam` / `fanza`（fanza = DL + 通販双路）
+/// 统一搜索入口（Phase 6）：内置 `dlsite` / `steam` / `fanza`（fanza = DL + 通販双路）；
+/// v0.4.0 起 `source` 命中已启用插件 provider 时改由插件 Python CLI 执行（规格 §3.3）。
 pub fn search_metadata(
+    db: &Db,
     cfg: &NetworkConfig,
     source: &str,
     keyword: &str,
 ) -> AppResult<Vec<MetadataSearchItem>> {
+    if let Some(items) = crate::plugins::search_via_plugin(db, source, keyword, cfg)? {
+        return Ok(items);
+    }
     match source {
         "steam" => search_steam(cfg, keyword),
         "fanza" => search_fanza(cfg, keyword),
@@ -3465,12 +3475,21 @@ pub fn fetch_and_prepare(
         ));
     }
 
-    // ── 按数据源抓取（dlsite / steam / fanza_dl / fanza_mono）──
-    let mut new_meta = match source {
-        "steam" => fetch_steam_detail(&cfg, game_id, workno)?,
-        "fanza_dl" => fetch_fanza_dl_detail(&cfg, game_id, workno)?,
-        "fanza_mono" => fetch_fanza_mono_detail(&cfg, game_id, workno)?,
-        _ => scrape_dlsite_work(&cfg, game_id, workno)?,
+    // ── 按数据源抓取（内置 dlsite / steam / fanza_dl / fanza_mono；v0.4.0 起支持插件 provider）──
+    let mut plugin_force_video = false;
+    let mut new_meta = match crate::plugins::find_provider(source) {
+        Some(_) => {
+            let (meta, force) = crate::plugins::fetch_via_plugin(db, game_id, source, workno, &cfg)?
+                .ok_or_else(|| AppError::Internal("插件数据源在抓取过程中被禁用".into()))?;
+            plugin_force_video = force;
+            meta
+        }
+        None => match source {
+            "steam" => fetch_steam_detail(&cfg, game_id, workno)?,
+            "fanza_dl" => fetch_fanza_dl_detail(&cfg, game_id, workno)?,
+            "fanza_mono" => fetch_fanza_mono_detail(&cfg, game_id, workno)?,
+            _ => scrape_dlsite_work(&cfg, game_id, workno)?,
+        },
     };
 
     // 跨主源（dlsite / steam / fanza 三大类之间）必须整条覆盖：前端确认后传 force_overwrite
@@ -3511,8 +3530,9 @@ pub fn fetch_and_prepare(
     let need_samples = need("samples");
     let need_details = need("details");
     let need_video_thumbs = need("videos");
-    // 通販版带 token 的 .mp4 直链强制下载（防过期），无视「下载视频」开关
-    let force_videos = fanza_mono_forces_video_download(&new_meta);
+    // 通販版带 token 的 .mp4 直链强制下载（防过期），无视「下载视频」开关；
+    // v0.4.0：插件 fetch 的 `force_download_video` 同样强制下载。
+    let force_videos = fanza_mono_forces_video_download(&new_meta) || plugin_force_video;
     let need_videos = (cfg.download_video || force_videos) && need_video_thumbs;
 
     let mut total_downloads = 0usize;
@@ -3825,11 +3845,14 @@ fn cancelled_outcome() -> MetadataFetchOutcome {
 }
 
 /// 数据源 → 主源（跨源覆盖判定用：`dlsite` / `steam` / `fanza` 三大类）
-pub fn main_source(source: &str) -> &'static str {
+/// 跨源覆盖判断用的「主源」：内置 `steam` / `fanza*` / `dlsite`（含 `manual`）；
+/// v0.4.0 起插件 provider / 子源 → 其主 provider id（规格 §3.3）。
+pub fn main_source(source: &str) -> String {
     match source {
-        "steam" => "steam",
-        s if s.starts_with("fanza") => "fanza",
-        _ => "dlsite",
+        "steam" => "steam".to_string(),
+        "dlsite" | "manual" => "dlsite".to_string(),
+        s if s.starts_with("fanza") => "fanza".to_string(),
+        other => crate::plugins::provider_main_source(other).unwrap_or_else(|| other.to_string()),
     }
 }
 

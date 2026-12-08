@@ -9,6 +9,7 @@ pub mod error;
 pub mod locator;
 pub mod metadata;
 pub mod models;
+pub mod plugins;
 pub mod scanner;
 pub mod state;
 pub mod store;
@@ -32,6 +33,8 @@ pub fn run() {
                 let _ = alter::recover_on_startup(&db, &pool);
             }
             let _ = transfer::recover_on_startup(&db);
+            // v0.4.0：扫描 SakuPlugin/ 并重建激活词表 / 数据源注册表（失败不阻断启动）
+            let _ = plugins::scan(&db);
             let state = state::AppState::new(db);
             let engine = state.transfer.clone();
             app.manage(state);
@@ -101,6 +104,15 @@ pub fn run() {
             commands::check_game_videos,
             commands::update_game_metadata,
             commands::import_game_meta_image,
+            commands::scan_plugins,
+            commands::list_plugins,
+            commands::set_plugin_enabled,
+            commands::set_plugin_config,
+            commands::plugin_python_status,
+            commands::set_plugin_python_path,
+            commands::get_active_catalog,
+            commands::get_active_providers,
+            commands::get_plugin_logs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

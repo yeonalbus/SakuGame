@@ -16,11 +16,16 @@
 ### 新增功能
 
 - **视频封面缩略图**：`MetadataVideoAsset` 新增 `thumb_url` / `thumb_local`（沿用 `videos_json` 整段 JSON 存储，老数据无缝反序列化，零 SQLite 迁移）；Chobit 试看页按 `meta[itemprop="thumbnailUrl"]` → 播放器 `data-poster` → API `thumb` 三级取值，缩略图随元数据默认落盘到 `SakuMeta/<仓库>/<game_uuid>/videos/pv_{i}_thumb.*`，不受「下载视频到本地」开关限制
+- **统一语义词表（v0.4.0 Phase A）**：词表扩为 785 条（原 DLsite 408 条保留 3 位数字 ID，Steam 通用词新增 `st_<tagid>` 377 条），按公开 5 大组 + R18 6 组统一分组；`scope` 标记 `core` / `r18` / `extra`，女性向（extra）词条彻底不在 UI 展示；Steam 通用玩法标签改为进标准词表（成人/平台噪声词按 `targets: null` 丢弃）
+- **标签无损分层保存（v0.4.0 Phase A）**：编辑档案保存时可见标签只放行 `scope != extra`，库中已有的不可见存量（女性向 / 未启用插槽）ID 原样保留，改标题或清空都不会丢失历史标签
+- **扩展插槽引擎（v0.4.0 Phase B）**：`SakuPlugin/` 一级子目录扫描 + `plugin.json` 清单解析（`capabilities.catalog` / `providers` / `settings_schema`）；插件词表与映射按启用状态动态并入激活词表（`core ∪ 插件`，ID 撞车跳过并记录）；`search` / `fetch` 经 Python 短进程 JSON CLI 执行（25s / 40s 超时强杀、`stdout` 末行 JSON、`stderr` 内存日志）；新增 `scan_plugins` / `list_plugins` / `set_plugin_enabled` / `set_plugin_config` / `plugin_python_status` / `set_plugin_python_path` / `get_active_catalog` / `get_active_providers` / `get_plugin_logs` 命令
 
 ### 优化改进
 
 - **详情页视频三级封面与多视频**：暂停态优先展示视频专属缩略图（秒出、无黑帧）；无缩略图时用 `<video preload="metadata">` 配 `#t=0.1` 取首帧，加载前与失败时由主封面兜底；底部缩略图条循环展示全部 PV，有缩略图时显示「缩略图 + ▶ 角标」
 - **元数据抓取补下视频封面**：对比规则把封面纳入检查（新数据带 `thumb_url` 而本地缺图即触发自动补下）；落盘合并时保留已有的完好本地视频与缩略图，避免关闭「下载视频」后再次抓取把 `local_path` 覆盖成空
+- **编辑档案标签控件收口为单行下拉**：36px 单行触发器（前 3 个胶囊 + `+N` 溢出徽章）+ 悬浮 Popover（别名搜索、可见已选数、清空按钮、5+6 分组折叠、R18 组头徽章），不再撑高表单；详情页与主页卡片统一渲染语义标签，不再区分「规范标签 / Steam 玩法标签」
+- **跨源覆盖判断支持插件数据源**：`main_source` 对插件 provider / 子源返回其主 provider id；打开元数据弹窗时目录名识别新增插件 `id_patterns` / `url_patterns` 动态匹配
 
 ---
 

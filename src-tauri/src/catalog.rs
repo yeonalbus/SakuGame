@@ -7,7 +7,7 @@
 //! 本模块只提供「读 + 校验 + 归一化」，不承担任何抓取逻辑。
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use serde::Deserialize;
 
@@ -63,10 +63,21 @@ pub struct Genre {
     /// 可检索别名（原名 / 合规名 / 日文 / 英文 + 按 `/`·`・` 拆分的子串）
     #[serde(default)]
     pub aliases: Vec<String>,
+    /// 词条来源插件 id（`None` = 公开本体词表；v0.4.0 插件引擎合并时写入）
+    #[serde(default)]
+    pub plugin: Option<String>,
 }
 
 fn default_scope() -> String {
     "core".to_string()
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GroupsDef {
+    #[serde(default)]
+    core: Vec<String>,
+    #[serde(default)]
+    r18: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,14 +85,21 @@ struct CatalogFile {
     age_categories: Vec<AgeCategory>,
     work_types: Vec<WorkType>,
     genres: Vec<Genre>,
+    #[serde(default)]
+    groups: GroupsDef,
 }
 
-/// 已索引的规范词表。
+/// 已索引的规范词表（core ∪ 运行时插件词表）。
+#[derive(Clone)]
 pub struct Catalog {
     pub age_categories: Vec<AgeCategory>,
     pub work_types: Vec<WorkType>,
     pub genres: Vec<Genre>,
-    /// 8 大类官方顺序
+    /// 公开 5 大组顺序（词表 JSON 的 `groups.core`）
+    pub core_groups: Vec<String>,
+    /// R18 6 组顺序（词表 JSON 的 `groups.r18`）
+    pub r18_groups: Vec<String>,
+    /// 语义分组出现顺序（公开 5 大组在前、R18 6 组在后；插件追加组排末尾）
     category_order: Vec<String>,
     by_id: HashMap<String, usize>,
     by_alias: HashMap<String, usize>,
@@ -99,10 +117,27 @@ fn normalize_key(raw: &str) -> String {
 impl Catalog {
     fn from_json(raw: &str) -> Result<Self, serde_json::Error> {
         let file: CatalogFile = serde_json::from_str(raw)?;
+        Ok(Self::build(
+            file.age_categories,
+            file.work_types,
+            file.genres,
+            file.groups.core,
+            file.groups.r18,
+        ))
+    }
+
+    /// 用给定词条重建全部索引（自包含构造，插件引擎合并词表时复用）。
+    fn build(
+        age_categories: Vec<AgeCategory>,
+        work_types: Vec<WorkType>,
+        genres: Vec<Genre>,
+        core_groups: Vec<String>,
+        r18_groups: Vec<String>,
+    ) -> Self {
         let mut category_order: Vec<String> = Vec::new();
-        let mut by_id = HashMap::with_capacity(file.genres.len());
-        let mut by_alias: HashMap<String, usize> = HashMap::with_capacity(file.genres.len() * 4);
-        for (idx, genre) in file.genres.iter().enumerate() {
+        let mut by_id = HashMap::with_capacity(genres.len());
+        let mut by_alias: HashMap<String, usize> = HashMap::with_capacity(genres.len() * 4);
+        for (idx, genre) in genres.iter().enumerate() {
             if !category_order.iter().any(|c| c == &genre.category) {
                 category_order.push(genre.category.clone());
             }
@@ -123,14 +158,29 @@ impl Catalog {
                 by_alias.entry(key).or_insert(idx);
             }
         }
-        Ok(Catalog {
-            age_categories: file.age_categories,
-            work_types: file.work_types,
-            genres: file.genres,
+        Catalog {
+            age_categories,
+            work_types,
+            genres,
+            core_groups,
+            r18_groups,
             category_order,
             by_id,
             by_alias,
-        })
+        }
+    }
+
+    /// 合并插件追加词条后的新词表（core 词条保持在前，插件词条追加在后）。
+    pub fn with_extra_genres(&self, extra: Vec<Genre>) -> Catalog {
+        let mut genres = self.genres.clone();
+        genres.extend(extra);
+        Catalog::build(
+            self.age_categories.clone(),
+            self.work_types.clone(),
+            genres,
+            self.core_groups.clone(),
+            self.r18_groups.clone(),
+        )
     }
 
     /// 语义分组在词表中首次出现的顺序（公开 5 大组在前、R18 6 组在后；`extra` 词条归入 `extra` 组名）。
@@ -269,12 +319,30 @@ impl Catalog {
     }
 }
 
-/// 进程级只读词表单例（首次访问时解析内嵌 JSON，之后零开销）。
-pub fn catalog() -> &'static Catalog {
-    static CATALOG: OnceLock<Catalog> = OnceLock::new();
-    CATALOG.get_or_init(|| {
-        Catalog::from_json(CATALOG_JSON).expect("内置 dlsite_catalog.json 解析失败（词表文件损坏）")
+/// 进程级只读 core 词表单例（编译期内嵌，首次访问时解析，之后零开销）。
+pub fn core_catalog() -> &'static Arc<Catalog> {
+    static CORE: OnceLock<Arc<Catalog>> = OnceLock::new();
+    CORE.get_or_init(|| {
+        Arc::new(Catalog::from_json(CATALOG_JSON).expect("内置 dlsite_catalog.json 解析失败（词表文件损坏）"))
     })
+}
+
+/// 当前激活词表（core ∪ 已启用插件词表）；尚未被插件引擎初始化时等同 core（规格 §2.1.1-2）。
+pub fn catalog() -> Arc<Catalog> {
+    ACTIVE
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .unwrap_or_else(|| core_catalog().clone())
+}
+
+static ACTIVE: RwLock<Option<Arc<Catalog>>> = RwLock::new(None);
+
+/// 插件引擎在启动 / 启停 / 重新扫描后替换激活词表（规格 §2.1.1-2）。
+pub fn set_active_catalog(catalog: Catalog) {
+    if let Ok(mut guard) = ACTIVE.write() {
+        *guard = Some(Arc::new(catalog));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -317,16 +385,6 @@ pub struct TagMappings {
     pub steam: HashMap<String, TagMappingEntry>,
 }
 
-impl TagMappings {
-    fn table(&self, source: PlatformSource) -> &HashMap<String, TagMappingEntry> {
-        match source {
-            PlatformSource::FanzaDl => &self.fanza_dl,
-            PlatformSource::FanzaMono => &self.fanza_mono,
-            PlatformSource::Steam => &self.steam,
-        }
-    }
-}
-
 /// 进程级只读映射表单例。
 pub fn tag_mappings() -> &'static TagMappings {
     static MAPPINGS: OnceLock<TagMappings> = OnceLock::new();
@@ -345,13 +403,24 @@ pub struct MergedTags {
 /// 按映射表把平台原始标签（`(source_id, 展示名)`）归并为 `tags` / `raw_tags`（规格 L3.4）。
 ///
 /// - 未收录的 source_id 视同 `targets: []`（进 raw_tags，保守兜底）；
-/// - `targets` 中的 `genre_id` 若不在 408 项词表内也会被丢弃（防映射表污染）。
+/// - `targets` 中的词条若不在当前激活词表内会被丢弃（防映射表污染）。
 pub fn merge_platform_tags(source: PlatformSource, items: &[(String, String)]) -> MergedTags {
+    merge_platform_tags_by_key(source.as_str(), items)
+}
+
+/// 以字符串键合并（v0.4.0：内置源 `fanza_dl` / `fanza_mono` / `steam`，
+/// 或插件 `providers[].id` / `sub_sources[].id`，见规格 §3.2）。
+pub fn merge_platform_tags_by_key(source_key: &str, items: &[(String, String)]) -> MergedTags {
     let catalog = catalog();
-    let table = tag_mappings().table(source);
+    let dynamic = dynamic_mappings()
+        .read()
+        .ok()
+        .and_then(|guard| guard.get(source_key).cloned());
+    let table: Option<&HashMap<String, TagMappingEntry>> =
+        dynamic.as_ref().or_else(|| static_mapping_table(source_key));
     let mut merged = MergedTags::default();
     for (source_id, raw) in items {
-        let entry = table.get(source_id);
+        let entry = table.and_then(|t| t.get(source_id));
         let Some(entry) = entry else {
             // 未收录：保留平台原始展示名（去重）
             let name = raw.trim();
@@ -381,6 +450,54 @@ pub fn merge_platform_tags(source: PlatformSource, items: &[(String, String)]) -
         }
     }
     merged
+}
+
+fn static_mapping_table(key: &str) -> Option<&'static HashMap<String, TagMappingEntry>> {
+    let table = tag_mappings();
+    match key {
+        "fanza_dl" => Some(&table.fanza_dl),
+        "fanza_mono" => Some(&table.fanza_mono),
+        "steam" => Some(&table.steam),
+        _ => None,
+    }
+}
+
+fn dynamic_mappings() -> &'static RwLock<HashMap<String, HashMap<String, TagMappingEntry>>> {
+    static DYNAMIC: OnceLock<RwLock<HashMap<String, HashMap<String, TagMappingEntry>>>> =
+        OnceLock::new();
+    DYNAMIC.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// 插件引擎在扫描后写入动态映射表（按 provider / sub_source id 建键，规格 §3.2）。
+pub fn set_dynamic_mappings(table: HashMap<String, HashMap<String, TagMappingEntry>>) {
+    if let Ok(mut guard) = dynamic_mappings().write() {
+        *guard = table;
+    }
+}
+
+/// 按映射表把原始 `source_id` 解析为词表目标（过滤不在当前激活词表的项）。
+///
+/// 供插件 `fetch` 的 `tags`（可能是原始 `source_tag_ids`，也可能是已映射 id）归一化使用，
+/// 规格 §3.3「若插件返回的是原始 source_tag_ids 或已映射 tags 均兼容」。
+pub fn mapped_targets(source_key: &str, source_id: &str) -> Vec<String> {
+    let dynamic = dynamic_mappings()
+        .read()
+        .ok()
+        .and_then(|guard| guard.get(source_key).cloned());
+    let entry = dynamic
+        .as_ref()
+        .and_then(|t| t.get(source_id).cloned())
+        .or_else(|| static_mapping_table(source_key).and_then(|t| t.get(source_id).cloned()));
+    let catalog = catalog();
+    entry
+        .and_then(|e| e.targets)
+        .map(|targets| {
+            targets
+                .into_iter()
+                .filter(|t| catalog.genre(t).is_some())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// DLsite 自身抓取：`genres[].id` 补零至 3 位、校验词表存在性、去重（`raw_tags` 恒为空）。
@@ -700,7 +817,8 @@ mod tests {
         assert_eq!(steam_age_category(&[], &[]), "全年龄");
         assert_eq!(steam_age_category(&[5], &[]), "全年龄");
         // 返回值必须与词表 3 项一致（规格 L3.3）
-        let names: Vec<&str> = catalog().age_categories.iter().map(|a| a.name.as_str()).collect();
+        let cat = catalog();
+        let names: Vec<&str> = cat.age_categories.iter().map(|a| a.name.as_str()).collect();
         for v in [
             steam_age_category(&[3], &[]),
             steam_age_category(&[1], &[]),
