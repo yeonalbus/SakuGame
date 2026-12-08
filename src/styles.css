@@ -89,6 +89,23 @@ input:not([type="radio"]):not([type="checkbox"]):focus {
   border-color: var(--accent-dim);
 }
 
+/* 下拉框与文本框同款外观（v0.4.0：作品类型改为规范 25 选 1 下拉） */
+select {
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  outline: none;
+  width: 100%;
+}
+
+select:focus {
+  border-color: var(--accent-dim);
+}
+
 input[type="radio"],
 input[type="checkbox"] {
   width: 14px;
@@ -3554,6 +3571,7 @@ button.xs {
 
 .earc-ver-switch select {
   max-width: 460px;
+  width: auto;
   font-weight: 600;
 }
 
@@ -4160,6 +4178,122 @@ button.xs {
   flex: 1;
   width: auto;
   font-size: 12px;
+}
+
+/* ---- v0.4.0：有限集编辑（年龄分级单选 / 官方标签面板） ---- */
+
+.earc-seg-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.earc-seg {
+  font-size: 12px;
+  padding: 4px 12px;
+  border-radius: 7px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.earc-seg:hover {
+  border-color: var(--accent-dim);
+  background: var(--bg);
+}
+
+.earc-seg.active {
+  background: var(--bg-active);
+  border-color: var(--accent);
+}
+
+.earc-tag-panel {
+  margin-top: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  max-height: 268px;
+  overflow-y: auto;
+}
+
+.earc-tag-search {
+  display: flex;
+  gap: 6px;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  z-index: 1;
+}
+
+.earc-tag-search input {
+  flex: 1;
+  min-width: 0;
+}
+
+.earc-tag-group + .earc-tag-group {
+  border-top: 1px solid var(--border);
+}
+
+.earc-tag-group-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+}
+
+.earc-tag-group-head:hover {
+  background: var(--bg-elev);
+  border-color: transparent;
+}
+
+.earc-tag-group-head .gcount {
+  color: var(--text-faint);
+}
+
+.earc-tag-group-head .gpicked {
+  margin-left: auto;
+  color: var(--accent);
+}
+
+.earc-tag-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 10px 10px;
+}
+
+.earc-tag-chip {
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.earc-tag-chip:hover {
+  border-color: var(--accent-dim);
+  background: var(--bg-elev);
+}
+
+.earc-tag-chip.on {
+  background: var(--bg-active);
+  border-color: var(--accent);
+}
+
+.earc-tag-empty {
+  padding: 10px;
+  font-size: 12px;
+  color: var(--text-faint);
 }
 
 /* ---- 详情与日志：子页签 ---- */

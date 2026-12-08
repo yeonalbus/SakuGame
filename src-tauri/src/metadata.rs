@@ -1518,6 +1518,25 @@ pub fn apply_manual_patch(
         return Err(AppError::InvalidInput("作品标题不能为空".into()));
     };
 
+    // v0.4.0：作品类型 / 年龄分级严格白名单校验（防前端绕过或旧数据回传污染，规格 L5）
+    let catalog = crate::catalog::catalog();
+    let work_type = trim_opt(&patch.work_type);
+    if let Some(value) = work_type.as_deref() {
+        if !catalog.is_work_type_name(value) {
+            return Err(AppError::InvalidInput(format!(
+                "作品类型「{value}」不在 DLsite 25 项规范词表内"
+            )));
+        }
+    }
+    let age_category = trim_opt(&patch.age_category);
+    if let Some(value) = age_category.as_deref() {
+        if !catalog.is_age_category(value) {
+            return Err(AppError::InvalidInput(format!(
+                "年龄分级「{value}」不在 全年龄 / R15 / R18 三项标准集内"
+            )));
+        }
+    }
+
     let existing = load_game_metadata(conn, game_id)?;
     let is_new = existing.is_none();
     let mut meta = existing.unwrap_or(GameMetadata {
@@ -1532,8 +1551,8 @@ pub fn apply_manual_patch(
     meta.game_id = game_id;
     meta.title = Some(title.clone());
     meta.workno = trim_opt(&patch.workno);
-    meta.work_type = trim_opt(&patch.work_type);
-    meta.age_category = trim_opt(&patch.age_category);
+    meta.work_type = work_type;
+    meta.age_category = age_category;
     meta.series_name = trim_opt(&patch.series_name);
     meta.maker_name = trim_opt(&patch.maker_name);
     meta.maker_id = trim_opt(&patch.maker_id);
@@ -1541,7 +1560,7 @@ pub fn apply_manual_patch(
     meta.rating = patch.rating;
     // v0.4.0：标签统一归一化为 `genre_id`（兼容前端传来的旧中文名），并丢弃词表外标签；
     // `raw_tags` 只读，保留库中现有值（规格 L5 / Phase 2）。
-    meta.tags = crate::catalog::catalog().normalize_tag_list(&trim_list(&patch.tags));
+    meta.tags = catalog.normalize_tag_list(&trim_list(&patch.tags));
     meta.creators = MetadataCreators {
         illust_by: trim_list(&patch.creators.illust_by),
         scenario_by: trim_list(&patch.creators.scenario_by),
@@ -3205,6 +3224,111 @@ mod tests {
             Ok(c.last_insert_rowid())
         })
         .unwrap()
+    }
+
+    /// v0.4.0：作品类型 / 年龄分级不在有限集内时直接拒绝（防前端绕过与旧值回传）
+    #[test]
+    fn test_apply_manual_patch_rejects_values_outside_catalog() {
+        let (db, dir) = temp_db("patch_validate");
+        let game_id = seed_game(&db);
+
+        let bad_work_type = GameMetadataPatch {
+            title: Some("X".into()),
+            work_type: Some("冒险 ADV".into()), // 旧自由手敲值，不在 25 项内
+            ..Default::default()
+        };
+        let err = db
+            .with(|c| {
+                let tx = c.unchecked_transaction()?;
+                let result = apply_manual_patch(&tx, game_id, &bad_work_type);
+                tx.commit()?;
+                Ok(result)
+            })
+            .unwrap()
+            .expect_err("非法作品类型应被拒绝");
+        assert!(matches!(err, AppError::InvalidInput(_)), "应返回 InvalidInput: {err:?}");
+
+        let bad_age = GameMetadataPatch {
+            title: Some("X".into()),
+            age_category: Some("未分级".into()), // 不在 全年龄/R15/R18 内
+            ..Default::default()
+        };
+        let err = db
+            .with(|c| {
+                let tx = c.unchecked_transaction()?;
+                let result = apply_manual_patch(&tx, game_id, &bad_age);
+                tx.commit()?;
+                Ok(result)
+            })
+            .unwrap()
+            .expect_err("非法年龄分级应被拒绝");
+        assert!(matches!(err, AppError::InvalidInput(_)), "应返回 InvalidInput: {err:?}");
+
+        // 合法值可通过
+        let ok = GameMetadataPatch {
+            title: Some("X".into()),
+            work_type: Some("角色扮演".into()),
+            age_category: Some("R18".into()),
+            ..Default::default()
+        };
+        let meta = db
+            .with(|c| {
+                let tx = c.unchecked_transaction()?;
+                let m = apply_manual_patch(&tx, game_id, &ok)?;
+                tx.commit()?;
+                Ok(m)
+            })
+            .unwrap();
+        assert_eq!(meta.work_type.as_deref(), Some("角色扮演"));
+        assert_eq!(meta.age_category.as_deref(), Some("R18"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v0.4.0：标签白名单过滤 + `raw_tags` 只读保留
+    #[test]
+    fn test_apply_manual_patch_filters_tags_and_keeps_raw_tags() {
+        let (db, dir) = temp_db("patch_tags_guard");
+        let game_id = seed_game(&db);
+
+        db.with(|c| {
+            save_game_metadata(
+                c,
+                &GameMetadata {
+                    game_id,
+                    source: "steam".into(),
+                    title: Some("T".into()),
+                    tags: vec!["326".into()],
+                    raw_tags: vec!["回合制战斗".into(), "类 Rogue".into()],
+                    updated_at: Db::now(),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+
+        let patch = GameMetadataPatch {
+            title: Some("T".into()),
+            // 合法 id / 非法 id / 合规别名 / 脏标签混在一起
+            tags: vec!["326".into(), "999".into(), "精神支配".into(), "脏标签".into()],
+            ..Default::default()
+        };
+        let meta = db
+            .with(|c| {
+                let tx = c.unchecked_transaction()?;
+                let m = apply_manual_patch(&tx, game_id, &patch)?;
+                tx.commit()?;
+                Ok(m)
+            })
+            .unwrap();
+        assert_eq!(meta.tags, vec!["326"], "非法 id / 别名应归一化或丢弃");
+        assert_eq!(
+            meta.raw_tags,
+            vec!["回合制战斗".to_string(), "类 Rogue".to_string()],
+            "raw_tags 只读，编辑保存时保留库中值"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

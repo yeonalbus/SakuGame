@@ -4,6 +4,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, errorText, formatBytes } from "../api";
 import { askConfirm } from "../confirm";
+import catalog from "../../shared/catalog/dlsite_catalog.json";
 import type {
   AlterSummary,
   ExecutableRow,
@@ -190,6 +191,119 @@ const launchSelItem = computed(() => {
 });
 
 // ---------------------------------------------------------------------------
+// v0.4.0：DLsite 规范有限集（与 Rust 侧 include_str! 共用同一份 JSON）
+// ---------------------------------------------------------------------------
+
+interface GenreMeta {
+  id: string;
+  name: string;
+  category: string;
+  extra: boolean;
+  aliases: string[];
+}
+
+const AGE_OPTIONS: string[] = (catalog.age_categories as { name: string }[]).map((a) => a.name);
+const AGE_OPTION_SET = new Set(AGE_OPTIONS);
+
+const WORK_TYPES = (catalog.work_types as { code: string; name: string; is_game: boolean }[]).map(
+  (w) => ({ code: w.code, name: w.name, isGame: w.is_game }),
+);
+const WORK_TYPE_NAMES = new Set(WORK_TYPES.map((w) => w.name));
+const GAME_WORK_TYPES = WORK_TYPES.filter((w) => w.isGame);
+const OTHER_WORK_TYPES = WORK_TYPES.filter((w) => !w.isGame);
+
+const GENRES: GenreMeta[] = (
+  catalog.genres as {
+    id: string;
+    name: string;
+    category: string;
+    is_extra_zone: boolean;
+    aliases: string[];
+  }[]
+).map((g) => ({
+  id: g.id,
+  name: g.name,
+  category: g.category,
+  extra: g.is_extra_zone,
+  aliases: g.aliases ?? [],
+}));
+const GENRE_NAME = new Map(GENRES.map((g) => [g.id, g.name]));
+
+/** 官方 8 大类顺序（词表本身已按此顺序排列） */
+const GENRE_CATEGORIES: string[] = [];
+for (const g of GENRES) {
+  if (!g.extra && !GENRE_CATEGORIES.includes(g.category)) GENRE_CATEGORIES.push(g.category);
+}
+const EXTRA_GROUP_LABEL = "girls / bl 专属";
+const GENRE_GROUPS = GENRE_CATEGORIES.map((cat) => ({
+  key: cat,
+  label: cat,
+  items: GENRES.filter((g) => !g.extra && g.category === cat),
+}));
+const EXTRA_ITEMS = GENRES.filter((g) => g.extra);
+
+const tagSearch = ref("");
+/** 分组折叠态：默认全部折叠，搜索时强制展开命中组 */
+const groupOpen = ref<Record<string, boolean>>({});
+
+const searchHits = computed<Set<string> | null>(() => {
+  const q = tagSearch.value.trim().toLowerCase();
+  if (!q) return null;
+  const hit = new Set<string>();
+  for (const g of GENRES) {
+    if (g.name.toLowerCase().includes(q) || g.aliases.some((a) => a.toLowerCase().includes(q))) {
+      hit.add(g.id);
+    }
+  }
+  return hit;
+});
+
+const tagGroups = computed(() => {
+  const hits = searchHits.value;
+  if (hits) {
+    return [
+      {
+        key: "search",
+        label: `搜索结果（${hits.size}）`,
+        items: GENRES.filter((g) => hits.has(g.id)),
+        forcedOpen: true,
+      },
+    ];
+  }
+  return [
+    ...GENRE_GROUPS.map((g) => ({ ...g, forcedOpen: false })),
+    { key: "extra", label: EXTRA_GROUP_LABEL, items: EXTRA_ITEMS, forcedOpen: false },
+  ];
+});
+
+function isGroupOpen(key: string, forced: boolean): boolean {
+  return forced || Boolean(groupOpen.value[key]);
+}
+
+function toggleGroup(key: string) {
+  groupOpen.value = { ...groupOpen.value, [key]: !groupOpen.value[key] };
+}
+
+function pickedCount(items: GenreMeta[]): number {
+  return items.filter((g) => metaDraft.value.tags.includes(g.id)).length;
+}
+
+const selectedTags = computed(() =>
+  metaDraft.value.tags.map((id) => ({ id, name: GENRE_NAME.get(id) ?? id })),
+);
+
+function toggleTag(id: string) {
+  const tags = metaDraft.value.tags;
+  const idx = tags.indexOf(id);
+  if (idx >= 0) tags.splice(idx, 1);
+  else tags.push(id);
+}
+
+function setAgeCategory(value: string) {
+  metaDraft.value.ageCategory = value;
+}
+
+// ---------------------------------------------------------------------------
 // 元数据表单
 // ---------------------------------------------------------------------------
 
@@ -227,14 +341,16 @@ function buildMetaForm(): MetaForm {
   }
   base.workno = m.workno ?? props.detail.game_code ?? "";
   base.title = m.title ?? props.detail.display_name;
-  base.workType = m.work_type ?? "";
-  base.ageCategory = m.age_category ?? "";
+  // v0.4.0：作品类型 / 年龄分级严格约束在有限集内，历史非法值（自由手敲）直接置空待重选
+  base.workType = m.work_type && WORK_TYPE_NAMES.has(m.work_type) ? m.work_type : "";
+  base.ageCategory = m.age_category && AGE_OPTION_SET.has(m.age_category) ? m.age_category : "";
   base.seriesName = m.series_name ?? "";
   base.makerName = m.maker_name ?? "";
   base.makerId = m.maker_id ?? "";
   base.releaseDate = m.release_date ?? "";
   base.rating = m.rating === null || m.rating === undefined ? "" : String(m.rating);
-  base.tags = [...m.tags];
+  // 标签只保留词表内合法 genre_id（迁移后的库正常；异常脏值静默过滤）
+  base.tags = m.tags.filter((id) => GENRE_NAME.has(id));
   base.illust = m.creators.illust_by.join(" / ");
   base.scenario = m.creators.scenario_by.join(" / ");
   base.voice = m.creators.voice_by.join(" / ");
@@ -274,15 +390,6 @@ function splitList(text: string): string[] {
     .split("/")
     .map((s) => s.trim())
     .filter(Boolean);
-}
-
-function onTagEnter(e: KeyboardEvent) {
-  const el = e.target as HTMLInputElement;
-  const value = el.value.trim();
-  if (value && !metaDraft.value.tags.includes(value)) {
-    metaDraft.value.tags.push(value);
-  }
-  el.value = "";
 }
 
 function removeTag(index: number) {
@@ -1494,40 +1601,91 @@ async function requestClose() {
             </div>
 
             <div>
-              <label class="earc-label">作品类型</label>
-              <input v-model="metaDraft.workType" placeholder="例如 角色扮演 / 冒险 ADV" />
+              <label class="earc-label">
+                <span>作品类型</span>
+                <span class="earc-label-sub">DLsite 规范 25 选 1</span>
+              </label>
+              <select v-model="metaDraft.workType">
+                <option value="">未设置</option>
+                <optgroup label="游戏">
+                  <option v-for="w in GAME_WORK_TYPES" :key="w.code" :value="w.name">{{ w.name }}</option>
+                </optgroup>
+                <optgroup label="其他分类">
+                  <option v-for="w in OTHER_WORK_TYPES" :key="w.code" :value="w.name">{{ w.name }}</option>
+                </optgroup>
+              </select>
             </div>
             <div>
               <label class="earc-label">
                 <span>官方标签</span>
-                <span class="earc-label-sub">回车添加</span>
+                <span class="earc-label-sub">官方 8 大类规范词 · 已选 {{ selectedTags.length }}</span>
               </label>
               <div class="earc-tag-editor">
-                <span v-for="(t, i) in metaDraft.tags" :key="t" class="earc-tag-pill">
-                  {{ t }}
+                <span v-if="selectedTags.length === 0" class="faint" style="font-size: 12px;">未选择标签</span>
+                <span v-for="(t, i) in selectedTags" :key="t.id" class="earc-tag-pill">
+                  {{ t.name }}
                   <button title="移除" @click="removeTag(i)">×</button>
                 </span>
-                <input
-                  class="earc-tag-input"
-                  placeholder="+ 输入标签回车"
-                  @keydown.enter.prevent="onTagEnter"
-                />
+              </div>
+              <div class="earc-tag-panel">
+                <div class="earc-tag-search">
+                  <input v-model="tagSearch" placeholder="搜索标签名 / 别名（如 洗脑、精神支配、洗脳）" />
+                </div>
+                <div v-for="grp in tagGroups" :key="grp.key" class="earc-tag-group">
+                  <button
+                    type="button"
+                    class="earc-tag-group-head"
+                    @click="toggleGroup(grp.key)"
+                  >
+                    <span>{{ isGroupOpen(grp.key, grp.forcedOpen) ? "▾" : "▸" }} {{ grp.label }}</span>
+                    <span class="gcount">（{{ grp.items.length }}）</span>
+                    <span v-if="pickedCount(grp.items) > 0" class="gpicked">已选 {{ pickedCount(grp.items) }}</span>
+                  </button>
+                  <div v-if="isGroupOpen(grp.key, grp.forcedOpen)" class="earc-tag-grid">
+                    <button
+                      v-for="g in grp.items"
+                      :key="g.id"
+                      type="button"
+                      class="earc-tag-chip"
+                      :class="{ on: metaDraft.tags.includes(g.id) }"
+                      :title="`ID ${g.id}`"
+                      @click="toggleTag(g.id)"
+                    >
+                      {{ g.name }}
+                    </button>
+                  </div>
+                </div>
+                <div v-if="tagGroups[0] && tagGroups[0].items.length === 0" class="earc-tag-empty">
+                  没有匹配的官方标签，请换关键词
+                </div>
               </div>
             </div>
 
             <div>
-              <label class="earc-label">年龄分级</label>
-              <input
-                v-model="metaDraft.ageCategory"
-                list="earc-age-options"
-                placeholder="如 R18 / 全年龄（可直接输入）"
-              />
-              <datalist id="earc-age-options">
-                <option value="R18" />
-                <option value="R15" />
-                <option value="全年龄" />
-                <option value="未分级" />
-              </datalist>
+              <label class="earc-label">
+                <span>年龄分级</span>
+                <span class="earc-label-sub">严格 3 选 1</span>
+              </label>
+              <div class="earc-seg-row">
+                <button
+                  v-for="opt in AGE_OPTIONS"
+                  :key="opt"
+                  type="button"
+                  class="earc-seg"
+                  :class="{ active: metaDraft.ageCategory === opt }"
+                  @click="setAgeCategory(opt)"
+                >
+                  {{ opt }}
+                </button>
+                <button
+                  type="button"
+                  class="earc-seg"
+                  :class="{ active: !metaDraft.ageCategory }"
+                  @click="setAgeCategory('')"
+                >
+                  未设置
+                </button>
+              </div>
             </div>
             <div>
               <label class="earc-label">所属系列名</label>
