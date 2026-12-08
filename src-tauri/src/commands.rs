@@ -1433,9 +1433,11 @@ fn run_single_scan(
 
 fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRow> {
     let tags_json: Option<String> = r.get(13)?;
-    let meta_tags: Vec<String> = tags_json
+    let tag_ids: Vec<String> = tags_json
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
+    // v0.4.0：库里存的是 DLsite `genre_id`，主页卡片直出中文原名（GameCard.vue 零改动）
+    let meta_tags = crate::catalog::catalog().display_tag_list(&tag_ids);
     Ok(GameRow {
         id: r.get(0)?,
         repository_id: r.get(1)?,

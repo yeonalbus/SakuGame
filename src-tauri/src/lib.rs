@@ -2,6 +2,7 @@
 pub mod alter;
 pub mod anchor;
 pub mod cache;
+pub mod catalog;
 pub mod commands;
 pub mod db;
 pub mod error;

@@ -12,6 +12,7 @@ import {
   onTransferState,
 } from "../api";
 import { askConfirm } from "../confirm";
+import catalog from "../../shared/catalog/dlsite_catalog.json";
 import EditArchiveDialog from "../components/EditArchiveDialog.vue";
 import MetadataDialog from "../components/MetadataDialog.vue";
 import WritebackDialog from "../components/WritebackDialog.vue";
@@ -72,6 +73,19 @@ type LightboxItem =
 
 const meta = computed(() => detail.value?.metadata ?? null);
 const hasMetadata = computed(() => Boolean(meta.value));
+
+// v0.4.0：DLsite 规范词表（与 Rust 侧 include_str! 共用同一份 JSON）
+const genreNames = new Map<string, string>(
+  (catalog.genres as { id: string; name: string }[]).map((g) => [g.id, g.name]),
+);
+
+/** 库里 tags 统一存 DLsite `genre_id`，展示时渲染为中文原名（未知 id 原样兜底） */
+const displayTags = computed(() =>
+  (meta.value?.tags ?? []).map((id) => genreNames.get(id) ?? id),
+);
+
+/** 平台原始标签（只读；Steam / FANZA 未命中 DLsite 词表的玩法词） */
+const rawTags = computed(() => meta.value?.raw_tags ?? []);
 const lightboxItems = computed<LightboxItem[]>(() => {
   const items: LightboxItem[] = [];
   const m = meta.value;
@@ -828,10 +842,18 @@ onUnmounted(() => {
               </span>
             </div>
             <div class="gdet-tag-list">
-              <span v-if="!meta || meta.tags.length === 0" class="gdet-tag-pill is-empty">未知/暂无</span>
-              <span v-for="(t, i) in meta?.tags ?? []" v-else :key="i" class="gdet-tag-pill">{{ t }}</span>
+              <span v-if="displayTags.length === 0" class="gdet-tag-pill is-empty">未知/暂无</span>
+              <span v-for="(t, i) in displayTags" v-else :key="i" class="gdet-tag-pill">{{ t }}</span>
             </div>
           </div>
+
+          <!-- v0.4.0：平台原始标签（只读，默认折叠；不混入主页卡片与全局筛选池） -->
+          <details v-if="rawTags.length > 0" class="gdet-raw-tags">
+            <summary class="gdet-raw-tags-summary">平台原始标签（只读）· {{ rawTags.length }}</summary>
+            <div class="gdet-tag-list gdet-raw-tags-list">
+              <span v-for="(t, i) in rawTags" :key="i" class="gdet-tag-pill">{{ t }}</span>
+            </div>
+          </details>
 
           <div class="gdet-tier-secondary">
             <template v-if="meta?.maker_name || meta?.series_name">

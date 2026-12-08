@@ -371,7 +371,10 @@ export interface GameMetadata {
   maker_id: string | null;
   release_date: string | null;
   rating: number | null;
+  /** DLsite `genre_id` 数组（如 "326"），展示时经词表渲染为中文原名 */
   tags: string[];
+  /** 平台原始标签（只读；Steam / FANZA 未命中 DLsite 词表的玩法词），不进编辑补丁 */
+  raw_tags: string[];
   creators: MetadataCreators;
   details: MetadataDetailSection[];
   changelog: MetadataChangelogItem[];

@@ -1253,11 +1253,20 @@ fn scrape_dlsite_work(
         .get("work_name")
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string());
+    // v0.4.0：作品类型优先取短码查规范词表（`work_type_string` 多语言字串易漂移，规格 L3.3）
+    let catalog = crate::catalog::catalog();
     let work_type = prod
-        .get("work_type_string")
+        .get("work_type")
         .and_then(|v| v.as_str())
-        .or_else(|| prod.get("work_type").and_then(|v| v.as_str()))
-        .map(|s| s.trim().to_string());
+        .and_then(|code| catalog.work_type_name(code))
+        .map(str::to_string)
+        .or_else(|| {
+            prod.get("work_type_string")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| catalog.is_work_type_name(s))
+                .map(str::to_string)
+        });
     let age_category = prod.get("age_category").and_then(|v| v.as_i64()).map(|n| {
         match n {
             1 => "全年龄".to_string(),
@@ -1299,11 +1308,22 @@ fn scrape_dlsite_work(
         .get("genres")
         .and_then(|v| v.as_array())
         .map(|arr| {
-            arr.iter()
-                .filter_map(|g| g.get("name").and_then(|n| n.as_str()))
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
+            // v0.4.0：统一落 DLsite `genre_id`（补零至 3 位），并校验词表存在性；
+            // 不在 408 项词表内的 ID 直接丢弃，守住有限集不膨胀底线（规格 L3.4-2）。
+            let mut out: Vec<String> = Vec::new();
+            for genre in arr {
+                let Some(id) = genre.get("id").and_then(|v| v.as_i64()) else {
+                    continue;
+                };
+                let gid = format!("{id:03}");
+                if catalog.genre(&gid).is_none() {
+                    continue;
+                }
+                if !out.iter().any(|x| x == &gid) {
+                    out.push(gid);
+                }
+            }
+            out
         })
         .unwrap_or_default();
 
@@ -1344,6 +1364,7 @@ fn scrape_dlsite_work(
         release_date,
         rating,
         tags,
+        raw_tags: Vec::new(),
         creators: parse_creators(&prod),
         details,
         changelog,
@@ -1365,17 +1386,18 @@ pub fn load_game_metadata(conn: &Connection, game_id: i64) -> AppResult<Option<G
     let row = conn
         .query_row(
             "SELECT source, workno, title, work_type, age_category, series_name, maker_name, maker_id,
-                    release_date, rating, tags_json, creators_json, details_json, changelog_json,
+                    release_date, rating, tags_json, raw_tags_json, creators_json, details_json, changelog_json,
                     cover_url, cover_local, thumb_url, thumb_local, samples_json, videos_json, updated_at
              FROM game_metadata WHERE game_id=?1",
             params![game_id],
             |r| {
                 let tags_s: String = r.get(10)?;
-                let creators_s: String = r.get(11)?;
-                let details_s: String = r.get(12)?;
-                let changelog_s: String = r.get(13)?;
-                let samples_s: String = r.get(18)?;
-                let videos_s: String = r.get(19)?;
+                let raw_tags_s: String = r.get(11)?;
+                let creators_s: String = r.get(12)?;
+                let details_s: String = r.get(13)?;
+                let changelog_s: String = r.get(14)?;
+                let samples_s: String = r.get(19)?;
+                let videos_s: String = r.get(20)?;
                 Ok(GameMetadata {
                     game_id,
                     source: r.get(0)?,
@@ -1389,16 +1411,17 @@ pub fn load_game_metadata(conn: &Connection, game_id: i64) -> AppResult<Option<G
                     release_date: r.get(8)?,
                     rating: r.get(9)?,
                     tags: serde_json::from_str(&tags_s).unwrap_or_default(),
+                    raw_tags: serde_json::from_str(&raw_tags_s).unwrap_or_default(),
                     creators: serde_json::from_str(&creators_s).unwrap_or_default(),
                     details: serde_json::from_str(&details_s).unwrap_or_default(),
                     changelog: serde_json::from_str(&changelog_s).unwrap_or_default(),
-                    cover_url: r.get(14)?,
-                    cover_local: r.get(15)?,
-                    thumb_url: r.get(16)?,
-                    thumb_local: r.get(17)?,
+                    cover_url: r.get(15)?,
+                    cover_local: r.get(16)?,
+                    thumb_url: r.get(17)?,
+                    thumb_local: r.get(18)?,
                     samples: serde_json::from_str(&samples_s).unwrap_or_default(),
                     videos: serde_json::from_str(&videos_s).unwrap_or_default(),
-                    updated_at: r.get(20)?,
+                    updated_at: r.get(21)?,
                 })
             },
         )
@@ -1410,9 +1433,9 @@ pub fn save_game_metadata(conn: &Connection, meta: &GameMetadata) -> AppResult<(
     conn.execute(
         "INSERT OR REPLACE INTO game_metadata(
             game_id, source, workno, title, work_type, age_category, series_name, maker_name, maker_id,
-            release_date, rating, tags_json, creators_json, details_json, changelog_json,
+            release_date, rating, tags_json, raw_tags_json, creators_json, details_json, changelog_json,
             cover_url, cover_local, thumb_url, thumb_local, samples_json, videos_json, updated_at
-         ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
+         ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
         params![
             meta.game_id,
             meta.source,
@@ -1426,6 +1449,7 @@ pub fn save_game_metadata(conn: &Connection, meta: &GameMetadata) -> AppResult<(
             meta.release_date,
             meta.rating,
             serde_json::to_string(&meta.tags).unwrap_or_else(|_| "[]".into()),
+            serde_json::to_string(&meta.raw_tags).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&meta.creators).unwrap_or_else(|_| "{}".into()),
             serde_json::to_string(&meta.details).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&meta.changelog).unwrap_or_else(|_| "[]".into()),
@@ -1515,7 +1539,9 @@ pub fn apply_manual_patch(
     meta.maker_id = trim_opt(&patch.maker_id);
     meta.release_date = trim_opt(&patch.release_date);
     meta.rating = patch.rating;
-    meta.tags = trim_list(&patch.tags);
+    // v0.4.0：标签统一归一化为 `genre_id`（兼容前端传来的旧中文名），并丢弃词表外标签；
+    // `raw_tags` 只读，保留库中现有值（规格 L5 / Phase 2）。
+    meta.tags = crate::catalog::catalog().normalize_tag_list(&trim_list(&patch.tags));
     meta.creators = MetadataCreators {
         illust_by: trim_list(&patch.creators.illust_by),
         scenario_by: trim_list(&patch.creators.scenario_by),
@@ -2456,8 +2482,9 @@ fn build_conflict_field(
             kind: "tags".into(),
             old_display: format!("{} 个标签", old.tags.len()),
             new_display: format!("{} 个标签", new.tags.len()),
-            old_tags: old.tags.clone(),
-            new_tags: new.tags.clone(),
+            // 冲突卡片展示中文原名（库里存的是 genre_id，直接展示会是 "326"）
+            old_tags: crate::catalog::catalog().display_tag_list(&old.tags),
+            new_tags: crate::catalog::catalog().display_tag_list(&new.tags),
             old_thumb: None,
             new_thumb: None,
         },
@@ -3190,7 +3217,7 @@ mod tests {
             workno: Some("RJ00000002".into()),
             work_type: Some("冒险".into()),
             age_category: Some("全年龄".into()),
-            tags: vec!["RPG".into(), " RPG ".into(), "".into()],
+            tags: vec!["326".into(), "洗脑".into(), "精神支配".into(), "".into()],
             details: vec![MetadataDetailSection {
                 heading: Some("■あらすじ".into()),
                 body: "正文".into(),
@@ -3219,8 +3246,9 @@ mod tests {
         assert_eq!(meta.source, "manual");
         assert_eq!(meta.title.as_deref(), Some("手动标题"));
         assert_eq!(meta.workno.as_deref(), Some("RJ00000002"));
-        // 空白与重复标签被规整
-        assert_eq!(meta.tags, vec!["RPG".to_string()]);
+        // v0.4.0：标签统一归一化为 DLsite genre_id（旧中文名 / 合规别名可转换，重复与空值去掉）
+        assert_eq!(meta.tags, vec!["326".to_string()]);
+        assert!(meta.raw_tags.is_empty(), "DLsite 手动补丁不带原始标签");
         assert_eq!(meta.details.len(), 1);
         assert_eq!(meta.details[0].images.len(), 1);
 

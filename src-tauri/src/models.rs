@@ -783,6 +783,11 @@ pub struct GameMetadata {
     pub rating: Option<f64>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// 平台原始标签（只读；Steam / FANZA 未命中 DLsite 词表的玩法词落这里）
+    ///
+    /// 不进 `GameMetadataPatch`：编辑档案保存时原样保留库中值。
+    #[serde(default)]
+    pub raw_tags: Vec<String>,
     #[serde(default)]
     pub creators: MetadataCreators,
     #[serde(default)]

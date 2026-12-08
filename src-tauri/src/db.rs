@@ -29,7 +29,7 @@ impl Db {
     }
 
     fn init_schema(&self) -> AppResult<()> {
-        let conn = self.conn.lock().map_err(|e| AppError::Internal(e.to_string()))?;
+        let mut conn = self.conn.lock().map_err(|e| AppError::Internal(e.to_string()))?;
 
         // v1 → v1.1：不迁移，检测到旧结构（games 无 layout 列）即清空业务表重建
         if table_exists(&conn, "games")? && !table_has_column(&conn, "games", "layout")? {
@@ -56,6 +56,16 @@ impl Db {
                 [],
             )?;
         }
+        // v7 → v8：game_metadata 追加 raw_tags_json（旧库缺列时补上；新库建表已含）
+        if table_exists(&conn, "game_metadata")?
+            && !table_has_column(&conn, "game_metadata", "raw_tags_json")?
+        {
+            conn.execute(
+                "ALTER TABLE game_metadata ADD COLUMN raw_tags_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        migrate_meta_tags_v8(&mut conn)?;
         backfill_cache_slots(&conn)?;
         backfill_v21_uuids(&conn)?;
         conn.execute(
@@ -125,7 +135,8 @@ impl Db {
 ///     追加 alter_files / mtime_baseline / writeback_packages。
 /// v6（v0.3.0）：追加 game_metadata（DLsite 在线元数据），默认初始化网络设置。
 /// v7：games 追加 missing_resolved（失效弹窗「已找回」划线标记）。
-pub const SCHEMA_VERSION: i32 = 7;
+/// v8（v0.4.0）：game_metadata 追加 raw_tags_json；存量 tags_json 一次性归一化为 DLsite genre_id。
+pub const SCHEMA_VERSION: i32 = 8;
 
 /// 仓库根级目录排除名单默认值（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）
 pub const DEFAULT_ROOT_EXCLUDED_DIRS: &str = r##"["#recycle","@eaDir","#snapshot","$RECYCLE.BIN","System Volume Information","lost+found",".Trash*",".DS_Store"]"##;
@@ -357,6 +368,7 @@ CREATE TABLE IF NOT EXISTS game_metadata (
     release_date    TEXT,
     rating          REAL,
     tags_json       TEXT    NOT NULL DEFAULT '[]',
+    raw_tags_json   TEXT    NOT NULL DEFAULT '[]',
     creators_json   TEXT    NOT NULL DEFAULT '{}',
     details_json    TEXT    NOT NULL DEFAULT '[]',
     changelog_json  TEXT    NOT NULL DEFAULT '[]',
@@ -404,10 +416,57 @@ fn table_has_column(conn: &Connection, table: &str, column: &str) -> AppResult<b
     Ok(cols.iter().any(|c| c.eq_ignore_ascii_case(column)))
 }
 
+/// v7 → v8：把 `game_metadata.tags_json` 中的中文标签 / 别名归一化为 DLsite `genre_id`。
+///
+/// `init_schema` 是列探测式幂等迁移（末尾无条件写回 `schema_version`），没有按版本号分支的钩子，
+/// 因此一次性数据迁移用 `settings.meta_tags_normalized_v8 = '1'` 作标记：标记存在时直接跳过。
+///
+/// 归一化口径（与规格 L4.1 一致）：
+/// - 已是有效 3 位 `genre_id` 且在词表内 → 保留；
+/// - 中文原名 / 合规名 / 日英别名命中词表 → 转为对应 `genre_id`；
+/// - 未命中词表的非标历史手敲标签 → 直接清理丢弃。
+fn migrate_meta_tags_v8(conn: &mut Connection) -> AppResult<()> {
+    let done = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key='meta_tags_normalized_v8'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok();
+    if done.as_deref() == Some("1") {
+        return Ok(());
+    }
+
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare("SELECT game_id, tags_json FROM game_metadata")?;
+        let iter = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        iter.filter_map(|r| r.ok()).collect()
+    };
+
+    let catalog = crate::catalog::catalog();
+    let tx = conn.transaction()?;
+    for (game_id, tags_json) in rows {
+        let items: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+        let normalized = catalog.normalize_tag_list(&items);
+        let new_json = serde_json::to_string(&normalized).unwrap_or_else(|_| "[]".into());
+        if new_json != tags_json {
+            tx.execute(
+                "UPDATE game_metadata SET tags_json=?1 WHERE game_id=?2",
+                params![new_json, game_id],
+            )?;
+        }
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO settings(key, value) VALUES('meta_tags_normalized_v8', '1')",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// v4 → v5：`transfer_tasks` 的 status CHECK 无法 ALTER，按「重命名 → 建新表 → 搬行 → 删旧表」重建。
 /// 保留历史任务行（direction 统一回填 'pull'，stage 留空）。
-fn migrate_transfer_tasks_v5(conn: &Connection) -> AppResult<()> {
-    conn.execute_batch(
+fn migrate_transfer_tasks_v5(conn: &Connection) -> AppResult<()> {    conn.execute_batch(
         "DROP INDEX IF EXISTS uq_transfer_active;
          DROP INDEX IF EXISTS idx_transfer_state;
          ALTER TABLE transfer_tasks RENAME TO _transfer_tasks_v4;",
@@ -552,7 +611,7 @@ mod tests {
         let (db, dir) = temp_db("meta");
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("7")
+            Some("8")
         );
         db.with(|c| {
             assert!(table_has_column(c, "games", "missing_resolved")?);
@@ -561,6 +620,70 @@ mod tests {
         .unwrap();
         let excluded = db.get_setting("root_excluded_dirs").unwrap().unwrap();
         assert!(excluded.contains("#recycle") && excluded.contains("@eaDir"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v7 旧库（game_metadata 无 raw_tags_json，tags_json 存中文标签）
+    /// → v8 迁移：补列、中文标签转 genre_id、非标历史标签清理、只跑一次
+    #[test]
+    fn migrate_v7_meta_tags_to_genre_ids() {
+        let dir = std::env::temp_dir().join(format!("sakugame_db_meta_v8_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v7.db");
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+                 CREATE TABLE game_metadata(
+                    game_id INTEGER PRIMARY KEY,
+                    source TEXT NOT NULL DEFAULT 'dlsite', workno TEXT, title TEXT,
+                    work_type TEXT, age_category TEXT, series_name TEXT, maker_name TEXT,
+                    maker_id TEXT, release_date TEXT, rating REAL,
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    creators_json TEXT NOT NULL DEFAULT '{}',
+                    details_json TEXT NOT NULL DEFAULT '[]',
+                    changelog_json TEXT NOT NULL DEFAULT '[]',
+                    cover_url TEXT, cover_local TEXT, thumb_url TEXT, thumb_local TEXT,
+                    samples_json TEXT NOT NULL DEFAULT '[]',
+                    videos_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at TEXT NOT NULL);
+                 INSERT INTO game_metadata(game_id,title,tags_json,updated_at) VALUES
+                    (1,'A','[\"洗脑\",\"精神支配\",\"调教\",\"凌辱\",\"某个手敲标签\"]','x'),
+                    (2,'B','[\"326\",\"140\",\"不存在的标签\"]','x'),
+                    (3,'C','[]','x');",
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        db.with(|c| {
+            assert!(table_has_column(c, "game_metadata", "raw_tags_json")?);
+            let tags = |id: i64| -> AppResult<Vec<String>> {
+                let s: String =
+                    c.query_row("SELECT tags_json FROM game_metadata WHERE game_id=?1", [id], |r| {
+                        r.get(0)
+                    })?;
+                Ok(serde_json::from_str(&s).unwrap_or_default())
+            };
+            assert_eq!(tags(1)?, vec!["326", "140", "134"], "中文名/合规名应转 genre_id 且去重");
+            assert_eq!(tags(2)?, vec!["326", "140"], "已是 id 的保留，非标标签清理");
+            assert!(tags(3)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            db.get_setting("meta_tags_normalized_v8").unwrap().as_deref(),
+            Some("1")
+        );
+
+        // 二次打开：标记已写入，不重复迁移；schema_version 已升到 8
+        let db2 = Db::open(&path).unwrap();
+        assert_eq!(
+            db2.get_setting("schema_version").unwrap().as_deref(),
+            Some("8")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
