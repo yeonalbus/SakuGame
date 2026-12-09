@@ -1941,8 +1941,10 @@ pub fn retry_transfer(state: State<'_, AppState>, task_id: i64) -> AppResult<i64
 /// v2.1 起「移出缓存」走 `start_writeback`（先检测变更组再确认）；
 /// 本命令保留给无变更组需求的强制清理，前端不再默认调用。
 #[tauri::command]
-pub fn remove_cache(state: State<'_, AppState>, version_id: i64) -> AppResult<()> {
-    cache::remove_cache(&state.db, version_id)
+pub fn remove_cache(app: AppHandle, state: State<'_, AppState>, version_id: i64) -> AppResult<()> {
+    cache::remove_cache(&state.db, version_id)?;
+    let _ = app.emit("transfer://state", Option::<TransferTaskView>::None);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

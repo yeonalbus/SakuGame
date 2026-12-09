@@ -95,8 +95,10 @@ onMounted(async () => {
   );
   unlisteners.push(
     await onTransferState((t) => {
-      // 搬运完成 / 回写收尾会改变缓存状态，刷新「缓存」范围与计数
-      if (!t || t.status === "done") void reload();
+      // 搬运完成 / 回写收尾（或 clean 后写回失败）会改变缓存状态，刷新「缓存」范围与计数
+      if (!t || t.status === "done" || (t.direction === "writeback" && t.status === "error")) {
+        void reload();
+      }
     }),
   );
 });

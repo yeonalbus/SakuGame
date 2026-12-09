@@ -402,7 +402,9 @@ fn run_writeback_task(
         emit_state(Some(app), task_view(db, task.id));
         return Ok(());
     }
-    crate::alter::run_writeback(Some(app), db, task.id)
+    crate::alter::run_writeback(Some(app), db, task.id)?;
+    emit_state(Some(app), task_view(db, task.id));
+    Ok(())
 }
 
 fn run_task(
