@@ -28,7 +28,7 @@ import type {
 } from "../types";
 
 const props = defineProps<{ gameId: number }>();
-const emit = defineEmits<{ back: []; toast: [text: string, error?: boolean] }>();
+const emit = defineEmits<{ back: []; changed: []; toast: [text: string, error?: boolean] }>();
 
 const detail = ref<GameDetail | null>(null);
 const imgFailed = ref(false);
@@ -276,13 +276,20 @@ async function openVideoExternal(url: string) {
 
 async function onMetaSaved(msg: string) {
   await load();
+  emit("changed");
   emit("toast", msg);
 }
 
 async function onArchiveSaved(msg: string) {
   editOpen.value = false;
   await load();
+  emit("changed");
   emit("toast", msg);
+}
+
+async function onArchiveRefresh() {
+  await load();
+  emit("changed");
 }
 
 let unlisten: UnlistenFn | null = null;
@@ -734,6 +741,7 @@ async function removeGame() {
   if (!ok) return;
   try {
     await api.deleteGame(detail.value.id);
+    emit("changed");
     emit("toast", "档案已删除并加入黑名单");
     emit("back");
   } catch (e) {
@@ -1181,7 +1189,7 @@ onUnmounted(() => {
     :focus-version-id="editFocusVersion"
     @close="editOpen = false"
     @saved="onArchiveSaved"
-    @refresh="load"
+    @refresh="onArchiveRefresh"
     @toast="(text, error) => emit('toast', text, error)"
   />
 

@@ -133,6 +133,7 @@ onUnmounted(() => {
         v-else-if="view === 'detail' && selectedGameId !== null"
         :game-id="selectedGameId"
         @back="navigate('home')"
+        @changed="reload"
         @toast="showToast"
       />
       <TransferView v-else-if="view === 'transfer'" @open="openGame" @toast="showToast" />

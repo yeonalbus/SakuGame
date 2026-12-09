@@ -23,11 +23,14 @@ const hasRating = computed(
 const coverSrc = computed(() => {
   const path = props.game.meta_cover_path || props.game.cover_path;
   if (!path || imgFailed.value) return null;
-  return convertFileSrc(path);
+  const base = convertFileSrc(path);
+  return props.game.updated_at
+    ? `${base}?v=${encodeURIComponent(props.game.updated_at)}`
+    : base;
 });
 
 watch(
-  () => [props.game.cover_path, props.game.meta_cover_path],
+  () => [props.game.cover_path, props.game.meta_cover_path, props.game.updated_at],
   () => {
     imgFailed.value = false;
   },
