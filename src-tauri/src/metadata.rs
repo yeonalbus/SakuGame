@@ -11,7 +11,7 @@ use regex::Regex;
 use reqwest::blocking::Client;
 use reqwest::Proxy;
 use rusqlite::{params, Connection, OptionalExtension};
-use scraper::{Html, Selector};
+use scraper::{ElementRef, Html, Node, Selector};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
@@ -502,54 +502,240 @@ fn steam_id_list(value: Option<&Value>) -> Vec<i64> {
         .collect()
 }
 
-/// Steam 长简介（HTML）→ 详情段落 + 内嵌插图 URL（图片本地化由抓取管线负责）。
+/// Steam 长简介（HTML）→ 结构化详情段落 + 内嵌插图 URL（图片本地化由抓取管线负责）。
 ///
-/// Steam `detailed_description` 为无 `<h2>` 分节约定的富文本，统一收成一节；
-/// 正文去标签、图片按出现顺序保留（`data:` 内联图丢弃）。
+/// 按 DOM 顺序遍历：
+/// - `<h1>`/`<h2>`/`<h3>`（含 Steam `<h2 class="bb_tag">`）开启新章节；
+/// - 同章节内图文交替时切出无标题续段（`heading: None`），还原原位图文混排；
+/// - 块级元素保留段落空行，`<li>` 转为 `• ` 列表；
+/// - `<img>` 与 `<video poster="...">` 提取为配图（`data:` 内联图丢弃）；
+/// - 整篇无标题时，首段兜底标题「作品介绍」。
 pub fn parse_steam_detailed_description(html: &str) -> Vec<MetadataDetailSection> {
     let trimmed = html.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
     let doc = Html::parse_fragment(trimmed);
-    let img_sel = Selector::parse("img").unwrap();
-    let images: Vec<MetadataImageAsset> = doc
-        .select(&img_sel)
-        .filter_map(|el| el.value().attr("src").or_else(|| el.value().attr("data-src")))
-        .map(|u| u.trim().to_string())
-        .filter(|u| !u.is_empty() && !u.starts_with("data:"))
-        .map(|url| MetadataImageAsset {
-            url: fix_protocol_url(&url),
-            local_path: None,
-        })
-        .collect();
-    let body = strip_html_tags(trimmed).trim().to_string();
-    if body.is_empty() && images.is_empty() {
-        return Vec::new();
-    }
-    vec![MetadataDetailSection {
-        heading: Some("作品介绍".to_string()),
-        body,
-        images,
-    }]
+    let mut builder = SteamDetailBuilder::default();
+    builder.walk_children(doc.root_element());
+    builder.finish()
 }
 
-/// 剥离 HTML 标签并规范换行（Steam 详情段落共用）。
-fn strip_html_tags(input: &str) -> String {
-    let with_newlines = input
-        .replace("<br />", "\n")
-        .replace("<br/>", "\n")
-        .replace("<br>", "\n")
-        .replace("</p>", "\n");
-    let frag = Html::parse_fragment(&with_newlines);
-    frag.root_element()
-        .text()
-        .collect::<String>()
-        .lines()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+#[derive(Default)]
+struct SteamDetailBuilder {
+    sections: Vec<MetadataDetailSection>,
+    heading: Option<String>,
+    body: String,
+    images: Vec<MetadataImageAsset>,
+    has_any_heading: bool,
+}
+
+impl SteamDetailBuilder {
+    fn walk_children(&mut self, parent: ElementRef<'_>) {
+        for child in parent.children() {
+            match child.value() {
+                Node::Text(t) => {
+                    let text = collapse_inline_ws(&t);
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if !self.images.is_empty() {
+                        self.flush();
+                    }
+                    self.push_text(&text);
+                }
+                Node::Element(_) => {
+                    if let Some(el_ref) = ElementRef::wrap(child) {
+                        self.walk_element(el_ref);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn walk_element(&mut self, el_ref: ElementRef<'_>) {
+        let el = el_ref.value();
+        let tag = el.name();
+        if matches!(tag, "script" | "style" | "noscript") {
+            return;
+        }
+        if matches!(tag, "h1" | "h2" | "h3") {
+            let title = collapse_inline_ws(&el_ref.text().collect::<String>())
+                .trim()
+                .to_string();
+            if !title.is_empty() {
+                self.flush();
+                self.heading = Some(title);
+                self.has_any_heading = true;
+            }
+            if let Ok(img_sel) = Selector::parse("img") {
+                for img in el_ref.select(&img_sel) {
+                    self.push_image_url(
+                        img.value().attr("src").or_else(|| img.value().attr("data-src")),
+                    );
+                }
+            }
+            return;
+        }
+        if tag == "img" {
+            self.push_image_url(el.attr("src").or_else(|| el.attr("data-src")));
+            return;
+        }
+        if tag == "video" {
+            self.push_image_url(el.attr("poster"));
+            return;
+        }
+        if tag == "br" {
+            self.push_newline();
+            return;
+        }
+        if tag == "hr" {
+            self.push_paragraph_break();
+            return;
+        }
+        if tag == "li" {
+            if !self.images.is_empty() {
+                self.flush();
+            }
+            self.push_newline();
+            let start_len = self.body.len();
+            self.body.push_str("• ");
+            let after_prefix = self.body.len();
+            self.walk_children(el_ref);
+            if self.body[after_prefix..].trim().is_empty() {
+                self.body.truncate(start_len);
+            } else {
+                self.push_newline();
+            }
+            return;
+        }
+        let is_block = matches!(
+            tag,
+            "p" | "div" | "ul" | "ol" | "blockquote" | "section" | "article" | "table" | "tr"
+        );
+        if is_block {
+            self.push_paragraph_break();
+            self.walk_children(el_ref);
+            self.push_paragraph_break();
+            return;
+        }
+        self.walk_children(el_ref);
+    }
+
+    fn push_image_url(&mut self, raw: Option<&str>) {
+        let Some(url) = raw.map(|s| s.trim()).filter(|s| !s.is_empty() && !s.starts_with("data:")) else {
+            return;
+        };
+        self.images.push(MetadataImageAsset {
+            url: fix_protocol_url(url),
+            local_path: None,
+        });
+    }
+
+    fn push_text(&mut self, text: &str) {
+        let at_line_start = self.body.is_empty() || self.body.ends_with('\n');
+        let slice = if at_line_start {
+            text.trim_start()
+        } else {
+            text
+        };
+        if slice.is_empty() {
+            return;
+        }
+        if at_line_start && self.body.ends_with('\n') {
+            self.body.push_str(slice);
+        } else if !self.body.is_empty()
+            && !self.body.ends_with(char::is_whitespace)
+            && !slice.starts_with(char::is_whitespace)
+        {
+            self.body.push(' ');
+            self.body.push_str(slice);
+        } else {
+            self.body.push_str(slice);
+        }
+    }
+
+    fn push_newline(&mut self) {
+        if self.body.is_empty() || self.body.ends_with("\n\n") {
+            return;
+        }
+        if !self.body.ends_with('\n') {
+            self.body.push('\n');
+        }
+    }
+
+    fn push_paragraph_break(&mut self) {
+        if self.body.is_empty() || self.body.ends_with("\n\n") {
+            return;
+        }
+        if self.body.ends_with('\n') {
+            self.body.push('\n');
+        } else {
+            self.body.push_str("\n\n");
+        }
+    }
+
+    fn flush(&mut self) {
+        let body = normalize_section_body(&self.body);
+        self.body.clear();
+        let heading = self.heading.take();
+        let images = std::mem::take(&mut self.images);
+        if heading.is_none() && body.is_empty() && images.is_empty() {
+            return;
+        }
+        self.sections.push(MetadataDetailSection {
+            heading,
+            body,
+            images,
+        });
+    }
+
+    fn finish(mut self) -> Vec<MetadataDetailSection> {
+        self.flush();
+        if !self.has_any_heading && !self.sections.is_empty() && self.sections[0].heading.is_none() {
+            self.sections[0].heading = Some("作品介绍".to_string());
+        }
+        self.sections
+    }
+}
+
+fn collapse_inline_ws(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_space = false;
+    for ch in input.chars() {
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    out
+}
+
+fn normalize_section_body(input: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut blank_run = 0;
+    for line in input.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if !lines.is_empty() && blank_run == 0 {
+                lines.push("");
+                blank_run = 1;
+            }
+        } else {
+            lines.push(trimmed);
+            blank_run = 0;
+        }
+    }
+    while lines.last() == Some(&"") {
+        lines.pop();
+    }
+    lines.join("\n")
 }
 
 /// Steam 详情抓取（Phase 4 只做解析与映射，媒体本地化在 Phase 6 的抓取管线接入）。
@@ -3122,15 +3308,50 @@ $J( function() {
 
     #[test]
     fn test_parse_steam_detailed_description() {
+        // 1. 有标题分节 + data: 内联图丢弃
         let sections = parse_steam_detailed_description(
             "<h2>故事</h2><p>正文内容</p><img src=\"https://cdn/a.jpg\"><img src=\"data:image/png;base64,x\">",
         );
         assert_eq!(sections.len(), 1);
-        assert_eq!(sections[0].heading.as_deref(), Some("作品介绍"));
+        assert_eq!(sections[0].heading.as_deref(), Some("故事"));
         assert!(sections[0].body.contains("正文内容"));
         assert_eq!(sections[0].images.len(), 1, "data: 内联图应被丢弃");
         assert_eq!(sections[0].images[0].url, "https://cdn/a.jpg");
         assert!(parse_steam_detailed_description("   ").is_empty());
+
+        // 2. 多标题分节 + 图文交错 + 列表 + video poster
+        let rich = r#"
+            <h2 class="bb_tag">故事背景</h2>
+            <p>第一段文字</p>
+            <img src="https://cdn/1.jpg">
+            <p>第二段文字</p>
+            <video class="bb_img" poster="https://cdn/v.jpg"></video>
+            <h2 class="bb_tag">游戏特色</h2>
+            <ul class="bb_ul">
+                <li>特色一</li>
+                <li>特色二</li>
+            </ul>
+        "#;
+        let rich_secs = parse_steam_detailed_description(rich);
+        assert_eq!(rich_secs.len(), 3);
+        assert_eq!(rich_secs[0].heading.as_deref(), Some("故事背景"));
+        assert_eq!(rich_secs[0].body, "第一段文字");
+        assert_eq!(rich_secs[0].images.len(), 1);
+        assert_eq!(rich_secs[0].images[0].url, "https://cdn/1.jpg");
+
+        assert_eq!(rich_secs[1].heading, None);
+        assert_eq!(rich_secs[1].body, "第二段文字");
+        assert_eq!(rich_secs[1].images.len(), 1);
+        assert_eq!(rich_secs[1].images[0].url, "https://cdn/v.jpg");
+
+        assert_eq!(rich_secs[2].heading.as_deref(), Some("游戏特色"));
+        assert_eq!(rich_secs[2].body, "• 特色一\n• 特色二");
+
+        // 3. 无标题纯文本首段兜底「作品介绍」
+        let plain = parse_steam_detailed_description("<p>段一</p><p>段二</p>");
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0].heading.as_deref(), Some("作品介绍"));
+        assert_eq!(plain[0].body, "段一\n\n段二");
     }
 
     /// 验收锚点：4419990（勇者伊尔米娜英雄传0）→ R18 + 角色扮演，标签守住有限集、HLS 只记 URL

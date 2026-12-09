@@ -57,8 +57,17 @@ const activeTab = ref<"detail" | "changelog">("detail");
 const activeMediaIdx = ref(0);
 const videoPlaying = ref(false);
 const videoStates = ref<VideoAvailability[]>([]);
-const zoomOpen = ref(false);
+const zoomImage = ref<{ src: string; label: string } | null>(null);
 const thumbsTrackEl = ref<HTMLElement | null>(null);
+
+function openZoom(src: string, label: string) {
+  if (!src) return;
+  zoomImage.value = { src, label };
+}
+
+function closeZoom() {
+  zoomImage.value = null;
+}
 /** 已确认加载失败的视频封面地址（破图时自动降级到首帧 / 主封面） */
 const failedPosters = ref<Set<string>>(new Set());
 
@@ -892,7 +901,7 @@ onUnmounted(() => {
                 alt=""
                 title="点击放大查看"
                 class="gdet-stage-img"
-                @click="zoomOpen = true"
+                @click="openZoom(currentLightbox.src, currentLightbox.label)"
               />
             </template>
           </template>
@@ -1159,11 +1168,21 @@ onUnmounted(() => {
         <button class="primary" @click="metaDialogOpen = true">点击获取</button>
       </div>
       <div v-else class="gdet-detail-sections">
-        <div v-for="(sec, idx) in meta?.details ?? []" :key="idx" class="gdet-detail-sec">
+        <div
+          v-for="(sec, idx) in meta?.details ?? []"
+          :key="idx"
+          class="gdet-detail-sec"
+          :class="{ 'is-cont': !sec.heading }"
+        >
           <h3 v-if="sec.heading">{{ sec.heading }}</h3>
           <p v-if="sec.body">{{ sec.body }}</p>
           <div v-for="(im, iIdx) in sec.images" :key="iIdx" class="gdet-inline-img-wrap">
-            <img :src="im.local_path ? convertFileSrc(im.local_path) : im.url" alt="" />
+            <img
+              :src="im.local_path ? convertFileSrc(im.local_path) : im.url"
+              alt=""
+              title="点击放大查看"
+              @click="openZoom(im.local_path ? convertFileSrc(im.local_path) : im.url, sec.heading || '详情配图')"
+            />
           </div>
         </div>
       </div>
@@ -1212,18 +1231,18 @@ onUnmounted(() => {
     @toast="(text, error) => emit('toast', text, error)"
   />
 
-  <!-- 7. v0.3.0 灯箱全屏放大预览 -->
+  <!-- 7. v0.3.0 灯箱 / 详情配图全屏放大预览 -->
   <div
-    v-if="zoomOpen && currentLightbox && currentLightbox.kind === 'image'"
+    v-if="zoomImage"
     class="meta-mask"
-    @click.self="zoomOpen = false"
+    @click.self="closeZoom"
   >
     <div class="gdet-zoom-box">
       <div class="gdet-zoom-head">
-        <span>{{ currentLightbox.label }}</span>
-        <button class="sm" @click="zoomOpen = false">关闭</button>
+        <span>{{ zoomImage.label }}</span>
+        <button class="sm" @click="closeZoom">关闭</button>
       </div>
-      <img :src="currentLightbox.src" alt="" class="gdet-zoom-img" />
+      <img :src="zoomImage.src" alt="" class="gdet-zoom-img" />
     </div>
   </div>
 </template>

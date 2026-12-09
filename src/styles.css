@@ -2956,8 +2956,16 @@ button.xs {
   font-weight: 600;
 }
 
+.gdet-detail-sections {
+  max-width: 860px;
+}
+
 .gdet-detail-sec {
-  margin-bottom: 20px;
+  margin-bottom: 24px;
+}
+
+.gdet-detail-sec.is-cont {
+  margin-top: -8px;
 }
 
 .gdet-detail-sec:last-child { margin-bottom: 0; }
@@ -2975,13 +2983,27 @@ button.xs {
   line-height: 1.75;
   color: var(--text-dim);
   white-space: pre-line;
+  word-break: break-word;
+}
+
+.gdet-inline-img-wrap {
+  margin: 0 0 12px;
 }
 
 .gdet-inline-img-wrap img {
-  max-width: 100%;
+  display: block;
+  max-width: min(100%, 720px);
+  width: auto;
+  height: auto;
   border-radius: 8px;
   border: 1px solid var(--border);
-  margin-bottom: 10px;
+  cursor: zoom-in;
+  transition: border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.gdet-inline-img-wrap img:hover {
+  border-color: var(--accent);
+  opacity: 0.96;
 }
 
 .gdet-changelog-item {
@@ -3017,7 +3039,7 @@ button.xs {
 }
 
 .gdet-zoom-box {
-  width: min(860px, 94vw);
+  width: min(1080px, 94vw);
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -3034,7 +3056,7 @@ button.xs {
 
 .gdet-zoom-img {
   width: 100%;
-  max-height: 76vh;
+  max-height: 82vh;
   object-fit: contain;
   border-radius: 8px;
 }
