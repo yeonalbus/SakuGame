@@ -1873,13 +1873,17 @@ pub fn get_cache_usage(state: State<'_, AppState>) -> AppResult<CacheUsage> {
 
 /// 点搬运前的即时判（纯读，不预留）。v2.1：源路径由锚点定位。
 #[tauri::command]
-pub fn preflight_transfer(
+pub async fn preflight_transfer(
     state: State<'_, AppState>,
     version_id: i64,
 ) -> AppResult<TransferPreflight> {
-    let db = &state.db;
-    let version_root = anchor::resolve_version_root(db, version_id)?;
-    cache::preflight(db, version_id, &version_root)
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let version_root = anchor::resolve_version_root(&db, version_id)?;
+        cache::preflight(&db, version_id, &version_root)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
 // ---------------------------------------------------------------------------
@@ -1887,8 +1891,11 @@ pub fn preflight_transfer(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn start_transfer(state: State<'_, AppState>, version_id: i64) -> AppResult<i64> {
-    transfer::start_transfer(&state.transfer, version_id)
+pub async fn start_transfer(state: State<'_, AppState>, version_id: i64) -> AppResult<i64> {
+    let engine = state.transfer.clone();
+    tauri::async_runtime::spawn_blocking(move || transfer::start_transfer(&engine, version_id))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
 #[tauri::command]
@@ -1932,8 +1939,11 @@ pub fn cancel_transfer(state: State<'_, AppState>, task_id: i64) -> AppResult<()
 }
 
 #[tauri::command]
-pub fn retry_transfer(state: State<'_, AppState>, task_id: i64) -> AppResult<i64> {
-    transfer::retry_task(&state.transfer, task_id)
+pub async fn retry_transfer(state: State<'_, AppState>, task_id: i64) -> AppResult<i64> {
+    let engine = state.transfer.clone();
+    tauri::async_runtime::spawn_blocking(move || transfer::retry_task(&engine, task_id))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
 /// 从缓存池移除（只删池内副本）

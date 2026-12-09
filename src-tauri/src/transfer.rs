@@ -39,6 +39,8 @@ pub struct TransferEngine {
     pub slots_used: Arc<AtomicUsize>,
     /// 唤醒调度线程
     pub wake: Arc<(Mutex<()>, Condvar)>,
+    /// start_transfer 预扫描的文件清单（key = task_id），供 run_task 直接消费避免重复扫盘
+    pub prefetched_files: Arc<Mutex<HashMap<i64, Vec<(String, u64)>>>>,
 }
 
 pub struct TaskControl {
@@ -54,6 +56,7 @@ impl TransferEngine {
             running: Arc::new(Mutex::new(HashMap::new())),
             slots_used: Arc::new(AtomicUsize::new(0)),
             wake: Arc::new((Mutex::new(()), Condvar::new())),
+            prefetched_files: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -105,10 +108,15 @@ pub fn start_transfer(engine: &TransferEngine, version_id: i64) -> AppResult<i64
     if cache::has_active_task(db, version_id)? {
         return Err(AppError::TransferBusy);
     }
+    if cache::load_config(db)?.root.is_none() {
+        return Err(AppError::CacheNotConfigured);
+    }
 
-    // 递归求和（源可达性在此暴露）
+    // 一次性枚举源文件（同时拿到体积、文件数与文件清单，供 run_task 直接复用）
     let src = resolve_source_root(db, version_id)?;
-    let (total_bytes, total_files) = cache::sum_tree(&src)?;
+    let files = collect_files(&src)?;
+    let total_files = files.len() as i64;
+    let total_bytes: i64 = files.iter().map(|(_, s)| *s as i64).sum();
     let concurrency = pick_concurrency(total_files);
 
     // 容量判定 + 预留（与调度器共用一把锁）
@@ -154,6 +162,7 @@ pub fn start_transfer(engine: &TransferEngine, version_id: i64) -> AppResult<i64
         )?;
         Ok(conn.last_insert_rowid())
     })?;
+    engine.prefetched_files.lock().unwrap().insert(task_id, files);
     engine.notify();
     Ok(task_id)
 }
@@ -423,8 +432,11 @@ fn run_task(
     let staging = pool_root.join(".staging").join(task.id.to_string());
     std::fs::create_dir_all(extend_path(&staging))?;
 
-    // 枚举源文件（跳过已存在的同 size 文件由 worker 判断）
-    let files = collect_files(&src)?;
+    // 优先消费 start_transfer 预扫描的文件清单，仅恢复/重试路径兜底重扫
+    let files = match engine.prefetched_files.lock().unwrap().remove(&task.id) {
+        Some(cached) => cached,
+        None => collect_files(&src)?,
+    };
     let total_files = files.len() as i64;
     let total_bytes: i64 = files.iter().map(|(_, s)| *s as i64).sum();
 
@@ -1065,6 +1077,7 @@ pub fn cancel_task(engine: &TransferEngine, task_id: i64) -> AppResult<()> {
         return Ok(());
     }
     // 未在运行（queued / paused）：直接清理
+    engine.prefetched_files.lock().unwrap().remove(&task_id);
     let db = &engine.db;
     let task = load_task(db, task_id)?.ok_or(AppError::TransferNotFound(task_id))?;
     if let Ok(pool) = cache::pool_root(db) {

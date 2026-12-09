@@ -549,6 +549,7 @@ function primaryLabel(v: GameVersionRow): string {
   if (versionStates.value[v.id]?.cached) {
     return hasLaunchItem(v) ? "▶ 启动游戏" : "配置启动项";
   }
+  if (busyVersion.value === v.id) return "准备搬运中...";
   return "⬇ 搬运到缓存";
 }
 
@@ -609,11 +610,6 @@ async function onPrimary(v: GameVersionRow) {
   }
   busyVersion.value = v.id;
   try {
-    const pf = await api.preflightTransfer(v.id);
-    if (!pf.ok) {
-      emit("toast", preflightText(pf.reason), true);
-      return;
-    }
     await api.startTransfer(v.id);
     emit("toast", "已开始搬运");
     await loadStates();
@@ -621,23 +617,6 @@ async function onPrimary(v: GameVersionRow) {
     emit("toast", errorText(e), true);
   } finally {
     busyVersion.value = 0;
-  }
-}
-
-function preflightText(reason: string | null) {
-  switch (reason) {
-    case "pool_not_configured":
-      return "缓存池未配置，请先到设置中配置";
-    case "quota_exceeded":
-      return "缓存池配额不足，请扩容或清理";
-    case "disk_exceeded":
-      return "缓存池所在磁盘空间不足";
-    case "archive_unsupported":
-      return "压缩包形态暂不支持搬运";
-    case "already_cached":
-      return "该版本已在缓存池中";
-    default:
-      return "无法搬运该版本";
   }
 }
 
