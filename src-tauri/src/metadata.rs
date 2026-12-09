@@ -350,15 +350,52 @@ fn parse_steam_tags(html: &str) -> Vec<(i64, String)> {
 
 fn parse_steam_rating(html: &str) -> Option<f64> {
     let tip_re = Regex::new(r#"data-tooltip-html="([^"]+)""#).ok()?;
-    let tip = tip_re.captures(html)?.get(1)?.as_str();
-    // 英文：`84% of the 625 user reviews...`；中文：`16 篇用户评测中有 75% 为好评`
-    let pct_re = Regex::new(r"(\d{1,3})%(?:\s*为好评|\s*of\s+the)").ok()?;
-    let pct: f64 = pct_re.captures(tip)?.get(1)?.as_str().parse().ok()?;
-    if pct > 100.0 {
-        None
-    } else {
-        Some(pct / 20.0)
+    // 英文：`84% of the 625 user reviews...`；中文：`16 篇用户评测中有 75% 为好评`；日文：`...75%が好評`
+    let pct_re = Regex::new(r"(\d{1,3})%(?:\s*为好评|\s*of\s+the|\s*が好評)").ok()?;
+    let mut last_rating = None;
+    for cap in tip_re.captures_iter(html) {
+        let Some(tip) = cap.get(1).map(|m| m.as_str()) else {
+            continue;
+        };
+        if let Some(pct_cap) = pct_re.captures(tip) {
+            if let Ok(pct) = pct_cap.get(1).unwrap().as_str().parse::<f64>() {
+                if pct <= 100.0 {
+                    last_rating = Some(pct / 20.0);
+                }
+            }
+        }
     }
+    last_rating
+}
+
+fn parse_steam_appreviews_rating(body: &Value) -> Option<f64> {
+    if body.get("success").and_then(|v| v.as_i64()) != Some(1) {
+        return None;
+    }
+    let summary = body.get("query_summary")?;
+    let total_positive = summary.get("total_positive")?.as_i64()?;
+    let total_reviews = summary.get("total_reviews")?.as_i64()?;
+    if total_reviews <= 0 || total_positive < 0 || total_positive > total_reviews {
+        return None;
+    }
+    let score = (total_positive as f64 / total_reviews as f64) * 5.0;
+    Some((score * 100.0).round() / 100.0)
+}
+
+fn fetch_steam_review_rating(client: &Client, appid: &str) -> Option<f64> {
+    let url = format!(
+        "https://store.steampowered.com/appreviews/{appid}?json=1&language=all&purchase_type=all&num_per_page=0"
+    );
+    let resp = client
+        .get(&url)
+        .header("Cookie", STEAM_MATURE_COOKIE)
+        .send()
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let json: Value = resp.json().ok()?;
+    parse_steam_appreviews_rating(&json)
 }
 
 fn steam_network_err(context: &str, err: impl std::fmt::Display) -> AppError {
@@ -522,9 +559,9 @@ pub fn fetch_steam_detail(cfg: &NetworkConfig, game_id: i64, appid: &str) -> App
         AppError::InvalidInput("未找到该 Steam 应用或接口未返回数据".into())
     })?;
 
-    // 商店页 HTML：标签（tagid + 中文名）与好评率
+    // 商店页 HTML：标签（tagid + 中文名）与好评率（兜底）
     let store_url = format!("https://store.steampowered.com/app/{appid}/");
-    let store = match client
+    let mut store = match client
         .get(&store_url)
         .header("Cookie", STEAM_MATURE_COOKIE)
         .send()
@@ -535,6 +572,9 @@ pub fn fetch_steam_detail(cfg: &NetworkConfig, game_id: i64, appid: &str) -> App
         },
         _ => SteamStorePage::default(),
     };
+    if let Some(r) = fetch_steam_review_rating(&client, appid) {
+        store.rating = Some(r);
+    }
 
     Ok(build_steam_metadata(game_id, appid, &data, &store))
 }
@@ -3029,8 +3069,55 @@ $J( function() {
         assert_eq!(parse_steam_store_html(zh).rating, Some(3.75));
         let en = r#"<span data-tooltip-html="84% of the 625 user reviews for this game are positive."></span>"#;
         assert_eq!(parse_steam_store_html(en).rating, Some(4.2));
+        // 前置多个无关 data-tooltip-html 且同时有最近评测与全部评测时取全部评测
+        let multi = r#"
+            <span data-tooltip-html="加入愿望单"></span>
+            <span data-tooltip-html="支持控制器"></span>
+            <span data-tooltip-html="此游戏的 10 篇最近评测中有 60% 为好评。"></span>
+            <span data-tooltip-html="此游戏的 100 篇用户评测中有 84% 为好评。"></span>
+        "#;
+        assert_eq!(parse_steam_store_html(multi).rating, Some(4.2));
         // 无 tooltip / 无百分号 → 无评分
         assert_eq!(parse_steam_store_html("<div>无评测</div>").rating, None);
+    }
+
+    #[test]
+    fn test_parse_steam_appreviews_rating() {
+        let ok_json = serde_json::json!({
+            "success": 1,
+            "query_summary": {
+                "total_positive": 83,
+                "total_reviews": 100
+            }
+        });
+        assert_eq!(parse_steam_appreviews_rating(&ok_json), Some(4.15));
+
+        let round_json = serde_json::json!({
+            "success": 1,
+            "query_summary": {
+                "total_positive": 2,
+                "total_reviews": 3
+            }
+        });
+        assert_eq!(parse_steam_appreviews_rating(&round_json), Some(3.33));
+
+        let zero_json = serde_json::json!({
+            "success": 1,
+            "query_summary": {
+                "total_positive": 0,
+                "total_reviews": 0
+            }
+        });
+        assert_eq!(parse_steam_appreviews_rating(&zero_json), None);
+
+        let fail_json = serde_json::json!({
+            "success": 2,
+            "query_summary": {
+                "total_positive": 10,
+                "total_reviews": 10
+            }
+        });
+        assert_eq!(parse_steam_appreviews_rating(&fail_json), None);
     }
 
     #[test]
