@@ -702,7 +702,7 @@ pub fn run_writeback(app: Option<&AppHandle>, db: &Db, task_id: i64) -> AppResul
     let version_root = join_rel(&pool, &dest_rel_of(db, version_id)?);
 
     // ---- ① 提取到 .waiting/<task_id>/staged/ ----
-    set_stage(db, task_id, "extract")?;
+    set_stage(app, db, task_id, "extract")?;
     let wdir = waiting_dir(&pool, task_id);
     let staged = wdir.join("staged");
     if wdir.exists() {
@@ -767,7 +767,7 @@ pub fn run_writeback(app: Option<&AppHandle>, db: &Db, task_id: i64) -> AppResul
     set_package_stage(db, task_id, "extracted")?;
 
     // ---- ② 从缓存池移除游戏副本 ----
-    set_stage(db, task_id, "clean")?;
+    set_stage(app, db, task_id, "clean")?;
     let dest_rel = dest_rel_of(db, version_id)?;
     let pool_version_root = join_rel(&pool, &dest_rel);
     if pool_version_root.exists() {
@@ -779,7 +779,7 @@ pub fn run_writeback(app: Option<&AppHandle>, db: &Db, task_id: i64) -> AppResul
     })?;
 
     // ---- ③ 写回 HDD SakuAlter ----
-    set_stage(db, task_id, "store")?;
+    set_stage(app, db, task_id, "store")?;
     apply_manifest(db, &final_manifest)?;
 
     // 收尾：删包 + 任务完成
@@ -922,14 +922,16 @@ fn dest_rel_of(db: &Db, version_id: i64) -> AppResult<String> {
     })
 }
 
-fn set_stage(db: &Db, task_id: i64, stage: &str) -> AppResult<()> {
+fn set_stage(app: Option<&AppHandle>, db: &Db, task_id: i64, stage: &str) -> AppResult<()> {
     db.with(|conn| {
         conn.execute(
             "UPDATE transfer_tasks SET stage=?1, updated_at=?2 WHERE id=?3",
             params![stage, Db::now(), task_id],
         )?;
         Ok(())
-    })
+    })?;
+    crate::transfer::emit_task_state(app, db, task_id);
+    Ok(())
 }
 
 fn set_package_stage(db: &Db, task_id: i64, stage: &str) -> AppResult<()> {

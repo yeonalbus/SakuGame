@@ -1971,19 +1971,23 @@ pub fn get_writeback_plan(
 /// 确认回写：`selection` 必须覆盖全部 `required`（缺失时后端自动补上）
 #[tauri::command]
 pub fn confirm_writeback(
+    app: AppHandle,
     state: State<'_, AppState>,
     task_id: i64,
     selection: Vec<AlterRef>,
 ) -> AppResult<()> {
     alter::confirm(&state.db, task_id, &selection)?;
+    transfer::emit_task_state(Some(&app), &state.db, task_id);
     state.transfer.notify();
     Ok(())
 }
 
 /// 中止回写：任务停在 paused，游戏与已提取存档原样保留（绝不删任务）
 #[tauri::command]
-pub fn abort_writeback(state: State<'_, AppState>, task_id: i64) -> AppResult<()> {
-    alter::abort(&state.db, task_id)
+pub fn abort_writeback(app: AppHandle, state: State<'_, AppState>, task_id: i64) -> AppResult<()> {
+    alter::abort(&state.db, task_id)?;
+    transfer::emit_task_state(Some(&app), &state.db, task_id);
+    Ok(())
 }
 
 /// 设置 / 清空版本的用户目录（SakuAlter/UD 的追踪目标）

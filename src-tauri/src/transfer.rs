@@ -200,6 +200,7 @@ fn schedule_once(engine: &Arc<TransferEngine>, app: &AppHandle) {
         if mark_running(&engine.db, task.id).is_err() {
             continue;
         }
+        emit_state(Some(app), task_view(&engine.db, task.id));
         engine.slots_used.fetch_add(need, Ordering::SeqCst);
         spawn_task_thread(Arc::clone(engine), app.clone(), task);
     }
@@ -213,6 +214,7 @@ fn schedule_once(engine: &Arc<TransferEngine>, app: &AppHandle) {
         if mark_running(&engine.db, task.id).is_err() {
             continue;
         }
+        emit_state(Some(app), task_view(&engine.db, task.id));
         engine.slots_used.fetch_add(need, Ordering::SeqCst);
         spawn_task_thread(Arc::clone(engine), app.clone(), task);
     }
@@ -796,6 +798,10 @@ fn collect_files(root: &Path) -> AppResult<Vec<(String, u64)>> {
         }
     }
     Ok(out)
+}
+
+pub(crate) fn emit_task_state(app: Option<&AppHandle>, db: &Db, task_id: i64) {
+    emit_state(app, task_view(db, task_id));
 }
 
 fn emit_state(app: Option<&AppHandle>, view: Option<TransferTaskView>) {
