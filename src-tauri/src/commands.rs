@@ -2933,7 +2933,7 @@ fn ensure_collection_exists(conn: &Connection, collection_id: i64) -> AppResult<
 fn list_collections_impl(conn: &Connection) -> AppResult<Vec<CollectionRow>> {
     let mut rows: Vec<CollectionRow> = {
         let mut stmt = conn.prepare(
-            "SELECT id, name, sort_order, created_at, updated_at FROM collections
+            "SELECT id, name, sort_order, pinned, cover_path, created_at, updated_at FROM collections
              ORDER BY sort_order ASC, id ASC",
         )?;
         let collected: Vec<CollectionRow> = stmt
@@ -2942,8 +2942,10 @@ fn list_collections_impl(conn: &Connection) -> AppResult<Vec<CollectionRow>> {
                     id: r.get(0)?,
                     name: r.get(1)?,
                     sort_order: r.get(2)?,
-                    created_at: r.get(3)?,
-                    updated_at: r.get(4)?,
+                    pinned: r.get::<_, i64>(3)? != 0,
+                    cover_path: r.get(4)?,
+                    created_at: r.get(5)?,
+                    updated_at: r.get(6)?,
                     game_ids: Vec::new(),
                 })
             })?
@@ -2988,6 +2990,8 @@ fn create_collection_impl(conn: &Connection, name: &str) -> AppResult<Collection
         id,
         name,
         sort_order: next,
+        pinned: false,
+        cover_path: None,
         created_at: now.clone(),
         updated_at: now,
         game_ids: Vec::new(),
@@ -3163,10 +3167,98 @@ pub fn rename_collection(
         .with(|conn| rename_collection_impl(conn, collection_id, &name))
 }
 
+const COLLECTION_PIN_LIMIT: i64 = 5;
+
+fn set_collection_pinned_impl(
+    conn: &Connection,
+    collection_id: i64,
+    pinned: bool,
+) -> AppResult<()> {
+    let cur: Option<i64> = conn
+        .query_row(
+            "SELECT pinned FROM collections WHERE id=?1",
+            params![collection_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(cur_pinned) = cur else {
+        return Err(AppError::InvalidInput("收藏夹不存在".into()));
+    };
+    if pinned && cur_pinned == 0 {
+        let cnt: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM collections WHERE pinned != 0",
+            [],
+            |r| r.get(0),
+        )?;
+        if cnt >= COLLECTION_PIN_LIMIT {
+            return Err(AppError::InvalidInput(format!(
+                "侧栏最多置顶 {COLLECTION_PIN_LIMIT} 个收藏夹"
+            )));
+        }
+    }
+    conn.execute(
+        "UPDATE collections SET pinned=?1, updated_at=?2 WHERE id=?3",
+        params![if pinned { 1 } else { 0 }, Db::now(), collection_id],
+    )?;
+    Ok(())
+}
+
+fn set_collection_cover_path_impl(
+    conn: &Connection,
+    collection_id: i64,
+    cover_path: Option<&str>,
+) -> AppResult<()> {
+    ensure_collection_exists(conn, collection_id)?;
+    conn.execute(
+        "UPDATE collections SET cover_path=?1, updated_at=?2 WHERE id=?3",
+        params![cover_path, Db::now(), collection_id],
+    )?;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn delete_collection(state: State<'_, AppState>, collection_id: i64) -> AppResult<()> {
-    state.db
-        .with(|conn| delete_collection_impl(conn, collection_id))
+    state
+        .db
+        .with(|conn| delete_collection_impl(conn, collection_id))?;
+    metadata::remove_bookshelf_cover(collection_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_collection_pinned(
+    state: State<'_, AppState>,
+    collection_id: i64,
+    pinned: bool,
+) -> AppResult<()> {
+    state
+        .db
+        .with(|conn| set_collection_pinned_impl(conn, collection_id, pinned))
+}
+
+#[tauri::command]
+pub fn set_collection_cover(
+    state: State<'_, AppState>,
+    collection_id: i64,
+    source_path: String,
+) -> AppResult<String> {
+    state
+        .db
+        .with(|conn| ensure_collection_exists(conn, collection_id))?;
+    let saved = metadata::import_bookshelf_cover(collection_id, Path::new(&source_path))?;
+    state
+        .db
+        .with(|conn| set_collection_cover_path_impl(conn, collection_id, Some(&saved)))?;
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn clear_collection_cover(state: State<'_, AppState>, collection_id: i64) -> AppResult<()> {
+    state
+        .db
+        .with(|conn| set_collection_cover_path_impl(conn, collection_id, None))?;
+    metadata::remove_bookshelf_cover(collection_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -3776,6 +3868,49 @@ mod tests {
             .map(|c| c.name)
             .collect();
         assert_eq!(names, vec!["另一个"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collection_pin_limit_and_cover_path() {
+        let (db, dir) = temp_db("col_pin_cov");
+        let mut ids = Vec::new();
+        for i in 1..=6 {
+            let id = db
+                .with(|c| create_collection_impl(c, &format!("书架{i}")))
+                .expect("create")
+                .id;
+            ids.push(id);
+        }
+        // 前 5 个可置顶
+        for &id in &ids[..5] {
+            db.with(|c| set_collection_pinned_impl(c, id, true))
+                .expect("pin within limit");
+        }
+        // 第 6 个拒绝
+        assert!(matches!(
+            db.with(|c| set_collection_pinned_impl(c, ids[5], true)),
+            Err(AppError::InvalidInput(_))
+        ));
+        // 取消一个后可再置顶第 6 个
+        db.with(|c| set_collection_pinned_impl(c, ids[0], false))
+            .expect("unpin");
+        db.with(|c| set_collection_pinned_impl(c, ids[5], true))
+            .expect("pin after unpin");
+
+        // 设置与清空封面路径
+        db.with(|c| set_collection_cover_path_impl(c, ids[0], Some("C:\\meta\\1.webp")))
+            .expect("set cover");
+        let list = db.with(list_collections_impl).expect("list");
+        let first = list.iter().find(|c| c.id == ids[0]).unwrap();
+        assert!(!first.pinned);
+        assert_eq!(first.cover_path.as_deref(), Some("C:\\meta\\1.webp"));
+
+        db.with(|c| set_collection_cover_path_impl(c, ids[0], None))
+            .expect("clear cover");
+        let list2 = db.with(list_collections_impl).expect("list2");
+        assert!(list2.iter().find(|c| c.id == ids[0]).unwrap().cover_path.is_none());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

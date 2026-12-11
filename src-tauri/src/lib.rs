@@ -131,6 +131,9 @@ pub fn run() {
             commands::add_games_to_collection,
             commands::remove_games_from_collection,
             commands::set_game_collections,
+            commands::set_collection_pinned,
+            commands::set_collection_cover,
+            commands::clear_collection_cover,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

@@ -52,6 +52,7 @@ impl Db {
         ensure_v21_columns(&conn)?;
         ensure_v9_columns(&conn)?;
         ensure_v10_columns(&conn)?;
+        ensure_v12_columns(&conn)?;
         if !table_has_column(&conn, "games", "missing_resolved")? {
             conn.execute(
                 "ALTER TABLE games ADD COLUMN missing_resolved INTEGER NOT NULL DEFAULT 0",
@@ -146,7 +147,8 @@ impl Db {
 /// v9（v0.5.0）：game_versions 追加 play_count / play_duration_secs（游玩次数与累计时长）。
 /// v10（v0.5.0）：game_versions 追加 anchor_created_at（锚点首次创建时间，Unix 秒，主页排序用）。
 /// v11（v0.5.0）：追加 collections / collection_games 两表（收藏架多对多归属）。
-pub const SCHEMA_VERSION: i32 = 11;
+/// v12（v0.5.0）：collections 追加 pinned（置顶）与 cover_path（自定义封面）。
+pub const SCHEMA_VERSION: i32 = 12;
 
 /// 仓库根级目录排除名单默认值（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）
 pub const DEFAULT_ROOT_EXCLUDED_DIRS: &str = r##"["#recycle","@eaDir","#snapshot","$RECYCLE.BIN","System Volume Information","lost+found",".Trash*",".DS_Store"]"##;
@@ -392,11 +394,13 @@ CREATE TABLE IF NOT EXISTS game_metadata (
     updated_at      TEXT    NOT NULL
 );
 
--- 收藏夹（v11；多对多归属，一个游戏可同时属于多个收藏夹）
+-- 收藏夹（v11；多对多归属，一个游戏可同时属于多个收藏夹；v12 追加 pinned / cover_path）
 CREATE TABLE IF NOT EXISTS collections (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT    NOT NULL COLLATE NOCASE UNIQUE,
     sort_order INTEGER NOT NULL DEFAULT 0,
+    pinned     INTEGER NOT NULL DEFAULT 0,
+    cover_path TEXT,
     created_at TEXT    NOT NULL,
     updated_at TEXT    NOT NULL
 );
@@ -566,6 +570,23 @@ fn ensure_v10_columns(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// v11 → v12 补列：`collections.pinned`（置顶到侧栏）与 `collections.cover_path`（手动封面）。
+fn ensure_v12_columns(conn: &Connection) -> AppResult<()> {
+    if !table_has_column(conn, "collections", "pinned")? {
+        conn.execute(
+            "ALTER TABLE collections ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_column(conn, "collections", "cover_path")? {
+        conn.execute(
+            "ALTER TABLE collections ADD COLUMN cover_path TEXT",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 /// 给缺 UUID 的历史行补 UUID v4（v2.1 首次启动时一次性完成）
 fn backfill_v21_uuids(conn: &Connection) -> AppResult<()> {
     for (table, column) in [("games", "game_uuid"), ("game_versions", "version_uuid")] {
@@ -673,7 +694,7 @@ mod tests {
         let (db, dir) = temp_db("meta");
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("11")
+            Some("12")
         );
         db.with(|c| {
             assert!(table_has_column(c, "games", "missing_resolved")?);
@@ -744,7 +765,7 @@ mod tests {
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("11")
+            Some("12")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -824,7 +845,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("11")
+            Some("12")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -905,7 +926,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("11")
+            Some("12")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1130,11 +1151,72 @@ mod tests {
         })
         .unwrap();
 
-        // 二次打开：幂等，不重复建表，schema_version = 11
+        // 二次打开：幂等，不重复建表，schema_version = 12
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("11")
+            Some("12")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v11 旧库（collections 无 pinned / cover_path）→ v12 迁移：补两列、默认 0 / NULL
+    #[test]
+    fn migrate_v11_adds_collection_pin_and_cover() {
+        let dir = std::env::temp_dir().join(format!("sakugame_db_v12_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v11.db");
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+                 CREATE TABLE repositories(id INTEGER PRIMARY KEY, name TEXT, share_name TEXT,
+                    relative_root TEXT, active_locator TEXT, created_at TEXT, last_scan_at TEXT,
+                    is_offline INTEGER NOT NULL DEFAULT 0, cache_slot INTEGER);
+                 CREATE TABLE games(id INTEGER PRIMARY KEY, repository_id INTEGER,
+                    relative_path TEXT, layout TEXT, display_name TEXT, game_code TEXT,
+                    cover_path TEXT, size_bytes INTEGER, selected_version_id INTEGER,
+                    status TEXT, missing_resolved INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT, updated_at TEXT);
+                 CREATE TABLE game_versions(
+                    id INTEGER PRIMARY KEY, game_id INTEGER, relative_path TEXT,
+                    version_label TEXT, display_name TEXT, note TEXT, game_type TEXT,
+                    size_bytes INTEGER, source TEXT, status TEXT, created_at TEXT,
+                    updated_at TEXT, version_uuid TEXT, last_known_path TEXT,
+                    anchor_hash TEXT, user_path TEXT,
+                    play_count INTEGER NOT NULL DEFAULT 0,
+                    play_duration_secs INTEGER NOT NULL DEFAULT 0,
+                    anchor_created_at INTEGER);
+                 CREATE TABLE collections(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 INSERT INTO collections(id,name,sort_order,created_at,updated_at)
+                    VALUES(1,'既有收藏',0,'x','x');",
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        db.with(|c| {
+            assert!(table_has_column(c, "collections", "pinned")?);
+            assert!(table_has_column(c, "collections", "cover_path")?);
+            let (pinned, cov): (i64, Option<String>) = c.query_row(
+                "SELECT pinned, cover_path FROM collections WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(pinned, 0);
+            assert!(cov.is_none());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            db.get_setting("schema_version").unwrap().as_deref(),
+            Some("12")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

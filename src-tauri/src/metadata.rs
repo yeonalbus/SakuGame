@@ -237,6 +237,53 @@ pub fn game_meta_dir(repo_id: i64, game_uuid: &str) -> AppResult<PathBuf> {
     Ok(repo_meta_dir(repo_id)?.join(game_uuid))
 }
 
+/// 书架（收藏夹）自定义封面缓存目录：`SakuMeta/bookshelf`
+pub fn bookshelf_meta_dir() -> AppResult<PathBuf> {
+    Ok(saku_meta_root()?.join("bookshelf"))
+}
+
+/// 清理某收藏夹在 `SakuMeta/bookshelf` 下的所有旧扩展名封面文件
+pub fn remove_bookshelf_cover(collection_id: i64) {
+    let Ok(dir) = bookshelf_meta_dir() else {
+        return;
+    };
+    for ext in DETAIL_IMAGE_EXTS {
+        let candidate = dir.join(format!("{collection_id}.{ext}"));
+        if candidate.is_file() {
+            let _ = fs::remove_file(scanner::extend_path(&candidate));
+        }
+    }
+}
+
+/// 将用户选择的图片导入 `SakuMeta/bookshelf/{collection_id}.{ext}`，返回落盘后的绝对路径
+pub fn import_bookshelf_cover(collection_id: i64, source: &Path) -> AppResult<String> {
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !DETAIL_IMAGE_EXTS.contains(&ext.as_str()) {
+        return Err(AppError::InvalidInput(format!(
+            "不支持的图片格式：{ext}（仅支持 jpg / png / webp / gif / bmp）"
+        )));
+    }
+    if !source.is_file() {
+        return Err(AppError::InvalidInput(format!(
+            "图片不存在：{}",
+            source.to_string_lossy()
+        )));
+    }
+    let dir = bookshelf_meta_dir()?;
+    fs::create_dir_all(scanner::extend_path(&dir))?;
+    let dest = dir.join(format!("{collection_id}.{ext}"));
+    if source == dest {
+        return Ok(dest.to_string_lossy().to_string());
+    }
+    remove_bookshelf_cover(collection_id);
+    fs::copy(scanner::extend_path(source), scanner::extend_path(&dest))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
 pub fn cleanup_repo_meta(repo_id: i64) {
     if let Ok(dir) = repo_meta_dir(repo_id) {
         if dir.exists() {

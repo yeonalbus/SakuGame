@@ -394,6 +394,10 @@ pub struct CollectionRow {
     pub name: String,
     /// 手动排序序号（`reorder_collections` 维护；同名冲突由 NOCASE UNIQUE 拦截）
     pub sort_order: i64,
+    /// v0.5.0：是否置顶到侧边栏（最多 5 个）
+    pub pinned: bool,
+    /// v0.5.0：自定义封面绝对路径（存于 `SakuMeta\bookshelf`；None 时前端自动取首款游戏封面或首字占位）
+    pub cover_path: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     /// 所属游戏档案 id（仅 `games.status = 'ok'` 的有效档案；失效不删关系、不计入）

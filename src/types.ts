@@ -349,6 +349,7 @@ export interface AlterSummary {
 
 export type ViewKey =
   | "home"
+  | "collections"
   | "transfer"
   | "settings"
   | "detail"
@@ -375,6 +376,10 @@ export interface CollectionRow {
   name: string;
   /** 手动排序序号（`reorder_collections` 维护） */
   sort_order: number;
+  /** 是否置顶到侧边栏（最多 5 个） */
+  pinned: boolean;
+  /** 自定义封面绝对路径（存于 `SakuMeta\bookshelf`；null 时回退首款游戏封面或首字占位） */
+  cover_path: string | null;
   created_at: string;
   updated_at: string;
   game_ids: number[];

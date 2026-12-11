@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import Sidebar from "./components/Sidebar.vue";
 import TitleBar from "./components/TitleBar.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
-import CollectionManagerDialog from "./components/CollectionManagerDialog.vue";
 import HomeView from "./views/HomeView.vue";
+import CollectionWallView from "./views/CollectionWallView.vue";
 import GameDetailView from "./views/GameDetailView.vue";
 import TransferView from "./views/TransferView.vue";
 import SettingsView from "./views/SettingsView.vue";
@@ -27,9 +27,43 @@ const games = ref<GameRow[]>([]);
 const collections = ref<CollectionRow[]>([]);
 const loading = ref(true);
 const homeScope = ref<HomeScope>({ kind: "all" });
-/** 收藏架管理弹窗开关（侧边栏「管理」按钮 / 空态「+ 新建收藏夹」触发） */
-const collectionManagerOpen = ref(false);
+/** 极简「新建收藏」弹窗 */
+const createCollectionOpen = ref(false);
+const createCollectionName = ref("");
+const createCollectionBusy = ref(false);
+const createCollectionInputEl = ref<HTMLInputElement | null>(null);
 const unlisteners: UnlistenFn[] = [];
+
+function openCreateCollectionModal() {
+  createCollectionName.value = "";
+  createCollectionOpen.value = true;
+  void nextTick(() => createCollectionInputEl.value?.focus());
+}
+
+function closeCreateCollectionModal() {
+  createCollectionOpen.value = false;
+  createCollectionName.value = "";
+}
+
+async function submitCreateCollection() {
+  if (createCollectionBusy.value) return;
+  const name = createCollectionName.value.trim();
+  if (!name) {
+    showToast("名称不能为空", true);
+    return;
+  }
+  createCollectionBusy.value = true;
+  try {
+    await api.createCollection(name);
+    closeCreateCollectionModal();
+    await reloadCollections();
+    showToast(`已创建「${name}」`);
+  } catch (e) {
+    showToast(errorText(e), true);
+  } finally {
+    createCollectionBusy.value = false;
+  }
+}
 
 /** 侧栏徽章计数：全部 / 缓存（有任一版本已缓存）/ 各仓库 */
 const counts = computed(() => {
@@ -148,14 +182,13 @@ onUnmounted(() => {
       :counts="counts"
       @navigate="navigate"
       @select-scope="selectScope"
-      @open-collection-manager="collectionManagerOpen = true"
-      @create-collection="collectionManagerOpen = true"
+      @create-collection="openCreateCollectionModal"
     />
 
     <!-- 自定义无边框标题栏 -->
     <TitleBar />
 
-    <main class="main" :class="{ 'is-home': view === 'home' }">
+    <main class="main" :class="{ 'is-home': view === 'home' || view === 'collections' }">
       <HomeView
         v-if="view === 'home'"
         :games="games"
@@ -166,6 +199,15 @@ onUnmounted(() => {
         @open="openGame"
         @toast="showToast"
         @collections-changed="reloadCollections"
+      />
+      <CollectionWallView
+        v-else-if="view === 'collections'"
+        :collections="collections"
+        :games="games"
+        @open-collection="(id) => selectScope({ kind: 'collection', collectionId: id })"
+        @create-collection="openCreateCollectionModal"
+        @changed="reloadCollections"
+        @toast="showToast"
       />
       <GameDetailView
         v-else-if="view === 'detail' && selectedGameId !== null"
@@ -198,13 +240,37 @@ onUnmounted(() => {
 
     <div v-if="toast" class="toast" :class="{ error: toast.error }">{{ toast.text }}</div>
 
-    <!-- v0.5.0：收藏架管理弹窗（新建 / 重命名 / 删除 / 手动排序） -->
-    <CollectionManagerDialog
-      v-model:open="collectionManagerOpen"
-      :collections="collections"
-      @toast="showToast"
-      @changed="reloadCollections"
-    />
+    <!-- v0.5.0：极简新建收藏弹窗 -->
+    <div
+      v-if="createCollectionOpen"
+      class="simple-modal-mask"
+      @click.self="closeCreateCollectionModal"
+      @keydown.esc="closeCreateCollectionModal"
+    >
+      <div class="simple-modal">
+        <h3 class="simple-modal-title">新建收藏</h3>
+        <input
+          ref="createCollectionInputEl"
+          v-model="createCollectionName"
+          type="text"
+          maxlength="32"
+          class="simple-modal-input"
+          placeholder="收藏夹名称"
+          @keydown.enter="submitCreateCollection"
+        />
+        <div class="simple-modal-footer">
+          <button type="button" class="wall-btn" @click="closeCreateCollectionModal">取消</button>
+          <button
+            type="button"
+            class="wall-btn primary"
+            :disabled="createCollectionBusy"
+            @click="submitCreateCollection"
+          >
+            确定
+          </button>
+        </div>
+      </div>
+    </div>
 
     <!-- 全局确认对话框（替代 window.confirm） -->
     <ConfirmDialog />

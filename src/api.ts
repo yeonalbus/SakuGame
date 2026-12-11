@@ -226,6 +226,15 @@ export const api = {
   /** 单游戏覆盖设置所属收藏夹（编辑档案保存时使用） */
   setGameCollections: (gameId: number, collectionIds: number[]) =>
     invoke<void>("set_game_collections", { gameId, collectionIds }),
+  /** 置顶 / 取消置顶收藏夹到侧栏（最多 5 个） */
+  setCollectionPinned: (collectionId: number, pinned: boolean) =>
+    invoke<void>("set_collection_pinned", { collectionId, pinned }),
+  /** 为收藏夹设置自定义封面（导入 SakuMeta\bookshelf） */
+  setCollectionCover: (collectionId: number, sourcePath: string) =>
+    invoke<string>("set_collection_cover", { collectionId, sourcePath }),
+  /** 清除收藏夹自定义封面，恢复默认 */
+  clearCollectionCover: (collectionId: number) =>
+    invoke<void>("clear_collection_cover", { collectionId }),
 };
 
 export function onScanProgress(cb: (p: ScanProgress) => void): Promise<UnlistenFn> {
