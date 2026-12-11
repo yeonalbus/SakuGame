@@ -18,12 +18,13 @@ use crate::locator;
 use crate::metadata;
 use crate::plugins;
 use crate::models::{
-    AlterRef, AlterSummary, AppPathsInfo, BlocklistRow, CacheConfig, CacheUsage, ExecutableRow,
-    ExeCandidate, GameDetail, GameMetadataPatch, GameRow, GameVersionRow, LocatorKind, MetaImageKind,
-    MetadataConflictChoice, MetadataCreators, MetadataFetchOutcome, MetadataSearchItem,
-    MissingGameRow, NetworkConfig, NewRepository, RepositoryDeletePreview, RepositoryLocator,
-    RepositoryRow, ScanPhase, ScanProgress, ScanScope, ScanSummary, SearchHint, TransferPreflight,
-    TransferTaskView, UnblockOutcome, VersionState, VideoAvailability, WritebackCandidates,
+    AlterRef, AlterSummary, AppPathsInfo, BlocklistRow, CacheConfig, CacheUsage, CollectionRow,
+    ExecutableRow, ExeCandidate, GameDetail, GameMetadataPatch, GameRow, GameVersionRow, LocatorKind,
+    MetaImageKind, MetadataConflictChoice, MetadataCreators, MetadataFetchOutcome,
+    MetadataSearchItem, MissingGameRow, NetworkConfig, NewRepository, RepositoryDeletePreview,
+    RepositoryLocator, RepositoryRow, ScanPhase, ScanProgress, ScanScope, ScanSummary, SearchHint,
+    TransferPreflight, TransferTaskView, UnblockOutcome, VersionState, VideoAvailability,
+    WritebackCandidates,
 };
 use crate::play_monitor;
 use crate::scanner::{self, ScanConfig, ScanControl};
@@ -2879,6 +2880,338 @@ pub fn open_version_path(
 }
 
 // ---------------------------------------------------------------------------
+// v0.5.0：收藏架（多收藏夹，多对多归属）
+// ---------------------------------------------------------------------------
+
+/// 收藏夹名称规范化：`trim()` 后非空、长度上限 32 字
+fn normalize_collection_name(name: &str) -> AppResult<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("收藏夹名称不能为空".into()));
+    }
+    if trimmed.chars().count() > 32 {
+        return Err(AppError::InvalidInput("收藏夹名称不能超过 32 个字符".into()));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 重名校验：名称列 `COLLATE NOCASE`，不区分大小写；`exclude_id` 用于重命名排除自身
+fn ensure_collection_name_free(
+    conn: &Connection,
+    name: &str,
+    exclude_id: Option<i64>,
+) -> AppResult<()> {
+    let hit: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM collections WHERE name = ?1 COLLATE NOCASE
+             AND (?2 IS NULL OR id != ?2)",
+            params![name, exclude_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if hit.is_some() {
+        return Err(AppError::InvalidInput("已存在同名收藏夹".into()));
+    }
+    Ok(())
+}
+
+/// 收藏夹存在性校验（不存在统一按业务错误返回）
+fn ensure_collection_exists(conn: &Connection, collection_id: i64) -> AppResult<()> {
+    let hit: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM collections WHERE id=?1",
+            params![collection_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if hit.is_none() {
+        return Err(AppError::InvalidInput("收藏夹不存在".into()));
+    }
+    Ok(())
+}
+
+fn list_collections_impl(conn: &Connection) -> AppResult<Vec<CollectionRow>> {
+    let mut rows: Vec<CollectionRow> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, name, sort_order, created_at, updated_at FROM collections
+             ORDER BY sort_order ASC, id ASC",
+        )?;
+        let collected: Vec<CollectionRow> = stmt
+            .query_map([], |r| {
+                Ok(CollectionRow {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    sort_order: r.get(2)?,
+                    created_at: r.get(3)?,
+                    updated_at: r.get(4)?,
+                    game_ids: Vec::new(),
+                })
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        collected
+    };
+
+    // 只计有效档案（missing 不删关系、不计数；重扫找回后自动重新出现）
+    let mut games_stmt = conn.prepare(
+        "SELECT cg.game_id FROM collection_games cg
+         JOIN games g ON g.id = cg.game_id
+         WHERE cg.collection_id = ?1 AND g.status = 'ok'
+         ORDER BY cg.game_id",
+    )?;
+    for row in rows.iter_mut() {
+        row.game_ids = games_stmt
+            .query_map(params![row.id], |r| r.get(0))?
+            .filter_map(|r| r.ok())
+            .collect();
+    }
+    Ok(rows)
+}
+
+fn create_collection_impl(conn: &Connection, name: &str) -> AppResult<CollectionRow> {
+    let name = normalize_collection_name(name)?;
+    ensure_collection_name_free(conn, &name, None)?;
+    let tx = conn.unchecked_transaction()?;
+    let next: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM collections",
+        [],
+        |r| r.get(0),
+    )?;
+    let now = Db::now();
+    tx.execute(
+        "INSERT INTO collections(name, sort_order, created_at, updated_at) VALUES(?1, ?2, ?3, ?4)",
+        params![name, next, now, now],
+    )?;
+    let id = tx.last_insert_rowid();
+    tx.commit()?;
+    Ok(CollectionRow {
+        id,
+        name,
+        sort_order: next,
+        created_at: now.clone(),
+        updated_at: now,
+        game_ids: Vec::new(),
+    })
+}
+
+fn rename_collection_impl(conn: &Connection, collection_id: i64, name: &str) -> AppResult<()> {
+    let name = normalize_collection_name(name)?;
+    ensure_collection_exists(conn, collection_id)?;
+    ensure_collection_name_free(conn, &name, Some(collection_id))?;
+    conn.execute(
+        "UPDATE collections SET name=?1, updated_at=?2 WHERE id=?3",
+        params![name, Db::now(), collection_id],
+    )?;
+    Ok(())
+}
+
+/// 删除收藏夹（级联清 `collection_games`，绝不动 `games`）
+fn delete_collection_impl(conn: &Connection, collection_id: i64) -> AppResult<()> {
+    let affected = conn.execute(
+        "DELETE FROM collections WHERE id=?1",
+        params![collection_id],
+    )?;
+    if affected == 0 {
+        return Err(AppError::InvalidInput("收藏夹不存在".into()));
+    }
+    Ok(())
+}
+
+/// 手动重排：传入顺序取 `0, 1, 2, …`；未列出的收藏夹按原 `(sort_order, id)` 相对序接末尾
+fn reorder_collections_impl(conn: &Connection, ordered_ids: &[i64]) -> AppResult<()> {
+    let mut original: Vec<(i64, i64)> = {
+        let mut stmt = conn.prepare("SELECT id, sort_order FROM collections")?;
+        let collected: Vec<(i64, i64)> = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+            .filter_map(|r| r.ok())
+            .collect();
+        collected
+    };
+    original.sort_by_key(|(id, order)| (*order, *id));
+
+    // 去重 + 过滤不存在的 id（保持传入的相对顺序）
+    let mut listed: Vec<i64> = Vec::new();
+    for id in ordered_ids {
+        if listed.contains(id) || !original.iter().any(|(oid, _)| oid == id) {
+            continue;
+        }
+        listed.push(*id);
+    }
+    let rest: Vec<i64> = original
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| !listed.contains(id))
+        .collect();
+
+    let tx = conn.unchecked_transaction()?;
+    for (index, id) in listed.iter().chain(rest.iter()).enumerate() {
+        tx.execute(
+            "UPDATE collections SET sort_order=?1 WHERE id=?2",
+            params![index as i64, *id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn add_games_to_collection_impl(
+    conn: &Connection,
+    collection_id: i64,
+    game_ids: &[i64],
+) -> AppResult<usize> {
+    if game_ids.is_empty() {
+        return Ok(0);
+    }
+    ensure_collection_exists(conn, collection_id)?;
+    let tx = conn.unchecked_transaction()?;
+    let now = Db::now();
+    let mut inserted = 0usize;
+    let mut seen: HashSet<i64> = HashSet::new();
+    for game_id in game_ids {
+        if !seen.insert(*game_id) {
+            continue;
+        }
+        // 已存在的关系 IGNORE；不存在的 game 由 EXISTS 守卫跳过（避免外键报错）
+        inserted += tx.execute(
+            "INSERT OR IGNORE INTO collection_games(collection_id, game_id, added_at)
+             SELECT ?1, ?2, ?3 WHERE EXISTS(SELECT 1 FROM games WHERE id = ?2)",
+            params![collection_id, game_id, now],
+        )?;
+    }
+    tx.commit()?;
+    Ok(inserted)
+}
+
+fn remove_games_from_collection_impl(
+    conn: &Connection,
+    collection_id: i64,
+    game_ids: &[i64],
+) -> AppResult<usize> {
+    if game_ids.is_empty() {
+        return Ok(0);
+    }
+    ensure_collection_exists(conn, collection_id)?;
+    let tx = conn.unchecked_transaction()?;
+    let mut removed = 0usize;
+    for game_id in game_ids {
+        removed += tx.execute(
+            "DELETE FROM collection_games WHERE collection_id=?1 AND game_id=?2",
+            params![collection_id, game_id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(removed)
+}
+
+/// 单游戏覆盖设置所属收藏夹集合（先删后插；供「编辑档案」使用）
+fn set_game_collections_impl(
+    conn: &Connection,
+    game_id: i64,
+    collection_ids: &[i64],
+) -> AppResult<()> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM games WHERE id=?1",
+            params![game_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(AppError::GameNotFound(game_id));
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM collection_games WHERE game_id=?1",
+        params![game_id],
+    )?;
+    let now = Db::now();
+    let mut seen: HashSet<i64> = HashSet::new();
+    for collection_id in collection_ids {
+        if !seen.insert(*collection_id) {
+            continue;
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO collection_games(collection_id, game_id, added_at)
+             SELECT ?1, ?2, ?3 WHERE EXISTS(SELECT 1 FROM collections WHERE id = ?1)",
+            params![collection_id, game_id, now],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_collections(state: State<'_, AppState>) -> AppResult<Vec<CollectionRow>> {
+    state.db.with(list_collections_impl)
+}
+
+#[tauri::command]
+pub fn create_collection(
+    state: State<'_, AppState>,
+    name: String,
+) -> AppResult<CollectionRow> {
+    state.db.with(|conn| create_collection_impl(conn, &name))
+}
+
+#[tauri::command]
+pub fn rename_collection(
+    state: State<'_, AppState>,
+    collection_id: i64,
+    name: String,
+) -> AppResult<()> {
+    state.db
+        .with(|conn| rename_collection_impl(conn, collection_id, &name))
+}
+
+#[tauri::command]
+pub fn delete_collection(state: State<'_, AppState>, collection_id: i64) -> AppResult<()> {
+    state.db
+        .with(|conn| delete_collection_impl(conn, collection_id))
+}
+
+#[tauri::command]
+pub fn reorder_collections(
+    state: State<'_, AppState>,
+    ordered_ids: Vec<i64>,
+) -> AppResult<()> {
+    state.db
+        .with(|conn| reorder_collections_impl(conn, &ordered_ids))
+}
+
+#[tauri::command]
+pub fn add_games_to_collection(
+    state: State<'_, AppState>,
+    collection_id: i64,
+    game_ids: Vec<i64>,
+) -> AppResult<usize> {
+    state
+        .db
+        .with(|conn| add_games_to_collection_impl(conn, collection_id, &game_ids))
+}
+
+#[tauri::command]
+pub fn remove_games_from_collection(
+    state: State<'_, AppState>,
+    collection_id: i64,
+    game_ids: Vec<i64>,
+) -> AppResult<usize> {
+    state
+        .db
+        .with(|conn| remove_games_from_collection_impl(conn, collection_id, &game_ids))
+}
+
+#[tauri::command]
+pub fn set_game_collections(
+    state: State<'_, AppState>,
+    game_id: i64,
+    collection_ids: Vec<i64>,
+) -> AppResult<()> {
+    state
+        .db
+        .with(|conn| set_game_collections_impl(conn, game_id, &collection_ids))
+}
+
+// ---------------------------------------------------------------------------
 // v0.5.0：单测（纯函数 + 查询口径；不触发任何系统进程）
 // ---------------------------------------------------------------------------
 
@@ -3237,5 +3570,212 @@ mod tests {
         })
         .unwrap();
         assert!(game_row_of(&db, game_id).has_cached_version);
+    }
+
+    // ---- v0.5.0：收藏架（多收藏夹） ----
+
+    #[test]
+    fn collection_create_rejects_blank_and_duplicate_names() {
+        let (db, _dir) = temp_db("col_create");
+        let created = db
+            .with(|c| create_collection_impl(c, "  动作  "))
+            .expect("create");
+        assert_eq!(created.name, "动作", "名称应 trim 后入库");
+        assert_eq!(created.sort_order, 0, "首个收藏夹 sort_order = 0");
+
+        // 大小写差异视为重名（COLLATE NOCASE）
+        let dup = db.with(|c| create_collection_impl(c, "动作"));
+        assert!(matches!(dup, Err(AppError::InvalidInput(_))));
+        db.with(|c| create_collection_impl(c, "Action"))
+            .expect("首个 Action");
+        let dup_case = db.with(|c| create_collection_impl(c, " action "));
+        assert!(matches!(dup_case, Err(AppError::InvalidInput(_))));
+
+        // 空名 / 超长名
+        assert!(matches!(
+            db.with(|c| create_collection_impl(c, "   ")),
+            Err(AppError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            db.with(|c| create_collection_impl(c, &"长".repeat(33))),
+            Err(AppError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn collection_reorder_keeps_unlisted_relative_order() {
+        let (db, _dir) = temp_db("col_order");
+        let ids: Vec<i64> = ["甲", "乙", "丙", "丁"]
+            .iter()
+            .map(|n| {
+                db.with(|c| create_collection_impl(c, n))
+                    .expect("create")
+                    .id
+            })
+            .collect();
+
+        // 只把丁提到最前：未列出的甲 / 乙 / 丙按原相对序接在后面
+        db.with(|c| reorder_collections_impl(c, &[ids[3]]))
+            .expect("reorder");
+        let names: Vec<String> = db
+            .with(|c| list_collections_impl(c))
+            .expect("list")
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(
+            names,
+            vec!["丁", "甲", "乙", "丙"],
+            "未列出项按原 (sort_order, id) 相对序排到末尾"
+        );
+
+        // 重复 id 去重、不存在的 id 忽略
+        db.with(|c| reorder_collections_impl(c, &[ids[1], 9999, ids[1], ids[0]]))
+            .expect("reorder2");
+        let names2: Vec<String> = db
+            .with(|c| list_collections_impl(c))
+            .expect("list")
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names2, vec!["乙", "甲", "丁", "丙"]);
+    }
+
+    #[test]
+    fn collection_membership_is_idempotent_and_missing_filtered() {
+        let (db, _dir) = temp_db("col_membership");
+        let (_, game_a, _) = seed_game_with_version(&db, "G0001", "G0001/v1");
+        let (_, game_b, _) = seed_game_with_version(&db, "G0002", "G0002/v1");
+        let c1 = db
+            .with(|c| create_collection_impl(c, "主收藏"))
+            .expect("c1")
+            .id;
+        let c2 = db
+            .with(|c| create_collection_impl(c, "二收藏"))
+            .expect("c2")
+            .id;
+
+        // 批量加入幂等：重复 id 去重、重复加入不新增
+        let added = db
+            .with(|c| add_games_to_collection_impl(c, c1, &[game_a, game_b, game_a]))
+            .expect("add");
+        assert_eq!(added, 2);
+        let again = db
+            .with(|c| add_games_to_collection_impl(c, c1, &[game_a, game_b]))
+            .expect("add again");
+        assert_eq!(again, 0, "重复加入不得新增关系");
+
+        // 多对多：同一游戏可同时属于多个收藏夹
+        db.with(|c| add_games_to_collection_impl(c, c2, &[game_a]))
+            .expect("add c2");
+        let listed = db.with(|c| list_collections_impl(c)).expect("list");
+        assert_eq!(listed[0].game_ids, vec![game_a, game_b]);
+        assert_eq!(listed[1].game_ids, vec![game_a]);
+
+        // missing 不计入但关系保留；恢复 ok 后自动重新出现
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE games SET status='missing' WHERE id=?1",
+                params![game_a],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let filtered = db.with(|c| list_collections_impl(c)).expect("list missing");
+        assert_eq!(filtered[0].game_ids, vec![game_b], "missing 游戏不得计入");
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE games SET status='ok' WHERE id=?1",
+                params![game_a],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let restored = db.with(|c| list_collections_impl(c)).expect("list restored");
+        assert_eq!(
+            restored[0].game_ids,
+            vec![game_a, game_b],
+            "失效找回后应自动恢复显示"
+        );
+
+        // 批量移出：不存在的关系返回 0
+        let removed = db
+            .with(|c| remove_games_from_collection_impl(c, c1, &[game_a, game_b]))
+            .expect("remove");
+        assert_eq!(removed, 2);
+        let removed_again = db
+            .with(|c| remove_games_from_collection_impl(c, c1, &[game_a]))
+            .expect("remove again");
+        assert_eq!(removed_again, 0);
+
+        // 单游戏覆盖设置：先删后插
+        db.with(|c| set_game_collections_impl(c, game_a, &[c2]))
+            .expect("set");
+        let after_set = db.with(|c| list_collections_impl(c)).expect("list after set");
+        assert!(after_set[0].game_ids.is_empty());
+        assert_eq!(after_set[1].game_ids, vec![game_a]);
+        assert!(matches!(
+            db.with(|c| set_game_collections_impl(c, 999, &[])),
+            Err(AppError::GameNotFound(999))
+        ));
+        // 加入不存在的收藏夹被静默忽略（外键守卫）
+        db.with(|c| set_game_collections_impl(c, game_b, &[9999]))
+            .expect("unknown collection ignored");
+        let after_unknown = db.with(|c| list_collections_impl(c)).expect("list after unknown");
+        assert!(after_unknown.iter().all(|c| !c.game_ids.contains(&game_b)));
+    }
+
+    #[test]
+    fn collection_rename_delete_and_persistence() {
+        let (db, dir) = temp_db("col_rename");
+        let (_, game_a, _) = seed_game_with_version(&db, "G0001", "G0001/v1");
+        let c1 = db
+            .with(|c| create_collection_impl(c, "旧名"))
+            .expect("c1")
+            .id;
+        let c2 = db
+            .with(|c| create_collection_impl(c, "另一个"))
+            .expect("c2")
+            .id;
+        db.with(|c| add_games_to_collection_impl(c, c1, &[game_a]))
+            .expect("add");
+
+        // 重命名：撞名拒绝（含大小写差异）；改自身同名允许
+        assert!(matches!(
+            db.with(|c| rename_collection_impl(c, c2, " 旧名 ")),
+            Err(AppError::InvalidInput(_))
+        ));
+        db.with(|c| rename_collection_impl(c, c1, "新名"))
+            .expect("rename");
+        db.with(|c| rename_collection_impl(c, c1, "新名"))
+            .expect("rename to self name");
+
+        // 删除：只删收藏夹与关联，绝不动 games
+        db.with(|c| delete_collection_impl(c, c1)).expect("delete");
+        let (games, left): (i64, i64) = db
+            .with(|c| {
+                let games = c.query_row("SELECT COUNT(*) FROM games", [], |r| r.get(0))?;
+                let left = c.query_row("SELECT COUNT(*) FROM collection_games", [], |r| r.get(0))?;
+                Ok((games, left))
+            })
+            .expect("count");
+        assert_eq!(games, 1, "删收藏夹不得删除游戏档案");
+        assert_eq!(left, 0, "关联应被级联清空");
+        assert!(matches!(
+            db.with(|c| delete_collection_impl(c, c1)),
+            Err(AppError::InvalidInput(_))
+        ));
+
+        // 重开库：重命名 / 删除均已持久化
+        drop(db);
+        let db2 = Db::open(&dir.join("test.db")).expect("reopen");
+        let names: Vec<String> = db2
+            .with(|c| list_collections_impl(c))
+            .expect("list")
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, vec!["另一个"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -387,6 +387,19 @@ pub struct GameRow {
     pub meta_release_date_key: Option<i32>,
 }
 
+/// 收藏夹行（v11；一个游戏可同时属于多个收藏夹）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollectionRow {
+    pub id: i64,
+    pub name: String,
+    /// 手动排序序号（`reorder_collections` 维护；同名冲突由 NOCASE UNIQUE 拦截）
+    pub sort_order: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    /// 所属游戏档案 id（仅 `games.status = 'ok'` 的有效档案；失效不删关系、不计入）
+    pub game_ids: Vec<i64>,
+}
+
 /// 版本内的启动项行（扫描候选或手动指定）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutableRow {

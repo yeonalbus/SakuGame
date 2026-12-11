@@ -145,7 +145,8 @@ impl Db {
 /// v8（v0.4.0）：game_metadata 追加 raw_tags_json；存量 tags_json 一次性归一化为词表 genre_id。
 /// v9（v0.5.0）：game_versions 追加 play_count / play_duration_secs（游玩次数与累计时长）。
 /// v10（v0.5.0）：game_versions 追加 anchor_created_at（锚点首次创建时间，Unix 秒，主页排序用）。
-pub const SCHEMA_VERSION: i32 = 10;
+/// v11（v0.5.0）：追加 collections / collection_games 两表（收藏架多对多归属）。
+pub const SCHEMA_VERSION: i32 = 11;
 
 /// 仓库根级目录排除名单默认值（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）
 pub const DEFAULT_ROOT_EXCLUDED_DIRS: &str = r##"["#recycle","@eaDir","#snapshot","$RECYCLE.BIN","System Volume Information","lost+found",".Trash*",".DS_Store"]"##;
@@ -390,6 +391,23 @@ CREATE TABLE IF NOT EXISTS game_metadata (
     videos_json     TEXT    NOT NULL DEFAULT '[]',
     updated_at      TEXT    NOT NULL
 );
+
+-- 收藏夹（v11；多对多归属，一个游戏可同时属于多个收藏夹）
+CREATE TABLE IF NOT EXISTS collections (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT    NOT NULL COLLATE NOCASE UNIQUE,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT    NOT NULL,
+    updated_at TEXT    NOT NULL
+);
+
+-- 收藏夹 ↔ 游戏档案关联（v11；游戏彻底删除时级联清理，失效不删）
+CREATE TABLE IF NOT EXISTS collection_games (
+    collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+    game_id       INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+    added_at      TEXT    NOT NULL,
+    PRIMARY KEY (collection_id, game_id)
+);
 "#;
 
 const INDEXES: &str = r#"
@@ -406,6 +424,7 @@ CREATE INDEX IF NOT EXISTS idx_cache_repo       ON cache_entries(repository_id, 
 CREATE INDEX IF NOT EXISTS idx_cache_version    ON cache_entries(version_id);
 CREATE INDEX IF NOT EXISTS idx_alter_version    ON alter_files(version_id, scope);
 CREATE INDEX IF NOT EXISTS idx_baseline_version ON mtime_baseline(version_id, scope);
+CREATE INDEX IF NOT EXISTS idx_collection_games_game_id ON collection_games(game_id);
 "#;
 
 fn table_exists(conn: &Connection, name: &str) -> AppResult<bool> {
@@ -654,7 +673,7 @@ mod tests {
         let (db, dir) = temp_db("meta");
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("10")
+            Some("11")
         );
         db.with(|c| {
             assert!(table_has_column(c, "games", "missing_resolved")?);
@@ -721,11 +740,11 @@ mod tests {
             Some("1")
         );
 
-        // 二次打开：标记已写入，不重复迁移；schema_version 已升到 9
+        // 二次打开：标记已写入，不重复迁移；schema_version 已升到 11
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("10")
+            Some("11")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -805,7 +824,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("10")
+            Some("11")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -886,7 +905,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("10")
+            Some("11")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -984,6 +1003,139 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v11 新库：collections / collection_games 两表与索引齐备，
+    /// 名称不区分大小写唯一，删档案级联清关联
+    #[test]
+    fn schema_v11_collections_tables() {
+        let (db, dir) = temp_db("v11");
+        db.with(|c| {
+            let n: i64 = c.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN
+                 ('collections','collection_games')",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(n, 2, "v11 两张收藏夹表应建齐");
+            let idx: i64 = c.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index'
+                 AND name='idx_collection_games_game_id'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(idx, 1, "collection_games(game_id) 索引应存在");
+
+            c.execute(
+                "INSERT INTO repositories(id, name, relative_root, created_at) VALUES(1,'R','','x')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO games(id, repository_id, relative_path, layout, display_name,
+                    size_bytes, status, created_at, updated_at)
+                 VALUES(1,1,'G','standard','G',0,'ok','x','x')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO collections(id, name, sort_order, created_at, updated_at)
+                 VALUES(1,'Action',0,'x','x')",
+                [],
+            )?;
+            // COLLATE NOCASE UNIQUE：大小写不同视为重名
+            let dup = c.execute(
+                "INSERT INTO collections(name, sort_order, created_at, updated_at)
+                 VALUES('action',1,'x','x')",
+                [],
+            );
+            assert!(dup.is_err(), "同名（大小写不同）必须被 UNIQUE 拦截");
+
+            c.execute(
+                "INSERT INTO collection_games(collection_id, game_id, added_at) VALUES(1,1,'x')",
+                [],
+            )?;
+            c.execute("DELETE FROM games WHERE id=1", [])?;
+            let left: i64 = c.query_row("SELECT COUNT(*) FROM collection_games", [], |r| r.get(0))?;
+            assert_eq!(left, 0, "删档案应级联清空收藏关联");
+            // 删收藏夹只级联清关联，不动 games
+            c.execute("INSERT INTO games(id, repository_id, relative_path, layout, display_name,
+                    size_bytes, status, created_at, updated_at)
+                 VALUES(2,1,'G2','standard','G2',0,'ok','x','x')", [])?;
+            c.execute(
+                "INSERT INTO collection_games(collection_id, game_id, added_at) VALUES(1,2,'x')",
+                [],
+            )?;
+            c.execute("DELETE FROM collections WHERE id=1", [])?;
+            let games: i64 = c.query_row("SELECT COUNT(*) FROM games", [], |r| r.get(0))?;
+            assert_eq!(games, 1, "删收藏夹不得删除游戏档案");
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v10 旧库（无收藏夹两表）→ v11 迁移：补两表与索引、既有行不丢、二次打开幂等
+    #[test]
+    fn migrate_v10_adds_collections_tables() {
+        let dir = std::env::temp_dir().join(format!("sakugame_db_v11_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v10.db");
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+                 CREATE TABLE repositories(id INTEGER PRIMARY KEY, name TEXT, share_name TEXT,
+                    relative_root TEXT, active_locator TEXT, created_at TEXT, last_scan_at TEXT,
+                    is_offline INTEGER NOT NULL DEFAULT 0, cache_slot INTEGER);
+                 CREATE TABLE games(id INTEGER PRIMARY KEY, repository_id INTEGER,
+                    relative_path TEXT, layout TEXT, display_name TEXT, game_code TEXT,
+                    cover_path TEXT, size_bytes INTEGER, selected_version_id INTEGER,
+                    status TEXT, missing_resolved INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT, updated_at TEXT);
+                 CREATE TABLE game_versions(
+                    id INTEGER PRIMARY KEY, game_id INTEGER, relative_path TEXT,
+                    version_label TEXT, display_name TEXT, note TEXT, game_type TEXT,
+                    size_bytes INTEGER, source TEXT, status TEXT, created_at TEXT,
+                    updated_at TEXT, version_uuid TEXT, last_known_path TEXT,
+                    anchor_hash TEXT, user_path TEXT,
+                    play_count INTEGER NOT NULL DEFAULT 0,
+                    play_duration_secs INTEGER NOT NULL DEFAULT 0,
+                    anchor_created_at INTEGER);
+                 INSERT INTO repositories(id,name,relative_root,created_at) VALUES(1,'R','','x');
+                 INSERT INTO games(id,repository_id,relative_path,layout,display_name,size_bytes,
+                    status,created_at,updated_at) VALUES(1,1,'G','standard','G',0,'ok','x','x');
+                 INSERT INTO game_versions(id,game_id,relative_path,version_label,display_name,
+                    game_type,size_bytes,source,status,created_at,updated_at)
+                    VALUES(1,1,'G/Ver','Ver','Ver','folder',0,'scan','ok','x','x');",
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        db.with(|c| {
+            let n: i64 = c.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN
+                 ('collections','collection_games')",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(n, 2, "v10 → v11 应补出两张收藏夹表");
+            let games: i64 = c.query_row("SELECT COUNT(*) FROM games", [], |r| r.get(0))?;
+            let versions: i64 =
+                c.query_row("SELECT COUNT(*) FROM game_versions", [], |r| r.get(0))?;
+            assert_eq!((games, versions), (1, 1), "既有行不得丢失");
+            Ok(())
+        })
+        .unwrap();
+
+        // 二次打开：幂等，不重复建表，schema_version = 11
+        let db2 = Db::open(&path).unwrap();
+        assert_eq!(
+            db2.get_setting("schema_version").unwrap().as_deref(),
+            Some("11")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
