@@ -1398,12 +1398,29 @@ pub fn import_meta_image(
     Ok(dest.to_string_lossy().to_string())
 }
 
-/// 清理不再被引用的图集文件：详情配图 / 样本图目录，以及根目录下旧的 `cover.*`。
-/// 其它目录（videos / thumb / staging）与用户目录外的文件绝不动。
-pub fn cleanup_unused_media(repo_id: i64, game_uuid: &str, keep: &HashSet<String>) -> usize {
-    let Ok(meta_dir) = game_meta_dir(repo_id, game_uuid) else {
-        return 0;
-    };
+/// 将媒体路径归一化为可比对的白名单键（剥离 Windows `\\?\` / `\\?\UNC\` 长路径前缀并统一大小写与分隔符）。
+fn normalize_media_path_key(p: &str) -> String {
+    #[cfg(windows)]
+    {
+        let normalized = p.replace('/', "\\");
+        let stripped = if let Some(rest) = normalized.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = normalized.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            normalized
+        };
+        stripped.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        p.to_string()
+    }
+}
+
+/// 清理指定元数据目录下不再被引用的图集与视频文件。
+fn cleanup_unused_media_in_dir(meta_dir: &Path, keep: &HashSet<String>) -> usize {
+    let keep_keys: HashSet<String> = keep.iter().map(|p| normalize_media_path_key(p)).collect();
     let mut removed = 0usize;
     // v0.4.0：跨源覆盖时旧视频 / 视频缩略图也要清理，避免磁盘残留
     for sub in [DETAIL_IMAGE_DIR, SAMPLE_IMAGE_DIR, "videos"] {
@@ -1416,7 +1433,8 @@ pub fn cleanup_unused_media(repo_id: i64, game_uuid: &str, keep: &HashSet<String
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() || keep.contains(&path.to_string_lossy().to_string()) {
+            if path.is_dir() || keep_keys.contains(&normalize_media_path_key(&path.to_string_lossy()))
+            {
                 continue;
             }
             if fs::remove_file(scanner::extend_path(&path)).is_ok() {
@@ -1424,7 +1442,7 @@ pub fn cleanup_unused_media(repo_id: i64, game_uuid: &str, keep: &HashSet<String
             }
         }
     }
-    if let Ok(entries) = fs::read_dir(scanner::extend_path(&meta_dir)) {
+    if let Ok(entries) = fs::read_dir(scanner::extend_path(meta_dir)) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
@@ -1434,7 +1452,7 @@ pub fn cleanup_unused_media(repo_id: i64, game_uuid: &str, keep: &HashSet<String
             if !(name.starts_with("cover.") || name.starts_with("thumb.")) {
                 continue;
             }
-            if keep.contains(&path.to_string_lossy().to_string()) {
+            if keep_keys.contains(&normalize_media_path_key(&path.to_string_lossy())) {
                 continue;
             }
             if fs::remove_file(scanner::extend_path(&path)).is_ok() {
@@ -1443,6 +1461,15 @@ pub fn cleanup_unused_media(repo_id: i64, game_uuid: &str, keep: &HashSet<String
         }
     }
     removed
+}
+
+/// 清理不再被引用的图集文件：详情配图 / 样本图目录，以及根目录下旧的 `cover.*`。
+/// 其它目录（staging）与用户目录外的文件绝不动。
+pub fn cleanup_unused_media(repo_id: i64, game_uuid: &str, keep: &HashSet<String>) -> usize {
+    let Ok(meta_dir) = game_meta_dir(repo_id, game_uuid) else {
+        return 0;
+    };
+    cleanup_unused_media_in_dir(&meta_dir, keep)
 }
 
 fn file_intact(path: &Option<String>) -> bool {
@@ -3581,5 +3608,80 @@ $J( function() {
         assert_eq!(hint.query, "1950450", "steam_appid.txt 应优先");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_cleanup_unused_media_in_dir_preserves_kept_and_removes_unused() {
+        let meta_dir =
+            std::env::temp_dir().join(format!("sakugame_meta_cleanup_{}", uuid::Uuid::new_v4()));
+        let samples_dir = meta_dir.join(SAMPLE_IMAGE_DIR);
+        let details_dir = meta_dir.join(DETAIL_IMAGE_DIR);
+        let videos_dir = meta_dir.join("videos");
+        std::fs::create_dir_all(&samples_dir).unwrap();
+        std::fs::create_dir_all(&details_dir).unwrap();
+        std::fs::create_dir_all(&videos_dir).unwrap();
+
+        let cover_kept = meta_dir.join("cover.jpg");
+        let cover_old = meta_dir.join("cover.png");
+        let thumb_kept = meta_dir.join("thumb.jpg");
+        let sample_kept = samples_dir.join("s00.jpg");
+        let sample_old = samples_dir.join("old.jpg");
+        let detail_kept = details_dir.join("d00.png");
+        let detail_old = details_dir.join("stale.png");
+        let video_kept = videos_dir.join("pv_0.mp4");
+        let video_old = videos_dir.join("old.mp4");
+
+        for p in [
+            &cover_kept,
+            &cover_old,
+            &thumb_kept,
+            &sample_kept,
+            &sample_old,
+            &detail_kept,
+            &detail_old,
+            &video_kept,
+            &video_old,
+        ] {
+            std::fs::write(p, b"data").unwrap();
+        }
+
+        // keep 中使用普通不带 `\\?\` 前缀的路径，验证在 Windows 下也能正确匹配 `read_dir(extend_path(...))`
+        let keep: HashSet<String> = [
+            cover_kept.to_string_lossy().to_string(),
+            thumb_kept.to_string_lossy().to_string(),
+            sample_kept.to_string_lossy().to_string(),
+            detail_kept.to_string_lossy().to_string(),
+            video_kept.to_string_lossy().to_string(),
+        ]
+        .into_iter()
+        .collect();
+
+        let removed = cleanup_unused_media_in_dir(&meta_dir, &keep);
+        assert_eq!(removed, 4);
+
+        assert!(cover_kept.exists());
+        assert!(thumb_kept.exists());
+        assert!(sample_kept.exists());
+        assert!(detail_kept.exists());
+        assert!(video_kept.exists());
+
+        assert!(!cover_old.exists());
+        assert!(!sample_old.exists());
+        assert!(!detail_old.exists());
+        assert!(!video_old.exists());
+
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                normalize_media_path_key(r"\\?\G:\SakuMeta\1\uuid\cover.jpg"),
+                normalize_media_path_key(r"g:/SakuMeta/1/uuid/COVER.JPG")
+            );
+            assert_eq!(
+                normalize_media_path_key(r"\\?\UNC\server\share\SakuMeta\1\uuid\cover.jpg"),
+                normalize_media_path_key(r"\\server\share\SakuMeta\1\uuid\cover.jpg")
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&meta_dir);
     }
 }
