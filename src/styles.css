@@ -6371,3 +6371,208 @@ button.xs {
 .earc-meta-cell .tag.earc-path-link:hover:not(:disabled) {
   filter: brightness(1.25);
 }
+
+/* ==========================================================================
+   v0.5.0：收藏架（侧边栏分组 + 管理弹窗）
+   ========================================================================== */
+
+/* 分组标题行带操作按钮：分隔线改为独立元素（标题 ——— 按钮） */
+.nav-section.has-actions {
+  padding-right: 6px;
+}
+
+.nav-section.has-actions::after {
+  content: none;
+}
+
+.nav-section-rule {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+  opacity: 0.75;
+}
+
+.nav-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.nav-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s;
+}
+
+.nav-icon-btn:hover:not(:disabled) {
+  color: var(--text-dim);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: transparent;
+}
+
+.nav-icon-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* 无收藏夹时的轻量新建引导 */
+.nav-item.nav-item-dashed {
+  border: 1px dashed var(--border);
+  color: var(--text-faint);
+  background: transparent;
+}
+
+.nav-item.nav-item-dashed:hover:not(:disabled) {
+  border-color: var(--accent-dim);
+  color: var(--text-dim);
+}
+
+/* ---- 收藏架管理弹窗 ---- */
+.modal.collection-manager {
+  width: 560px;
+}
+
+.cm-create-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.cm-create-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cm-error {
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: -2px 0 8px;
+}
+
+.cm-empty {
+  font-size: 13px;
+  color: var(--text-faint);
+  padding: 18px 0;
+  text-align: center;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  margin: 10px 0;
+}
+
+.cm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding: 2px;
+  margin: 10px -2px;
+}
+
+.cm-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+}
+
+.cm-item:hover {
+  background: var(--bg-hover);
+}
+
+.cm-name {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cm-name:hover:not(:disabled) {
+  color: var(--accent);
+  background: transparent;
+  border-color: transparent;
+}
+
+.cm-rename-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cm-count {
+  font-size: 12px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.cm-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.cm-move {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-dim);
+}
+
+.cm-move:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--accent-dim);
+}
+
+.cm-danger {
+  padding: 2px 8px;
+  font-size: 12px;
+  border-radius: 5px;
+  background: transparent;
+  border: 1px solid rgba(239, 107, 107, 0.45);
+  color: var(--danger);
+}
+
+.cm-danger:hover:not(:disabled) {
+  background: rgba(239, 107, 107, 0.12);
+  border-color: rgba(239, 107, 107, 0.6);
+}
+
+.cm-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  margin-top: 4px;
+}
+
+.cm-foot span {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  line-height: 1.6;
+}

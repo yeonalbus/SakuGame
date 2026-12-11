@@ -9,6 +9,7 @@ import type {
   BlocklistRow,
   CacheConfig,
   CacheUsage,
+  CollectionRow,
   ExeCandidate,
   GameDetail,
   GameMetadataPatch,
@@ -206,6 +207,25 @@ export const api = {
   /** `target = "repo"` 打开版本仓库目录，`"cache"` 打开缓存池目录 */
   openVersionPath: (versionId: number, target: "repo" | "cache") =>
     invoke<void>("open_version_path", { versionId, target }),
+
+  // ---- v0.5.0：收藏架（多收藏夹） ----
+  listCollections: () => invoke<CollectionRow[]>("list_collections"),
+  createCollection: (name: string) => invoke<CollectionRow>("create_collection", { name }),
+  renameCollection: (collectionId: number, name: string) =>
+    invoke<void>("rename_collection", { collectionId, name }),
+  deleteCollection: (collectionId: number) =>
+    invoke<void>("delete_collection", { collectionId }),
+  reorderCollections: (orderedIds: number[]) =>
+    invoke<void>("reorder_collections", { orderedIds }),
+  /** 返回实际新增条数（已存在的关系不重复计数） */
+  addGamesToCollection: (collectionId: number, gameIds: number[]) =>
+    invoke<number>("add_games_to_collection", { collectionId, gameIds }),
+  /** 返回实际移出条数 */
+  removeGamesFromCollection: (collectionId: number, gameIds: number[]) =>
+    invoke<number>("remove_games_from_collection", { collectionId, gameIds }),
+  /** 单游戏覆盖设置所属收藏夹（编辑档案保存时使用） */
+  setGameCollections: (gameId: number, collectionIds: number[]) =>
+    invoke<void>("set_game_collections", { gameId, collectionIds }),
 };
 
 export function onScanProgress(cb: (p: ScanProgress) => void): Promise<UnlistenFn> {

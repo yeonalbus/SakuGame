@@ -13,15 +13,17 @@ import {
   splitKeywords,
 } from "../homeFilterState";
 import { sortGames, sortState } from "../homeSortState";
-import type { GameRow, HomeScope, RepositoryRow } from "../types";
+import type { CollectionRow, GameRow, HomeScope, RepositoryRow } from "../types";
 
 const props = defineProps<{
   /** 全库档案（由 App.vue 统一拉取，这里不再自行查库） */
   games: GameRow[];
-  /** 次级筛选范围：全部 / 缓存 / 指定仓库 */
+  /** 次级筛选范围：全部 / 缓存 / 指定仓库 / 指定收藏夹 */
   scope: HomeScope;
   /** 仓库列表（范围文案用） */
   repositories?: RepositoryRow[];
+  /** v0.5.0：收藏夹（收藏夹视图按 `game_ids` 过滤、范围文案用） */
+  collections?: CollectionRow[];
   /** 全库档案是否仍在加载 */
   loading?: boolean;
 }>();
@@ -31,6 +33,12 @@ const emit = defineEmits<{ open: [id: number]; toast: [text: string, error?: boo
 function filterByScope(list: GameRow[], scope: HomeScope): GameRow[] {
   if (scope.kind === "all") return list;
   if (scope.kind === "cache") return list.filter((g) => g.has_cached_version);
+  if (scope.kind === "collection") {
+    const target = props.collections?.find((c) => c.id === scope.collectionId);
+    if (!target) return [];
+    const hit = new Set(target.game_ids);
+    return list.filter((g) => hit.has(g.id));
+  }
   return list.filter((g) => g.repository_id === scope.repoId);
 }
 
@@ -39,6 +47,10 @@ const scopeLabel = computed(() => {
   const scope = props.scope;
   if (scope.kind === "all") return "全部";
   if (scope.kind === "cache") return "缓存";
+  if (scope.kind === "collection") {
+    const target = props.collections?.find((c) => c.id === scope.collectionId);
+    return target?.name ?? "收藏夹";
+  }
   const repo = props.repositories?.find((r) => r.id === scope.repoId);
   return repo?.name ?? "仓库";
 });

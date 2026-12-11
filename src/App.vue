@@ -4,12 +4,13 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import Sidebar from "./components/Sidebar.vue";
 import TitleBar from "./components/TitleBar.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
+import CollectionManagerDialog from "./components/CollectionManagerDialog.vue";
 import HomeView from "./views/HomeView.vue";
 import GameDetailView from "./views/GameDetailView.vue";
 import TransferView from "./views/TransferView.vue";
 import SettingsView from "./views/SettingsView.vue";
 import { api, errorText, onScanFinished, onTransferState } from "./api";
-import type { GameRow, HomeScope, RepositoryRow, ViewKey } from "./types";
+import type { CollectionRow, GameRow, HomeScope, RepositoryRow, ViewKey } from "./types";
 
 const view = ref<ViewKey>("home");
 const selectedGameId = ref<number | null>(null);
@@ -22,8 +23,12 @@ let toastTimer: number | undefined;
 
 const repositories = ref<RepositoryRow[]>([]);
 const games = ref<GameRow[]>([]);
+/** v0.5.0：收藏夹（侧边栏收藏架 / 主页收藏夹视图 / 编辑档案共用同一份数据） */
+const collections = ref<CollectionRow[]>([]);
 const loading = ref(true);
 const homeScope = ref<HomeScope>({ kind: "all" });
+/** 收藏架管理弹窗开关（侧边栏「管理」按钮 / 空态「+ 新建收藏夹」触发） */
+const collectionManagerOpen = ref(false);
 const unlisteners: UnlistenFn[] = [];
 
 /** 侧栏徽章计数：全部 / 缓存（有任一版本已缓存）/ 各仓库 */
@@ -41,23 +46,49 @@ const counts = computed(() => {
 const sidebarActive = computed(() => {
   if (view.value !== "home") return view.value;
   const scope = homeScope.value;
-  return scope.kind === "repo" ? `repo:${scope.repoId}` : scope.kind;
+  if (scope.kind === "repo") return `repo:${scope.repoId}`;
+  if (scope.kind === "collection") return `collection:${scope.collectionId}`;
+  return scope.kind;
 });
+
+/** 当前激活的次级范围失效（仓库 / 收藏夹已被删除）时回退「全部」 */
+function ensureScopeValid() {
+  const scope = homeScope.value;
+  if (scope.kind === "repo" && !repositories.value.some((r) => r.id === scope.repoId)) {
+    homeScope.value = { kind: "all" };
+  } else if (
+    scope.kind === "collection" &&
+    !collections.value.some((c) => c.id === scope.collectionId)
+  ) {
+    homeScope.value = { kind: "all" };
+  }
+}
 
 async function reload() {
   try {
-    const [repos, list] = await Promise.all([api.listRepositories(), api.listGames(null)]);
+    const [repos, list, colls] = await Promise.all([
+      api.listRepositories(),
+      api.listGames(null),
+      api.listCollections(),
+    ]);
     repositories.value = repos;
     games.value = list;
-    // 当前激活的仓库已被删除 → 自动回退到「全部」
-    const scope = homeScope.value;
-    if (scope.kind === "repo" && !repos.some((r) => r.id === scope.repoId)) {
-      homeScope.value = { kind: "all" };
-    }
+    collections.value = colls;
+    ensureScopeValid();
   } catch (e) {
     showToast(errorText(e), true);
   } finally {
     loading.value = false;
+  }
+}
+
+/** 轻量刷新：仅拉收藏夹及其关系（增删关系 / 重命名 / 排序后调用，不重载游戏列表） */
+async function reloadCollections() {
+  try {
+    collections.value = await api.listCollections();
+    ensureScopeValid();
+  } catch (e) {
+    showToast(errorText(e), true);
   }
 }
 
@@ -113,9 +144,12 @@ onUnmounted(() => {
     <Sidebar
       :active="sidebarActive"
       :repositories="repositories"
+      :collections="collections"
       :counts="counts"
       @navigate="navigate"
       @select-scope="selectScope"
+      @open-collection-manager="collectionManagerOpen = true"
+      @create-collection="collectionManagerOpen = true"
     />
 
     <!-- 自定义无边框标题栏 -->
@@ -127,6 +161,7 @@ onUnmounted(() => {
         :games="games"
         :scope="homeScope"
         :repositories="repositories"
+        :collections="collections"
         :loading="loading"
         @open="openGame"
         @toast="showToast"
@@ -159,6 +194,14 @@ onUnmounted(() => {
     </main>
 
     <div v-if="toast" class="toast" :class="{ error: toast.error }">{{ toast.text }}</div>
+
+    <!-- v0.5.0：收藏架管理弹窗（新建 / 重命名 / 删除 / 手动排序） -->
+    <CollectionManagerDialog
+      v-model:open="collectionManagerOpen"
+      :collections="collections"
+      @toast="showToast"
+      @changed="reloadCollections"
+    />
 
     <!-- 全局确认对话框（替代 window.confirm） -->
     <ConfirmDialog />

@@ -361,11 +361,27 @@ export type ViewKey =
  * - `all`：全部有效档案
  * - `cache`：至少有一个版本已缓存到缓存池
  * - `repo`：指定仓库下的档案
+ * - `collection`：指定收藏夹内的档案（v0.5.0 收藏架）
  */
 export type HomeScope =
   | { kind: "all" }
   | { kind: "cache" }
-  | { kind: "repo"; repoId: number };
+  | { kind: "repo"; repoId: number }
+  | { kind: "collection"; collectionId: number };
+
+/** v0.5.0：收藏夹（多对多归属；`game_ids` 仅含 `status = 'ok'` 的有效档案） */
+export interface CollectionRow {
+  id: number;
+  name: string;
+  /** 手动排序序号（`reorder_collections` 维护） */
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+  game_ids: number[];
+}
+
+/** v0.5.0：侧边栏收藏夹列表排序方式 */
+export type CollectionSortMode = "title" | "created_at" | "manual";
 
 /** v0.5.0：应用关键路径（设置 → 关于，点击直达文件管理器） */
 export interface AppPathsInfo {
