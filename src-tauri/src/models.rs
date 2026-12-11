@@ -379,6 +379,12 @@ pub struct GameRow {
     /// v0.5.0：创作者（原画 / 脚本 / 声优 / 音乐，搜索字段）
     #[serde(default)]
     pub meta_creators: Option<MetadataCreators>,
+    /// v0.5.0：档案时间（游戏级所有 `status='ok'` 版本锚点 `created_at` 的最新值，Unix 秒）
+    #[serde(default)]
+    pub archive_time_secs: Option<i64>,
+    /// v0.5.0：发售日标准化键 `YYYYMMDD`（由 `release_date` 解析，仅排序用，不改存库原始字符串）
+    #[serde(default)]
+    pub meta_release_date_key: Option<i32>,
 }
 
 /// 版本内的启动项行（扫描候选或手动指定）

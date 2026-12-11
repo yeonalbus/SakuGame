@@ -236,7 +236,7 @@ pub fn delete_repository(state: State<'_, AppState>, repository_id: i64) -> AppR
 /// **新增列只能追加在尾部、不得插队**）。
 ///
 /// 索引对照见 `map_game_row`：`0..=12` 档案自身 → `13` tags_json / `14` rating / `15` cover_local →
-/// `16` has_cached_version → `17..=24` 元数据搜索字段。
+/// `16` has_cached_version → `17..=24` 元数据搜索字段 → `25` archive_time_secs。
 const GAME_ROW_SQL: &str = "SELECT g.id, g.repository_id, g.relative_path, g.layout, g.display_name,
         g.game_code, g.cover_path, g.size_bytes, g.status, g.selected_version_id, g.updated_at,
         (SELECT COUNT(*) FROM game_versions v WHERE v.game_id = g.id AND v.status = 'ok'),
@@ -256,7 +256,9 @@ const GAME_ROW_SQL: &str = "SELECT g.id, g.repository_id, g.relative_path, g.lay
         gm.release_date,
         gm.maker_name,
         gm.maker_id,
-        gm.creators_json
+        gm.creators_json,
+        (SELECT MAX(v.anchor_created_at) FROM game_versions v
+         WHERE v.game_id = g.id AND v.status = 'ok')
    FROM games g
    LEFT JOIN game_metadata gm ON gm.game_id = g.id";
 
@@ -1518,6 +1520,9 @@ fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRow> {
         meta_maker_id: r.get(23)?,
         meta_tag_ids: tag_ids,
         meta_creators,
+        // 索引 25：v0.5.0 主页档案时间排序（游戏级最新锚点创建时间，Unix 秒）
+        archive_time_secs: r.get(25)?,
+        meta_release_date_key: parse_release_date_key(release_date.as_deref()),
     })
 }
 
@@ -1550,6 +1555,131 @@ pub(crate) fn parse_release_year(raw: Option<&str>) -> Option<i32> {
         }
     }
     None
+}
+
+/// 从发售日期文本解析标准化排序键 `YYYYMMDD`（v0.5.0 主页发售日排序用）。
+///
+/// 兼容：
+/// - 完整日期：`2024-12-08` / `2024/12/08` / `2024.12.08` / `2024年12月8日`
+///   （兼容带空格如 `2025 年 8 月 21 日`）、英文月份
+///   `Dec 8, 2024` / `December 8, 2024` / `8 Dec, 2024`；
+/// - 仅年月（如 `2025-08` / `2025年8月` / `Aug 2025`）补为当月 1 日 `YYYYMM01`；
+/// - 仅年份（如 `2025`，且年份在 `1980..=2100`，排除 5 位及以上数字编号）补为当年 1 月 1 日 `YYYY0101`。
+///
+/// 无法解析（`TBA` / `即将推出` / `Coming soon` / 越界年份 / 日期字段越界）返回 `None`（排序缺失值沉底）。
+/// **不修改存库原始字符串**，仅查询组装 `GameRow` 时生成只读排序键。
+pub(crate) fn parse_release_date_key(raw: Option<&str>) -> Option<i32> {
+    let text = raw?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    // 含 ASCII 字母的文本只可能是英文月份格式（或无法解析的自由文本），交给英文分支统一裁决
+    if text.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return parse_english_date(text);
+    }
+    parse_numeric_date(text)
+}
+
+/// 英文月份表（全名 + 三字母缩写，小写）
+fn english_month(word: &str) -> Option<i32> {
+    const MONTHS: [&str; 24] = [
+        "january", "february", "march", "april", "may", "june", "july", "august", "september",
+        "october", "november", "december", "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug",
+        "sep", "oct", "nov", "dec",
+    ];
+    MONTHS
+        .iter()
+        .position(|m| *m == word)
+        .map(|i| (i % 12 + 1) as i32)
+}
+
+/// 英文月份日期：`Dec 8, 2024` / `December 8, 2024` / `8 Dec, 2024` / `Aug 2025`。
+/// 出现月份词但缺少年份时返回 `None`。
+fn parse_english_date(text: &str) -> Option<i32> {
+    let mut month: Option<i32> = None;
+    let mut numbers: Vec<&str> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            let word = text[start..i].to_ascii_lowercase();
+            if let Some(m) = english_month(&word) {
+                month = Some(m);
+            }
+        } else if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            numbers.push(&text[start..i]);
+        } else {
+            i += 1;
+        }
+    }
+    let month = month?;
+    // 4 位且落在年份区间的数字段视为年，其余 1~2 位数字段视为日
+    let mut year: Option<i32> = None;
+    let mut day: Option<i32> = None;
+    for n in &numbers {
+        match n.len() {
+            4 => {
+                if let Ok(v) = n.parse::<i32>() {
+                    if (1980..=2100).contains(&v) {
+                        year = Some(v);
+                    }
+                }
+            }
+            1 | 2 => {
+                if day.is_none() {
+                    day = n.parse::<i32>().ok();
+                }
+            }
+            _ => {}
+        }
+    }
+    build_date_key(year?, month, day.unwrap_or(1))
+}
+
+/// 数字 / 中文日期：`2024-12-08` / `2025 年 8 月 21 日` / `2025-08` / `2025`。
+/// 数字段之外只允许空白与日期分隔符；段数或段长不符即视为无法解析。
+fn parse_numeric_date(text: &str) -> Option<i32> {
+    let mut nums: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        let ch = text[i..].chars().next()?;
+        if ch.is_ascii_digit() {
+            let start = i;
+            while i < text.len() && text.as_bytes()[i].is_ascii_digit() {
+                i += 1;
+            }
+            nums.push(&text[start..i]);
+        } else {
+            if !matches!(ch, ' ' | '-' | '/' | '.' | '年' | '月' | '日') {
+                return None;
+            }
+            i += ch.len_utf8();
+        }
+    }
+    match nums.as_slice() {
+        [y] if y.len() == 4 => build_date_key(y.parse().ok()?, 1, 1),
+        [y, m] if y.len() == 4 => build_date_key(y.parse().ok()?, m.parse().ok()?, 1),
+        [y, m, d] if y.len() == 4 => {
+            build_date_key(y.parse().ok()?, m.parse().ok()?, d.parse().ok()?)
+        }
+        _ => None,
+    }
+}
+
+/// 校验并拼装 `YYYYMMDD` 整数键；年份区间沿用 `1980..=2100`。
+fn build_date_key(year: i32, month: i32, day: i32) -> Option<i32> {
+    if !(1980..=2100).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some(year * 10_000 + month * 100 + day)
 }
 
 fn load_versions(conn: &Connection, game_id: i64) -> AppResult<Vec<GameVersionRow>> {
@@ -2849,6 +2979,51 @@ mod tests {
         assert_eq!(parse_release_year(Some("2101")), None);
     }
 
+    // ---- parse_release_date_key ----
+
+    #[test]
+    fn parse_release_date_key_accepts_common_formats() {
+        assert_eq!(parse_release_date_key(Some("2024-12-08")), Some(20241208));
+        assert_eq!(parse_release_date_key(Some("2024/12/08")), Some(20241208));
+        assert_eq!(parse_release_date_key(Some("2024.12.08")), Some(20241208));
+        assert_eq!(parse_release_date_key(Some("2024年12月8日")), Some(20241208));
+        assert_eq!(
+            parse_release_date_key(Some("2025 年 8 月 21 日")),
+            Some(20250821)
+        );
+        assert_eq!(parse_release_date_key(Some("2024/8/1")), Some(20240801));
+        assert_eq!(parse_release_date_key(Some("Dec 8, 2024")), Some(20241208));
+        assert_eq!(parse_release_date_key(Some("December 8, 2024")), Some(20241208));
+        assert_eq!(parse_release_date_key(Some("8 Dec, 2024")), Some(20241208));
+        assert_eq!(parse_release_date_key(Some("Aug 21, 2025")), Some(20250821));
+    }
+
+    #[test]
+    fn parse_release_date_key_fills_incomplete_dates() {
+        assert_eq!(parse_release_date_key(Some("2025-08")), Some(20250801));
+        assert_eq!(parse_release_date_key(Some("2025年8月")), Some(20250801));
+        assert_eq!(parse_release_date_key(Some("Aug 2025")), Some(20250801));
+        assert_eq!(parse_release_date_key(Some("August 2025")), Some(20250801));
+        assert_eq!(parse_release_date_key(Some("2025")), Some(20250101));
+    }
+
+    #[test]
+    fn parse_release_date_key_rejects_invalid() {
+        assert_eq!(parse_release_date_key(None), None);
+        assert_eq!(parse_release_date_key(Some("   ")), None);
+        assert_eq!(parse_release_date_key(Some("TBA")), None);
+        assert_eq!(parse_release_date_key(Some("Coming soon")), None);
+        assert_eq!(parse_release_date_key(Some("即将推出")), None);
+        // 5 位数字段是编号，不得被当成日期
+        assert_eq!(parse_release_date_key(Some("12345")), None);
+        // 越界年份
+        assert_eq!(parse_release_date_key(Some("1975-01-01")), None);
+        assert_eq!(parse_release_date_key(Some("2101")), None);
+        // 越界月 / 日
+        assert_eq!(parse_release_date_key(Some("2024-13-01")), None);
+        assert_eq!(parse_release_date_key(Some("2024-02-32")), None);
+    }
+
     // ---- probe_repository_root ----
 
     #[test]
@@ -3016,6 +3191,31 @@ mod tests {
         let creators = row.meta_creators.expect("creators 应反序列化成功");
         assert_eq!(creators.illust_by, vec!["原画A".to_string()]);
         assert!(creators.scenario_by.is_empty());
+    }
+
+    /// v0.5.0：GameRow 同时携带档案时间（版本层锚点最新值）与发售日标准化键
+    #[test]
+    fn game_row_carries_archive_time_and_release_key() {
+        let (db, _dir) = temp_db("row_archive");
+        let (_, game_id, version_id) = seed_game_with_version(&db, "G0001", "G0001/v1");
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE game_versions SET anchor_created_at=1750000000 WHERE id=?1",
+                params![version_id],
+            )?;
+            c.execute(
+                "INSERT INTO game_metadata(game_id, release_date, updated_at)
+                 VALUES(?1, 'Dec 8, 2024', 'now')",
+                params![game_id],
+            )?;
+            Ok(())
+        })
+        .expect("seed archive/release");
+
+        let row = game_row_of(&db, game_id);
+        assert_eq!(row.archive_time_secs, Some(1_750_000_000));
+        assert_eq!(row.meta_release_date_key, Some(20241208));
+        assert_eq!(row.meta_release_year, Some(2024), "既有年份字段保持可用");
     }
 
     #[test]

@@ -74,6 +74,8 @@ pub struct AnchorSync {
     pub state: &'static str,
     /// 落盘后锚点字节的 blake3；skipped 时为空
     pub hash: String,
+    /// 锚点内的 `created_at`（Unix 秒；主页档案时间排序用）；skipped 时为空
+    pub created_at: Option<i64>,
 }
 
 impl AnchorSync {
@@ -81,6 +83,7 @@ impl AnchorSync {
         AnchorSync {
             state: "skipped",
             hash: String::new(),
+            created_at: None,
         }
     }
 }
@@ -106,7 +109,7 @@ pub fn ensure_anchor(version_root: &Path, game_uuid: &str, version_uuid: &str) -
         None => true,
         Some(a) => a.game_uuid != game_uuid || a.version_uuid != version_uuid,
     };
-    let state = if need_write {
+    let (state, created_at) = if need_write {
         let anchor = SakuAnchor {
             schema_version: app_version().to_string(),
             game_uuid: game_uuid.to_string(),
@@ -115,17 +118,19 @@ pub fn ensure_anchor(version_root: &Path, game_uuid: &str, version_uuid: &str) -
         };
         write_anchor(&path, &anchor)?;
         if existing.is_some() {
-            "rewritten"
+            ("rewritten", Some(anchor.created_at))
         } else {
-            "created"
+            ("created", Some(anchor.created_at))
         }
     } else {
-        "ok"
+        // !need_write 时 existing 必然为 Some（见上方 need_write 判定）
+        ("ok", existing.as_ref().map(|a| a.created_at))
     };
     let bytes = std::fs::read(extend_path(&path)).unwrap_or_default();
     Ok(AnchorSync {
         state,
         hash: hash_bytes(&bytes),
+        created_at,
     })
 }
 
@@ -205,8 +210,15 @@ fn sync_version_rows(
             Ok(sync) => {
                 db.with(|conn| {
                     conn.execute(
-                        "UPDATE game_versions SET anchor_hash=?1, last_known_path=?2 WHERE id=?3",
-                        params![sync.hash, vroot.to_string_lossy().to_string(), version_id],
+                        "UPDATE game_versions
+                         SET anchor_hash=?1, last_known_path=?2, anchor_created_at=?3
+                         WHERE id=?4",
+                        params![
+                            sync.hash,
+                            vroot.to_string_lossy().to_string(),
+                            sync.created_at,
+                            version_id
+                        ],
                     )?;
                     Ok(())
                 })?;
@@ -372,6 +384,7 @@ mod tests {
         let dir = temp_dir("createdir");
         let sync = ensure_anchor(&dir, "g-1", "v-1").unwrap();
         assert_eq!(sync.state, "created");
+        assert!(sync.created_at.is_some(), "created 时必须返回锚点创建时间");
         assert!(alter_dir(&dir).is_dir(), "扫描期应创建 SakuAlter 目录");
         assert_eq!(read_anchor(&anchor_path(&dir)).unwrap().version_uuid, "v-1");
         let _ = std::fs::remove_dir_all(&dir);
@@ -396,6 +409,7 @@ mod tests {
         let deleted = dir.join("DeletedGame").join("Ver1.0");
         let sync = ensure_anchor(&deleted, "g-1", "v-1").unwrap();
         assert_eq!(sync.state, "skipped");
+        assert!(sync.created_at.is_none(), "skipped 时不得携带创建时间");
         assert!(!deleted.exists(), "不得重建已删除的版本目录");
         assert!(!dir.join("DeletedGame").exists(), "不得重建已删除的游戏目录");
         let _ = std::fs::remove_dir_all(&dir);
@@ -407,6 +421,7 @@ mod tests {
         let dir = temp_dir("nouuid");
         let sync = ensure_anchor(&dir, "", "v-1").unwrap();
         assert_eq!(sync.state, "skipped");
+        assert!(sync.created_at.is_none(), "skipped 时不得携带创建时间");
         assert!(!alter_dir(&dir).exists(), "无 UUID 时不应动仓库目录");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -421,10 +436,12 @@ mod tests {
         assert!(!first.hash.is_empty());
         let anchor = read_anchor(&anchor_path(&dir)).expect("锚点应存在");
         assert_eq!(anchor.version_uuid, "v-1");
+        assert_eq!(first.created_at, Some(anchor.created_at));
 
         let second = ensure_anchor(&dir, "g-1", "v-1").unwrap();
         assert_eq!(second.state, "ok");
         assert_eq!(second.hash, first.hash, "重复调用不应改写");
+        assert_eq!(second.created_at, first.created_at, "已存在时应返回原创建时间");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -437,6 +454,7 @@ mod tests {
 
         let sync = ensure_anchor(&dir, "g-1", "v-2").unwrap();
         assert_eq!(sync.state, "rewritten");
+        assert!(sync.created_at.is_some(), "rewritten 时应刷新创建时间");
         assert_eq!(read_anchor(&anchor_path(&dir)).unwrap().version_uuid, "v-2");
 
         let _ = std::fs::remove_dir_all(&dir);
