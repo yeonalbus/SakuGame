@@ -6780,3 +6780,46 @@ button.xs {
   border-color: var(--accent);
   color: #fff;
 }
+
+/* ==========================================================================
+   v0.5.0：编辑档案「所属收藏夹」勾选区块
+   ========================================================================== */
+
+/* 整行跨两列（basic 页签 earc-grid2 两列网格） */
+.earc-collections {
+  grid-column: 1 / -1;
+}
+
+.earc-collections-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.earc-collection-pill {
+  padding: 4px 12px;
+  font-size: 12.5px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+}
+
+.earc-collection-pill:hover:not(:disabled) {
+  border-color: var(--accent-dim);
+  color: var(--text);
+}
+
+.earc-collection-pill.on {
+  background: rgba(91, 140, 255, 0.16);
+  border-color: var(--accent);
+  color: #cfe0ff;
+}
+
+.earc-collections-empty {
+  font-size: 12.5px;
+  color: var(--text-faint);
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+}

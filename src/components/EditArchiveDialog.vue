@@ -8,6 +8,7 @@ import catalog from "../../shared/catalog/catalog.json";
 import type {
   ActiveGroupInfo,
   AlterSummary,
+  CollectionRow,
   ExecutableRow,
   ExeCandidate,
   GameDetail,
@@ -22,6 +23,8 @@ const props = defineProps<{
   detail: GameDetail;
   /** 打开时优先定位的版本（缺省用库里选中的版本） */
   focusVersionId?: number | null;
+  /** v0.5.0：全部收藏夹（「所属收藏夹」勾选候选） */
+  collections?: CollectionRow[];
 }>();
 
 const emit = defineEmits<{
@@ -29,6 +32,8 @@ const emit = defineEmits<{
   saved: [message: string];
   refresh: [];
   toast: [text: string, error?: boolean];
+  /** v0.5.0：收藏归属保存成功（App 走 reloadCollections 轻量刷新） */
+  collectionsChanged: [];
 }>();
 
 // ---------------------------------------------------------------------------
@@ -251,7 +256,42 @@ const metaHeavyDirty = computed(
   () => serializeHeavyMeta(metaDraft.value) !== metaHeavySnapshot.value,
 );
 const metaDirty = computed(() => metaBasicDirty.value || metaHeavyDirty.value);
-const dirty = computed(() => versionDirty.value || metaDirty.value);
+
+// ---------------------------------------------------------------------------
+// v0.5.0：所属收藏夹（多对多勾选，随「保存更改」一并提交）
+// ---------------------------------------------------------------------------
+
+/** 收藏夹候选（props 可缺省） */
+const collectionOptions = computed(() => props.collections ?? []);
+
+const collectionDraft = ref<number[]>([]);
+const collectionSnapshot = ref<number[]>([]);
+
+const collectionDirty = computed(() => {
+  if (collectionDraft.value.length !== collectionSnapshot.value.length) return true;
+  const picked = new Set(collectionDraft.value);
+  return collectionSnapshot.value.some((id) => !picked.has(id));
+});
+
+/** 弹窗打开时从全局收藏夹数据反查当前游戏所属关系（只认有效档案关系） */
+function initCollectionsFromProps() {
+  const own = collectionOptions.value
+    .filter((c) => c.game_ids.includes(props.detail.id))
+    .map((c) => c.id);
+  collectionDraft.value = [...own];
+  collectionSnapshot.value = [...own];
+}
+
+function toggleCollection(id: number) {
+  const current = collectionDraft.value;
+  collectionDraft.value = current.includes(id)
+    ? current.filter((item) => item !== id)
+    : [...current, id];
+}
+
+const dirty = computed(
+  () => versionDirty.value || metaDirty.value || collectionDirty.value,
+);
 
 // ---------------------------------------------------------------------------
 // 启动项（0.3.0）
@@ -1075,6 +1115,7 @@ function resetFromDetail() {
   manualOk.value = "";
   draftManualPath.value = "";
   resetMetaForm();
+  initCollectionsFromProps();
   void reloadStates();
   if (activeVersion.value) void loadAlter(activeVersion.value.id);
 }
@@ -1355,9 +1396,17 @@ async function saveAll() {
   }
 
   saving.value = true;
+  const collectionChangedNow = collectionDirty.value;
   try {
     if (metaDirty.value) {
       await saveMeta();
+    }
+
+    // v0.5.0：收藏归属（先删后插覆盖设置；成功后更新快照清除脏标记）
+    if (collectionChangedNow) {
+      await api.setGameCollections(props.detail.id, [...collectionDraft.value]);
+      collectionSnapshot.value = [...collectionDraft.value];
+      emit("collectionsChanged");
     }
 
     if (nd && nd.selected) {
@@ -1397,6 +1446,7 @@ async function saveAll() {
     newDraft.value = null;
     const parts: string[] = [];
     if (metaDirty.value) parts.push("档案元数据");
+    if (collectionChangedNow) parts.push("收藏归属");
     if (nd) parts.push("新建版本");
     if (versionDirty.value) parts.push("版本配置");
     emit("saved", parts.length ? `已保存：${parts.join(" / ")}` : "没有需要保存的更改");
@@ -2089,6 +2139,31 @@ async function requestClose() {
                 <span class="earc-label-sub">0.00 ~ 5.00</span>
               </label>
               <input v-model="metaDraft.rating" class="mono" placeholder="例如 4.51" />
+            </div>
+
+            <!-- v0.5.0：所属收藏夹（整行；随「保存更改」一并提交） -->
+            <div class="earc-collections">
+              <label class="earc-label">
+                <span>所属收藏夹</span>
+                <span v-if="collectionOptions.length > 0" class="earc-label-sub">
+                  已选 {{ collectionDraft.length }} 个
+                </span>
+              </label>
+              <div v-if="collectionOptions.length === 0" class="earc-collections-empty">
+                暂无收藏夹，可在侧边栏「收藏架」中新建
+              </div>
+              <div v-else class="earc-collections-pills">
+                <button
+                  v-for="c in collectionOptions"
+                  :key="c.id"
+                  type="button"
+                  class="earc-collection-pill"
+                  :class="{ on: collectionDraft.includes(c.id) }"
+                  @click="toggleCollection(c.id)"
+                >
+                  {{ c.name }}
+                </button>
+              </div>
             </div>
           </div>
         </template>

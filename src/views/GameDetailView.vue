@@ -18,6 +18,7 @@ import EditArchiveDialog from "../components/EditArchiveDialog.vue";
 import MetadataDialog from "../components/MetadataDialog.vue";
 import WritebackDialog from "../components/WritebackDialog.vue";
 import type {
+  CollectionRow,
   GameDetail,
   GameVersionRow,
   PlayStateEvent,
@@ -27,8 +28,18 @@ import type {
   VideoAvailability,
 } from "../types";
 
-const props = defineProps<{ gameId: number }>();
-const emit = defineEmits<{ back: []; changed: []; toast: [text: string, error?: boolean] }>();
+const props = defineProps<{
+  gameId: number;
+  /** v0.5.0：全部收藏夹（透传编辑档案弹窗的「所属收藏夹」勾选） */
+  collections?: CollectionRow[];
+}>();
+const emit = defineEmits<{
+  back: [];
+  changed: [];
+  toast: [text: string, error?: boolean];
+  /** v0.5.0：收藏归属已保存（App 走 reloadCollections 轻量刷新） */
+  collectionsChanged: [];
+}>();
 
 const detail = ref<GameDetail | null>(null);
 const imgFailed = ref(false);
@@ -1185,10 +1196,12 @@ onUnmounted(() => {
     :open="true"
     :detail="detail"
     :focus-version-id="editFocusVersion"
+    :collections="collections ?? []"
     @close="editOpen = false"
     @saved="onArchiveSaved"
     @refresh="onArchiveRefresh"
     @toast="(text, error) => emit('toast', text, error)"
+    @collections-changed="emit('collectionsChanged')"
   />
 
   <!-- 5. 变更组勾选弹窗 -->
