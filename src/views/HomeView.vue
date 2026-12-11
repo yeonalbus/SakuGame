@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onUnmounted, watch } from "vue";
 import GameCard from "../components/GameCard.vue";
 import HomeFilterPanel from "../components/HomeFilterPanel.vue";
 import HomeSearchBar from "../components/HomeSearchBar.vue";
@@ -12,6 +12,12 @@ import {
   resetFilter,
   splitKeywords,
 } from "../homeFilterState";
+import {
+  exitSelectionMode,
+  isGameSelected,
+  selectionMode,
+  toggleGameSelection,
+} from "../homeSelectionState";
 import { sortGames, sortState } from "../homeSortState";
 import type { CollectionRow, GameRow, HomeScope, RepositoryRow } from "../types";
 
@@ -28,7 +34,12 @@ const props = defineProps<{
   loading?: boolean;
 }>();
 
-const emit = defineEmits<{ open: [id: number]; toast: [text: string, error?: boolean] }>();
+const emit = defineEmits<{
+  open: [id: number];
+  toast: [text: string, error?: boolean];
+  /** v0.5.0：批量增删收藏关系后请求 App 轻量刷新收藏夹 */
+  collectionsChanged: [];
+}>();
 
 function filterByScope(list: GameRow[], scope: HomeScope): GameRow[] {
   if (scope.kind === "all") return list;
@@ -74,8 +85,28 @@ const finalGames = computed(() => {
 /** 第四层：排序（全库内存排序，切换排序零 IPC 延迟） */
 const sortedGames = computed(() => sortGames(finalGames.value, sortState));
 
+/** 当前可见档案 id（排序后，「全选当前」用） */
+const visibleIds = computed(() => sortedGames.value.map((g) => g.id));
+
+/** 收藏夹视图且该收藏夹为空（区别于「筛选无命中」的空态文案） */
+const collectionEmpty = computed(() => {
+  const scope = props.scope;
+  if (scope.kind !== "collection") return false;
+  const target = props.collections?.find((c) => c.id === scope.collectionId);
+  return (target?.game_ids.length ?? 0) === 0;
+});
+
 const hasFilter = computed(() => countActiveFilters() > 0);
 const hasQuery = computed(() => activeQuery.value.trim().length > 0);
+
+// 切换侧边栏范围（全部 / 缓存 / 仓库 / 收藏夹）→ 清空已选并退出多选（首次挂载不触发）
+watch(
+  () => props.scope,
+  () => exitSelectionMode(),
+);
+
+// 离开主页视图（HomeView 由 v-if 控制，切视图即卸载）→ 同样清空
+onUnmounted(() => exitSelectionMode());
 </script>
 
 <template>
@@ -85,6 +116,11 @@ const hasQuery = computed(() => activeQuery.value.trim().length > 0);
       :scope-label="scopeLabel"
       :scoped-total="scopeOnlyGames.length"
       :filtered-count="finalGames.length"
+      :visible-ids="visibleIds"
+      :collections="collections ?? []"
+      :scope="scope"
+      @toast="(text, error) => emit('toast', text, error)"
+      @collections-changed="emit('collectionsChanged')"
     >
       <HomeSearchBar />
     </HomeFilterPanel>
@@ -94,6 +130,12 @@ const hasQuery = computed(() => activeQuery.value.trim().length > 0);
       <div class="empty" v-if="loading">加载中…</div>
       <div class="empty" v-else-if="games.length === 0">
         还没有游戏档案<br /><span class="faint">到「设置 → 仓库管理」添加仓库路径并扫描</span>
+      </div>
+      <div class="empty-box" v-else-if="collectionEmpty">
+        <div class="big">当前收藏夹暂无游戏</div>
+        <div class="desc">
+          在主页开启右上角「多选」，勾选游戏后点「加入收藏夹」即可把游戏收进这里
+        </div>
       </div>
       <div class="empty-box" v-else-if="finalGames.length === 0">
         <div class="big">没有符合当前条件的游戏档案</div>
@@ -106,7 +148,15 @@ const hasQuery = computed(() => activeQuery.value.trim().length > 0);
         </div>
       </div>
       <div class="grid" v-else>
-        <GameCard v-for="g in sortedGames" :key="g.id" :game="g" @open="emit('open', $event)" />
+        <GameCard
+          v-for="g in sortedGames"
+          :key="g.id"
+          :game="g"
+          :selectable="selectionMode"
+          :selected="isGameSelected(g.id)"
+          @open="emit('open', $event)"
+          @toggle-select="toggleGameSelection"
+        />
       </div>
     </div>
   </div>

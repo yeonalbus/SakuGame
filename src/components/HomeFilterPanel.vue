@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import catalog from "../../shared/catalog/catalog.json";
-import { api } from "../api";
+import { api, errorText } from "../api";
 import HomeSortControl from "./HomeSortControl.vue";
 import {
   ageOptions,
@@ -16,17 +16,38 @@ import {
   yearOptions,
   type AppliedFilter,
 } from "../homeFilterState";
-import type { ActiveCatalog, ActiveGroupInfo, GameRow } from "../types";
+import {
+  clearSelection,
+  enterSelectionMode,
+  exitSelectionMode,
+  selectAllVisible,
+  selectedGameIds,
+  selectionMode,
+} from "../homeSelectionState";
+import { sortCollections } from "../collectionSortState";
+import type { ActiveCatalog, ActiveGroupInfo, CollectionRow, GameRow, HomeScope } from "../types";
 
 const props = defineProps<{
   /** 全库档案（用于推导可选项与库内标签集合） */
   games: GameRow[];
-  /** 次级范围文案（全部 / 缓存 / 仓库名） */
+  /** 次级范围文案（全部 / 缓存 / 仓库名 / 收藏夹名） */
   scopeLabel: string;
   /** 次级范围内的档案总数（计数胶囊分母） */
   scopedTotal: number;
   /** 三层过滤后的命中数（计数胶囊分子） */
   filteredCount: number;
+  /** v0.5.0：当前可见档案 id（首级筛选 → 范围 → 搜索 → 排序后），「全选当前」用 */
+  visibleIds: number[];
+  /** v0.5.0：收藏夹候选（批量加入浮层） */
+  collections: CollectionRow[];
+  /** v0.5.0：当前次级范围（判断是否收藏夹视图，控制「移出当前收藏夹」） */
+  scope: HomeScope;
+}>();
+
+const emit = defineEmits<{
+  toast: [text: string, error?: boolean];
+  /** 批量增删关系后请求 App 轻量刷新收藏夹（徽章 / 视图同步） */
+  collectionsChanged: [];
 }>();
 
 // ---------------------------------------------------------------------------
@@ -293,8 +314,120 @@ function resetAll() {
   resetFilter();
 }
 
+// ---------------------------------------------------------------------------
+// v0.5.0：多选模式与批量操作
+// ---------------------------------------------------------------------------
+
+const addOpen = ref(false);
+const addWrapEl = ref<HTMLElement | null>(null);
+const newCollectionName = ref("");
+const addError = ref("");
+const addBusy = ref(false);
+const removeBusy = ref(false);
+
+/** 批量加入浮层的收藏夹候选（按当前侧栏排序顺序） */
+const sortedCollections = computed(() => sortCollections(props.collections));
+
+const selectedCount = computed(() => selectedGameIds.value.length);
+
+function toggleSelectionMode() {
+  if (selectionMode.value) {
+    exitSelectionMode();
+  } else {
+    enterSelectionMode();
+  }
+}
+
+/** 全选当前：并集追加（已选保留，重复点击幂等） */
+function onSelectAllVisible() {
+  selectAllVisible(props.visibleIds);
+}
+
+function onClearSelection() {
+  clearSelection();
+}
+
+async function onAddTo(c: CollectionRow) {
+  if (selectedCount.value === 0 || addBusy.value) return;
+  addBusy.value = true;
+  try {
+    const added = await api.addGamesToCollection(c.id, [...selectedGameIds.value]);
+    addOpen.value = false;
+    emit("collectionsChanged");
+    emit(
+      "toast",
+      added > 0 ? `已加入「${c.name}」${added} 项` : `所选游戏已在「${c.name}」中`,
+    );
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    addBusy.value = false;
+  }
+}
+
+/** 浮层内一步「新建收藏夹并加入」 */
+async function onCreateAndAdd() {
+  const name = newCollectionName.value.trim();
+  if (!name) {
+    addError.value = "请输入收藏夹名称";
+    return;
+  }
+  if (selectedCount.value === 0 || addBusy.value) return;
+  addBusy.value = true;
+  addError.value = "";
+  try {
+    const created = await api.createCollection(name);
+    const added = await api.addGamesToCollection(created.id, [...selectedGameIds.value]);
+    newCollectionName.value = "";
+    addOpen.value = false;
+    emit("collectionsChanged");
+    emit("toast", `已新建「${created.name}」并加入 ${added} 项`);
+  } catch (e) {
+    addError.value = errorText(e);
+    // 新建成功但加入失败时也要同步收藏夹列表
+    emit("collectionsChanged");
+  } finally {
+    addBusy.value = false;
+  }
+}
+
+async function onRemoveFromCurrent() {
+  if (props.scope.kind !== "collection" || selectedCount.value === 0 || removeBusy.value) return;
+  const collectionId = props.scope.collectionId;
+  const target = props.collections.find((c) => c.id === collectionId);
+  removeBusy.value = true;
+  try {
+    const removed = await api.removeGamesFromCollection(collectionId, [...selectedGameIds.value]);
+    emit("collectionsChanged");
+    emit("toast", `已从「${target?.name ?? "当前收藏夹"}」移出 ${removed} 项`);
+    clearSelection();
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    removeBusy.value = false;
+  }
+}
+
+function onDocMouseDown(e: MouseEvent) {
+  if (!addOpen.value) return;
+  const wrap = addWrapEl.value;
+  if (wrap && e.target instanceof Node && wrap.contains(e.target)) return;
+  addOpen.value = false;
+}
+
+function onDocKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape" && addOpen.value) addOpen.value = false;
+}
+
 onMounted(() => {
   void loadCatalog();
+  document.addEventListener("mousedown", onDocMouseDown);
+  document.addEventListener("keydown", onDocKeydown);
+});
+
+onUnmounted(() => {
+  document.removeEventListener("mousedown", onDocMouseDown);
+  document.removeEventListener("keydown", onDocKeydown);
 });
 </script>
 
@@ -307,6 +440,22 @@ onMounted(() => {
         >{{ scopeLabel }} · <strong>{{ filteredCount }}</strong> / {{ scopedTotal }}</span
       >
       <HomeSortControl />
+      <button
+        type="button"
+        class="filter-trigger-btn multi-trigger"
+        :class="{ 'has-active': selectionMode }"
+        title="多选模式：勾选多个档案后批量加入收藏夹"
+        @click="toggleSelectionMode"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="3" width="7" height="7" rx="1.5" />
+          <rect x="14" y="3" width="7" height="7" rx="1.5" />
+          <rect x="3" y="14" width="7" height="7" rx="1.5" />
+          <path d="m14 17 2.5 2.5L21 15" />
+        </svg>
+        <span>多选</span>
+        <span v-if="selectedCount > 0" class="filter-count-dot">{{ selectedCount }}</span>
+      </button>
       <button
         type="button"
         class="filter-trigger-btn"
@@ -510,6 +659,72 @@ onMounted(() => {
         <button type="button" title="移除该条件" @click="pill.remove()">×</button>
       </span>
       <button type="button" class="active-bar-reset" @click="resetAll">重置筛选</button>
+    </div>
+
+    <!-- v0.5.0：多选批量操作条（整行，位于工具栏与滚动区之间） -->
+    <div v-if="selectionMode" class="multi-bar">
+      <span class="multi-count">已选 <strong>{{ selectedCount }}</strong> 项</span>
+      <button type="button" class="multi-link" @click="onSelectAllVisible">
+        全选当前 ({{ visibleIds.length }})
+      </button>
+      <button
+        type="button"
+        class="multi-link"
+        :disabled="selectedCount === 0"
+        @click="onClearSelection"
+      >
+        清空选择
+      </button>
+      <span class="multi-divider" aria-hidden="true"></span>
+
+      <div ref="addWrapEl" class="multi-add-wrap">
+        <button
+          type="button"
+          class="multi-add-btn"
+          :disabled="selectedCount === 0 || addBusy"
+          @click="addOpen = !addOpen"
+        >
+          加入收藏夹 ▾
+        </button>
+        <div v-if="addOpen" class="multi-add-pop">
+          <div v-if="sortedCollections.length === 0" class="multi-add-empty">
+            还没有收藏夹，可在下方一步新建并加入
+          </div>
+          <button
+            v-for="c in sortedCollections"
+            :key="c.id"
+            type="button"
+            class="multi-add-item"
+            :disabled="addBusy"
+            @click="onAddTo(c)"
+          >
+            <span class="multi-add-name">{{ c.name }}</span>
+            <span class="multi-add-badge">{{ c.game_ids.length }}</span>
+          </button>
+          <div class="multi-add-new">
+            <input
+              v-model="newCollectionName"
+              maxlength="32"
+              placeholder="新建收藏夹并加入"
+              @keydown.enter.prevent="onCreateAndAdd"
+            />
+            <button type="button" :disabled="addBusy" @click="onCreateAndAdd">加入</button>
+          </div>
+          <div v-if="addError" class="multi-add-error">{{ addError }}</div>
+        </div>
+      </div>
+
+      <button
+        v-if="scope.kind === 'collection'"
+        type="button"
+        class="multi-remove"
+        :disabled="selectedCount === 0 || removeBusy"
+        @click="onRemoveFromCurrent"
+      >
+        移出当前收藏夹
+      </button>
+
+      <button type="button" class="multi-done" @click="exitSelectionMode()">完成</button>
     </div>
   </div>
 </template>

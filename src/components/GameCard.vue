@@ -3,8 +3,14 @@ import { ref, computed, onMounted, onUpdated, onUnmounted, watch } from "vue";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { GameRow } from "../types";
 
-const props = defineProps<{ game: GameRow }>();
-const emit = defineEmits<{ open: [id: number] }>();
+const props = defineProps<{
+  game: GameRow;
+  /** v0.5.0：多选模式（显示复选框，点击卡片切换选中而非进入详情） */
+  selectable?: boolean;
+  /** v0.5.0：当前是否已选中 */
+  selected?: boolean;
+}>();
+const emit = defineEmits<{ open: [id: number]; toggleSelect: [id: number] }>();
 
 const tagsBoxEl = ref<HTMLElement | null>(null);
 const imgFailed = ref(false);
@@ -76,6 +82,10 @@ onUnmounted(() => {
 });
 
 function open() {
+  if (props.selectable) {
+    emit("toggleSelect", props.game.id);
+    return;
+  }
   if (missing.value) return;
   emit("open", props.game.id);
 }
@@ -84,13 +94,18 @@ function open() {
 <template>
   <article
     class="card"
-    :class="{ missing }"
+    :class="{ missing, selected: selectable && selected, selectable }"
     :title="missing ? '缺失：仓库中已找不到该游戏' : game.display_name"
     @click="open"
   >
     <div class="cover">
       <img v-if="coverSrc" :src="coverSrc" alt="" @error="imgFailed = true" />
       <div v-else class="placeholder">{{ game.display_name }}</div>
+      <span v-if="selectable" class="card-select-box" :class="{ on: selected }">
+        <svg v-if="selected" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
+          <path d="m5 12 5 5 9-10" />
+        </svg>
+      </span>
       <span v-if="game.version_count > 1" class="version-badge">{{ game.version_count }} 版本</span>
       <span v-if="missing" class="missing-badge">路径缺失</span>
     </div>

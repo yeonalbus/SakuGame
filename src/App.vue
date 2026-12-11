@@ -165,6 +165,7 @@ onUnmounted(() => {
         :loading="loading"
         @open="openGame"
         @toast="showToast"
+        @collections-changed="reloadCollections"
       />
       <GameDetailView
         v-else-if="view === 'detail' && selectedGameId !== null"

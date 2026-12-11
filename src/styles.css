@@ -6576,3 +6576,207 @@ button.xs {
   color: var(--text-faint);
   line-height: 1.6;
 }
+
+/* ==========================================================================
+   v0.5.0：主页多选（批量操作条 + 卡片选中态）
+   ========================================================================== */
+
+/* 卡片多选：复选框与选中态 */
+.card.selectable {
+  cursor: pointer;
+}
+
+.card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.card.selected:hover {
+  border-color: var(--accent);
+}
+
+.card-select-box {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  background: rgba(10, 12, 16, 0.72);
+  border: 1.5px solid rgba(255, 255, 255, 0.55);
+  color: #fff;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.card-select-box.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.card-select-box svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* 批量操作条：整行占据工具栏底部 */
+.multi-bar {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--accent-dim);
+  border-radius: 8px;
+  background: rgba(91, 140, 255, 0.07);
+}
+
+.multi-count {
+  font-size: 12.5px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.multi-count strong {
+  color: var(--accent);
+}
+
+.multi-link {
+  padding: 2px 4px;
+  font-size: 12.5px;
+  background: transparent;
+  border: none;
+  color: var(--accent);
+}
+
+.multi-link:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  text-decoration: underline;
+}
+
+.multi-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+}
+
+.multi-add-wrap {
+  position: relative;
+}
+
+.multi-add-btn {
+  padding: 4px 10px;
+  font-size: 12.5px;
+}
+
+.multi-add-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  width: 260px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.multi-add-empty {
+  padding: 8px 8px 4px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.multi-add-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border: none;
+  background: transparent;
+  border-radius: 7px;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.multi-add-item:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: transparent;
+}
+
+.multi-add-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.multi-add-badge {
+  font-size: 11px;
+  color: var(--text-faint);
+  background: rgba(255, 255, 255, 0.05);
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.multi-add-new {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.multi-add-new input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  font-size: 12.5px;
+}
+
+.multi-add-new button {
+  padding: 4px 10px;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
+.multi-add-error {
+  color: var(--danger);
+  font-size: 11.5px;
+  padding: 4px 2px 0;
+}
+
+.multi-remove {
+  padding: 4px 10px;
+  font-size: 12.5px;
+  color: var(--danger);
+  border-color: rgba(239, 107, 107, 0.45);
+}
+
+.multi-remove:hover:not(:disabled) {
+  background: rgba(239, 107, 107, 0.12);
+  border-color: rgba(239, 107, 107, 0.6);
+}
+
+.multi-done {
+  margin-left: auto;
+  padding: 4px 14px;
+  font-size: 12.5px;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
