@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import catalog from "../../shared/catalog/catalog.json";
 import { api } from "../api";
+import HomeSortControl from "./HomeSortControl.vue";
 import {
   ageOptions,
   appliedFilter,
@@ -305,6 +306,7 @@ onMounted(() => {
       <span class="result-count"
         >{{ scopeLabel }} · <strong>{{ filteredCount }}</strong> / {{ scopedTotal }}</span
       >
+      <HomeSortControl />
       <button
         type="button"
         class="filter-trigger-btn"

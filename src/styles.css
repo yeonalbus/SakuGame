@@ -5785,16 +5785,13 @@ button.xs {
   margin-left: auto;
 }
 
+/* 纯文字轻量化：去掉胶囊底与边框，视觉焦点集中到可交互按钮 */
 .result-count {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   font-size: 12px;
   color: var(--text-dim);
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 5px 11px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -5838,6 +5835,114 @@ button.xs {
   color: #fff;
   font-size: 11px;
   font-weight: 600;
+}
+
+/* ---- 主页排序胶囊（两段式：维度下拉 | 方向切换） ----
+ * 与筛选按钮同高度 / 同圆角 / 同暗色变量；浮层相对胶囊右对齐，
+ * z-index 高于筛选面板（40）与卡片墙。 */
+.sort-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.sort-control .sort-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 10px;
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.sort-control .sort-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.sort-field-btn.open {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.sort-field-btn .sort-caret {
+  font-size: 9px;
+  color: var(--text-faint);
+  transition: transform 0.16s ease;
+}
+
+.sort-field-btn.open .sort-caret {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+
+.sort-divider {
+  width: 1px;
+  height: 15px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+.sort-direction-btn {
+  min-width: 30px;
+}
+
+.sort-direction-btn .sort-arrow {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.sort-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 60;
+  min-width: 132px;
+  padding: 4px;
+  background: var(--bg-elev);
+  border: 1px solid #384050;
+  border-radius: 10px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65);
+}
+
+.sort-popover .sort-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 10px;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  text-align: left;
+}
+
+.sort-popover .sort-option:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.sort-popover .sort-option.active {
+  background: rgba(91, 140, 255, 0.12);
+  color: var(--accent);
+}
+
+.sort-popover .sort-check {
+  color: var(--accent);
+  font-size: 12px;
 }
 
 /* ---- 展开式筛选面板：固定头部下方的绝对定位浮层 ----
