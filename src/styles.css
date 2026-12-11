@@ -6903,11 +6903,14 @@ button.xs {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 
 .wall-search {
   width: 190px;
+  height: 32px;
+  flex-shrink: 0;
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -6922,10 +6925,13 @@ button.xs {
 }
 
 .wall-sort-select {
+  width: auto;
+  height: 32px;
+  flex-shrink: 0;
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 6px 10px;
+  padding: 0 10px;
   color: var(--text);
   font-size: 13px;
   outline: none;
@@ -6937,7 +6943,8 @@ button.xs {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 6px 12px;
+  height: 32px;
+  padding: 0 12px;
   white-space: nowrap;
   flex-shrink: 0;
 }
