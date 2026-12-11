@@ -89,6 +89,10 @@ export interface GameRow {
   meta_tag_ids: string[];
   /** v0.5.0：创作者（原画 / 脚本 / 声优 / 音乐，搜索字段） */
   meta_creators: MetadataCreators | null;
+  /** v0.5.0：档案时间（游戏级所有 `status='ok'` 版本锚点 `created_at` 的最新值，Unix 秒；无锚点为 null） */
+  archive_time_secs: number | null;
+  /** v0.5.0：发售日标准化键 `YYYYMMDD`（由 release_date 解析，仅排序用；无法解析为 null） */
+  meta_release_date_key: number | null;
 }
 
 /** 版本内的可执行文件 */

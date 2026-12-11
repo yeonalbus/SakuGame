@@ -12,6 +12,7 @@ import {
   resetFilter,
   splitKeywords,
 } from "../homeFilterState";
+import { sortGames, sortState } from "../homeSortState";
 import type { GameRow, HomeScope, RepositoryRow } from "../types";
 
 const props = defineProps<{
@@ -58,6 +59,9 @@ const finalGames = computed(() => {
   return scopedGames.value.filter((g) => matchesSearch(g, keywords));
 });
 
+/** 第四层：排序（全库内存排序，切换排序零 IPC 延迟） */
+const sortedGames = computed(() => sortGames(finalGames.value, sortState));
+
 const hasFilter = computed(() => countActiveFilters() > 0);
 const hasQuery = computed(() => activeQuery.value.trim().length > 0);
 </script>
@@ -90,7 +94,7 @@ const hasQuery = computed(() => activeQuery.value.trim().length > 0);
         </div>
       </div>
       <div class="grid" v-else>
-        <GameCard v-for="g in finalGames" :key="g.id" :game="g" @open="emit('open', $event)" />
+        <GameCard v-for="g in sortedGames" :key="g.id" :game="g" @open="emit('open', $event)" />
       </div>
     </div>
   </div>
