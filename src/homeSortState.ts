@@ -167,7 +167,7 @@ function cmpNumber(a: number, b: number): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** 有值项之间的编号比较（normal 方向） */
+/** 有值项之间的编号比较（normal 方向：前缀字母升序、组内数字从大到小） */
 function compareCode(a: CodeKey, b: CodeKey): number {
   if (a === null || b === null) return 0; // 缺失值由 compareByField 先行拦截
   if (a.kind !== b.kind) return a.kind - b.kind;
@@ -175,9 +175,11 @@ function compareCode(a: CodeKey, b: CodeKey): number {
     case 0:
       if (b.kind !== 0) return 0;
       if (a.prefix !== b.prefix) return a.prefix < b.prefix ? -1 : 1;
-      return cmpBigInt(a.value, b.value);
+      // 同前缀组内数字从大到小（normal）
+      return -cmpBigInt(a.value, b.value);
     case 1:
-      return b.kind === 1 ? cmpBigInt(a.value, b.value) : 0;
+      // 纯数字 normal 同样从大到小
+      return b.kind === 1 ? -cmpBigInt(a.value, b.value) : 0;
     case 2:
       return b.kind === 2 ? collator.compare(a.text, b.text) : 0;
   }
@@ -199,9 +201,11 @@ function compareByField(field: SortField, a: SortKeys, b: SortKeys): number {
     case "title":
       return collator.compare(a.title, b.title);
     case "archive_time":
-      return cmpNumber(a.archiveMinute as number, b.archiveMinute as number);
+      // normal：距今最近在前（大在前）
+      return -cmpNumber(a.archiveMinute as number, b.archiveMinute as number);
     case "release_date":
-      return cmpNumber(a.releaseKey as number, b.releaseKey as number);
+      // normal：最新发售在前（大在前）
+      return -cmpNumber(a.releaseKey as number, b.releaseKey as number);
   }
 }
 
