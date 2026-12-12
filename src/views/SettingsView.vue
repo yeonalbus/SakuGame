@@ -3,9 +3,9 @@ import { ref, reactive, computed, onMounted, onUnmounted } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { api, errorText, formatBytes, onScanFailed, onScanFinished, onScanProgress } from "../api";
+import MarkdownSubsetCard from "../components/MarkdownSubsetCard.vue";
 import MissingGamesDialog from "../components/MissingGamesDialog.vue";
 import { askConfirm } from "../confirm";
-import { MARKDOWN_SUBSET_HINTS } from "../noteMarkdown";
 import type {
   AppPathsInfo,
   BlocklistRow,
@@ -679,51 +679,16 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div class="general-md-card">
-        <div class="general-md-head">支持的 Markdown 格式子集</div>
-        <div class="general-md-section">
-          <div class="general-md-label">行内</div>
-          <div class="general-md-list">
-            <span
-              v-for="item in MARKDOWN_SUBSET_HINTS.inline"
-              :key="`md-inline-${item.syntax}`"
-              class="general-md-item"
-            >
-              <code>{{ item.syntax }}</code>
-              <span>{{ item.usage }}</span>
-            </span>
-          </div>
+      <section class="general-md-card">
+        <div class="general-md-header">
+          <span class="general-md-title">支持的 Markdown 格式子集</span>
+          <span class="general-md-scope-badge">
+            <span class="general-md-scope-dot" />
+            仅作用于「我的随笔」· 段落小标题仅支持行内语法
+          </span>
         </div>
-        <div class="general-md-section">
-          <div class="general-md-label">块级</div>
-          <div class="general-md-list">
-            <span
-              v-for="item in MARKDOWN_SUBSET_HINTS.block"
-              :key="`md-block-${item.syntax}`"
-              class="general-md-item"
-            >
-              <code>{{ item.syntax }}</code>
-              <span>{{ item.usage }}</span>
-            </span>
-          </div>
-        </div>
-        <div class="general-md-section">
-          <div class="general-md-label">隐形规则</div>
-          <div v-for="rule in MARKDOWN_SUBSET_HINTS.rules" :key="rule" class="general-md-rule">
-            {{ rule }}
-          </div>
-        </div>
-        <div class="general-md-section">
-          <div class="general-md-label">不支持（按纯文本显示）</div>
-          <div
-            v-for="item in MARKDOWN_SUBSET_HINTS.unsupported"
-            :key="`md-unsupported-${item}`"
-            class="general-md-rule"
-          >
-            {{ item }}
-          </div>
-        </div>
-      </div>
+        <MarkdownSubsetCard />
+      </section>
     </div>
 
     <div v-else-if="tab === 'network'" class="section">

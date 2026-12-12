@@ -4,8 +4,9 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, errorText, formatBytes } from "../api";
 import { askConfirm } from "../confirm";
-import { MARKDOWN_SUBSET_HINTS, renderNoteBody, renderNoteHeading } from "../noteMarkdown";
+import { renderNoteBody, renderNoteHeading } from "../noteMarkdown";
 import LanguageMultiSelect from "./LanguageMultiSelect.vue";
+import MarkdownSubsetCard from "./MarkdownSubsetCard.vue";
 import catalog from "../../shared/catalog/catalog.json";
 import type {
   ActiveGroupInfo,
@@ -551,14 +552,38 @@ function clearVisibleTags() {
   });
 }
 
+/** v0.6.0 v3：随笔 Markdown 语法速查居中弹层开关 */
+const mdHintOpen = ref(false);
+
+watch(
+  () => props.open,
+  (open) => {
+    if (!open) mdHintOpen.value = false;
+  },
+);
+
+function onDocKeyDown(event: KeyboardEvent) {
+  if (mdHintOpen.value && event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    mdHintOpen.value = false;
+  }
+}
+
 function onDocMouseDown(event: MouseEvent) {
   if (!tagOpen.value) return;
   const el = tagWrapEl.value;
   if (el && !el.contains(event.target as Node)) tagOpen.value = false;
 }
 
-onMounted(() => document.addEventListener("mousedown", onDocMouseDown));
-onBeforeUnmount(() => document.removeEventListener("mousedown", onDocMouseDown));
+onMounted(() => {
+  document.addEventListener("mousedown", onDocMouseDown);
+  window.addEventListener("keydown", onDocKeyDown, true);
+});
+onBeforeUnmount(() => {
+  document.removeEventListener("mousedown", onDocMouseDown);
+  window.removeEventListener("keydown", onDocKeyDown, true);
+});
 
 function toggleTag(id: string) {
   const tags = metaDraft.value.tags;
@@ -2491,37 +2516,10 @@ async function requestClose() {
                       class="md-hint-trigger"
                       title="查看支持的 Markdown 语法"
                       aria-label="Markdown 语法说明"
+                      @click.stop="mdHintOpen = true"
                     >
                       ?
                     </button>
-                    <div class="md-hint-popover">
-                      <div class="md-hint-title">支持的 Markdown 格式子集</div>
-                      <div class="md-hint-group">
-                        <div class="md-hint-group-label">行内</div>
-                        <div
-                          v-for="item in MARKDOWN_SUBSET_HINTS.inline"
-                          :key="`hint-inline-${item.syntax}`"
-                          class="md-hint-row"
-                        >
-                          <code>{{ item.syntax }}</code>
-                          <span>{{ item.usage }}</span>
-                        </div>
-                      </div>
-                      <div class="md-hint-group">
-                        <div class="md-hint-group-label">块级</div>
-                        <div
-                          v-for="item in MARKDOWN_SUBSET_HINTS.block"
-                          :key="`hint-block-${item.syntax}`"
-                          class="md-hint-row"
-                        >
-                          <code>{{ item.syntax }}</code>
-                          <span>{{ item.usage }}</span>
-                        </div>
-                      </div>
-                      <div v-for="rule in MARKDOWN_SUBSET_HINTS.rules" :key="rule" class="md-hint-note">
-                        {{ rule }}
-                      </div>
-                    </div>
                   </span>
                 </div>
               </div>
@@ -2696,5 +2694,37 @@ async function requestClose() {
         </div>
       </div>
     </div>
+
+    <Teleport to="body">
+      <div
+        v-if="mdHintOpen"
+        class="md-modal-backdrop"
+        role="dialog"
+        aria-modal="true"
+        aria-label="支持的 Markdown 格式子集"
+        @click.self="mdHintOpen = false"
+      >
+        <div class="md-modal-card">
+          <div class="md-modal-header">
+            <div class="md-modal-title-group">
+              <span class="md-modal-title">支持的 Markdown 格式子集</span>
+              <span class="md-modal-tip">点击左侧语法胶囊可一键复制 · 段落小标题仅支持行内语法</span>
+            </div>
+            <button
+              type="button"
+              class="md-modal-close"
+              title="关闭（Esc）"
+              aria-label="关闭"
+              @click="mdHintOpen = false"
+            >
+              ×
+            </button>
+          </div>
+          <div class="md-modal-scroll">
+            <MarkdownSubsetCard />
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
