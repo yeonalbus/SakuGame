@@ -93,6 +93,8 @@ export interface GameRow {
   archive_time_secs: number | null;
   /** v0.5.0：发售日标准化键 `YYYYMMDD`（由 release_date 解析，仅排序用；无法解析为 null） */
   meta_release_date_key: number | null;
+  /** v0.6.0：所属系列名（搜索字段） */
+  meta_series_name: string | null;
 }
 
 /** 版本内的可执行文件 */
@@ -129,10 +131,18 @@ export interface GameVersionRow {
   updated_at: string;
 }
 
+/** v0.6.0：详情页展示用标签项（标准 `genre_id` + 展示名，供点击直达筛选） */
+export interface TagItem {
+  id: string;
+  name: string;
+}
+
 export interface GameDetail extends GameRow {
   versions: GameVersionRow[];
   absolute_path: string | null;
   metadata?: GameMetadata | null;
+  /** v0.6.0：按当前激活词表解析且去重后的展示标签（含标准 genre_id） */
+  meta_tag_items?: TagItem[];
 }
 
 export interface BlocklistRow {

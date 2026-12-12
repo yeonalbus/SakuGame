@@ -11,6 +11,8 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use serde::Deserialize;
 
+use crate::models::TagItem;
+
 /// 编译期内嵌的规范词表（与前端 import 的是同一份文件）。
 const CATALOG_JSON: &str = include_str!("../../shared/catalog/catalog.json");
 
@@ -272,9 +274,12 @@ impl Catalog {
         self.genre(id).map(|g| g.scope == "extra").unwrap_or(false)
     }
 
-    /// `genre_id` 列表 → 展示名列表（未知 / 已迁出词条不展示：禁用插件后扩展标签自动隐藏）。
-    pub fn display_tag_list(&self, ids: &[String]) -> Vec<String> {
-        let mut out: Vec<String> = Vec::with_capacity(ids.len());
+    /// `genre_id` 列表 → 展示项列表（未知 / 已迁出词条不展示：禁用插件后扩展标签自动隐藏）。
+    ///
+    /// 每项携带标准 `genre_id` 与展示名，供详情页标签点击直达筛选；
+    /// 按展示名去重保序（同名不同 id 只保留先出现者）。
+    pub fn display_tag_items(&self, ids: &[String]) -> Vec<TagItem> {
+        let mut out: Vec<TagItem> = Vec::with_capacity(ids.len());
         for id in ids {
             let Some(genre) = self.genre(id) else {
                 continue;
@@ -282,11 +287,22 @@ impl Catalog {
             if genre.scope == "extra" {
                 continue;
             }
-            if !out.iter().any(|x| x == &genre.name) {
-                out.push(genre.name.clone());
+            if !out.iter().any(|x| x.name == genre.name) {
+                out.push(TagItem {
+                    id: genre.id.clone(),
+                    name: genre.name.clone(),
+                });
             }
         }
         out
+    }
+
+    /// `genre_id` 列表 → 展示名列表（未知 / 已迁出词条不展示：禁用插件后扩展标签自动隐藏）。
+    pub fn display_tag_list(&self, ids: &[String]) -> Vec<String> {
+        self.display_tag_items(ids)
+            .into_iter()
+            .map(|i| i.name)
+            .collect()
     }
 
     /// 作品类型：短码 → 条目（`work_type` 字段直接用短码，避免多语言字串漂移）。
@@ -606,6 +622,42 @@ mod tests {
         assert_eq!(
             c.display_tag_list(&["011".into(), "010".into(), "999".into()]),
             vec!["运动/体育", "科幻"]
+        );
+    }
+
+    #[test]
+    fn display_tag_items_skips_unknown_and_keeps_id_name_pairs() {
+        let c = catalog();
+        let got = c.display_tag_items(&["011".into(), "010".into(), "999".into()]);
+        assert_eq!(got.len(), 2, "未知 id 应被跳过");
+        assert_eq!(got[0].id, "011");
+        assert_eq!(got[0].name, "运动/体育");
+        assert_eq!(got[1].id, "010");
+        assert_eq!(got[1].name, "科幻");
+        assert!(c.display_tag_items(&[]).is_empty());
+    }
+
+    /// 内置词表存在同名不同 id 的条目：`298` 与 `st_5613` 的展示名同为「推理」；
+    /// 按展示名去重保序，只保留先出现者（`298`），其 id 即筛选所用的标准 `genre_id`。
+    #[test]
+    fn display_tag_items_dedupes_same_name_keeping_first() {
+        let c = catalog();
+        assert_eq!(c.display_name("298"), Some("推理"));
+        assert_eq!(c.display_name("st_5613"), Some("推理"));
+
+        let got = c.display_tag_items(&["st_5613".into(), "298".into()]);
+        assert_eq!(got.len(), 1, "同名标签应去重");
+        assert_eq!(got[0].id, "st_5613", "保留先出现者及其 id");
+        assert_eq!(got[0].name, "推理");
+
+        let got = c.display_tag_items(&["298".into(), "st_5613".into()]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, "298");
+
+        // 与 display_tag_list 的去重口径一致（后者复用前者实现）
+        assert_eq!(
+            c.display_tag_list(&["298".into(), "st_5613".into()]),
+            vec!["推理"]
         );
     }
 

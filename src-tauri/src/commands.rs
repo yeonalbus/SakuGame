@@ -237,7 +237,8 @@ pub fn delete_repository(state: State<'_, AppState>, repository_id: i64) -> AppR
 /// **新增列只能追加在尾部、不得插队**）。
 ///
 /// 索引对照见 `map_game_row`：`0..=12` 档案自身 → `13` tags_json / `14` rating / `15` cover_local →
-/// `16` has_cached_version → `17..=24` 元数据搜索字段 → `25` archive_time_secs。
+/// `16` has_cached_version → `17..=24` 元数据搜索字段 → `25` archive_time_secs →
+/// `26` series_name（v0.6.0，所属系列名搜索字段）。
 const GAME_ROW_SQL: &str = "SELECT g.id, g.repository_id, g.relative_path, g.layout, g.display_name,
         g.game_code, g.cover_path, g.size_bytes, g.status, g.selected_version_id, g.updated_at,
         (SELECT COUNT(*) FROM game_versions v WHERE v.game_id = g.id AND v.status = 'ok'),
@@ -259,7 +260,8 @@ const GAME_ROW_SQL: &str = "SELECT g.id, g.repository_id, g.relative_path, g.lay
         gm.maker_id,
         gm.creators_json,
         (SELECT MAX(v.anchor_created_at) FROM game_versions v
-         WHERE v.game_id = g.id AND v.status = 'ok')
+         WHERE v.game_id = g.id AND v.status = 'ok'),
+        gm.series_name
    FROM games g
    LEFT JOIN game_metadata gm ON gm.game_id = g.id";
 
@@ -296,11 +298,14 @@ pub fn get_game(state: State<'_, AppState>, game_id: i64) -> AppResult<GameDetai
         let versions = load_versions(conn, game_id)?;
         let abs = absolute_path(conn, &row)?;
         let meta = metadata::load_game_metadata(conn, game_id)?;
+        // v0.6.0：row 即将被 move 进 GameDetail，先按当前激活词表解析展示标签项
+        let meta_tag_items = crate::catalog::catalog().display_tag_items(&row.meta_tag_ids);
         Ok(GameDetail {
             row,
             versions,
             absolute_path: abs,
             metadata: meta,
+            meta_tag_items,
         })
     })
 }
@@ -1524,6 +1529,8 @@ fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRow> {
         // 索引 25：v0.5.0 主页档案时间排序（游戏级最新锚点创建时间，Unix 秒）
         archive_time_secs: r.get(25)?,
         meta_release_date_key: parse_release_date_key(release_date.as_deref()),
+        // 索引 26：v0.6.0 所属系列名（搜索字段）
+        meta_series_name: r.get(26)?,
     })
 }
 
@@ -3583,6 +3590,7 @@ mod tests {
         assert!(row.meta_rating.is_none());
         assert!(row.meta_cover_path.is_none());
         assert!(!row.has_cached_version);
+        assert!(row.meta_series_name.is_none(), "无元数据时 series_name 为空");
     }
 
     #[test]
@@ -3593,9 +3601,9 @@ mod tests {
             c.execute(
                 "INSERT INTO game_metadata(
                     game_id, workno, title, work_type, age_category, release_date,
-                    maker_name, maker_id, tags_json, creators_json, updated_at)
+                    series_name, maker_name, maker_id, tags_json, creators_json, updated_at)
                  VALUES(?1, 'RJ0001', '标题', 'ADV', 'R18', 'Dec 8, 2024',
-                        '社团A', 'maker-1', '[\"326\"]',
+                        '系列乙', '社团A', 'maker-1', '[\"326\"]',
                         '{\"illust_by\":[\"原画A\"],\"scenario_by\":[],\"voice_by\":[],\"music_by\":[]}',
                         'now')",
                 params![game_id],
@@ -3610,12 +3618,20 @@ mod tests {
         assert_eq!(row.meta_work_type.as_deref(), Some("ADV"));
         assert_eq!(row.meta_age_category.as_deref(), Some("R18"));
         assert_eq!(row.meta_release_year, Some(2024));
+        assert_eq!(row.meta_series_name.as_deref(), Some("系列乙"));
         assert_eq!(row.meta_maker_name.as_deref(), Some("社团A"));
         assert_eq!(row.meta_maker_id.as_deref(), Some("maker-1"));
         assert_eq!(row.meta_tag_ids, vec!["326".to_string()]);
         let creators = row.meta_creators.expect("creators 应反序列化成功");
         assert_eq!(creators.illust_by, vec!["原画A".to_string()]);
         assert!(creators.scenario_by.is_empty());
+        // v0.6.0：详情页标签项与 `get_game` 同口径解析（`326` 属扩展插件词表，内置词表未收录 → 不展示）
+        assert!(
+            crate::catalog::catalog()
+                .display_tag_items(&row.meta_tag_ids)
+                .is_empty(),
+            "内置词表未收录的插件标签不应出现在展示标签里"
+        );
     }
 
     /// v0.5.0：GameRow 同时携带档案时间（版本层锚点最新值）与发售日标准化键

@@ -323,6 +323,13 @@ pub struct NewLocator {
     pub path_template: String,
 }
 
+/// v0.6.0：详情页展示用标签项（标准 `genre_id` + 展示名，供点击直达筛选）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagItem {
+    pub id: String,
+    pub name: String,
+}
+
 /// 档案行（= 游戏标识层，1 游戏 1 行）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameRow {
@@ -385,6 +392,9 @@ pub struct GameRow {
     /// v0.5.0：发售日标准化键 `YYYYMMDD`（由 `release_date` 解析，仅排序用，不改存库原始字符串）
     #[serde(default)]
     pub meta_release_date_key: Option<i32>,
+    /// v0.6.0：所属系列名（搜索字段）
+    #[serde(default)]
+    pub meta_series_name: Option<String>,
 }
 
 /// 收藏夹行（v11；一个游戏可同时属于多个收藏夹）
@@ -460,6 +470,9 @@ pub struct GameDetail {
     /// v0.3.0：关联的在线元数据（未获取为 None）
     #[serde(default)]
     pub metadata: Option<GameMetadata>,
+    /// v0.6.0：按当前激活词表解析且去重后的展示标签（含标准 genre_id，供详情页点击直达筛选）
+    #[serde(default)]
+    pub meta_tag_items: Vec<TagItem>,
 }
 
 /// 黑名单记录
