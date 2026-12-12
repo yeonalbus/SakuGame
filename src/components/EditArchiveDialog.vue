@@ -15,6 +15,7 @@ import type {
   GameDetail,
   GameMetadataPatch,
   GameVersionRow,
+  MetadataDetailSection,
   PlayStatus,
   VersionState,
 } from "../types";
@@ -115,7 +116,15 @@ const IMAGE_EXTS = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 // ---------------------------------------------------------------------------
 
 const activeMtab = ref<MetaTab>("version");
-const detailSub = ref<"detail" | "changelog">("detail");
+const detailSub = ref<"detail" | "changelog" | "notes">("detail");
+
+/**
+ * v0.6.0 v2：我的随笔（独立于 metaDraft 存储与保存）。
+ * 与「详情介绍」共用同一套分段手风琴模板，但走 `update_game_user_notes` 独立落库，
+ * 因此未下载过元数据的档案也能写，且重新下载元数据不会覆盖。
+ */
+const notesDraft = ref<DetailSectionDraft[]>([]);
+const notesSnapshot = ref("");
 
 const drafts = ref<Record<number, VerDraft>>({});
 const activeKey = ref("");
@@ -270,6 +279,11 @@ const metaHeavyDirty = computed(
 );
 const metaDirty = computed(() => metaBasicDirty.value || metaHeavyDirty.value);
 
+/** v0.6.0 v2：我的随笔独立脏标记（不并入 metaDirty，保存走独立命令） */
+const notesDirty = computed(
+  () => serializeSections(notesDraft.value) !== notesSnapshot.value,
+);
+
 // ---------------------------------------------------------------------------
 // v0.5.0：所属收藏夹（多对多勾选，随「保存更改」一并提交）
 // ---------------------------------------------------------------------------
@@ -303,7 +317,11 @@ function toggleCollection(id: number) {
 }
 
 const dirty = computed(
-  () => versionDirty.value || metaDirty.value || collectionDirty.value,
+  () =>
+    versionDirty.value ||
+    metaDirty.value ||
+    collectionDirty.value ||
+    notesDirty.value,
 );
 
 // ---------------------------------------------------------------------------
@@ -654,6 +672,37 @@ function resetMetaForm() {
   metaHeavySnapshot.value = serializeHeavyMeta(metaDraft.value);
 }
 
+/** 「我的随笔」草稿：从 `detail.user_notes` 构建（与元数据 details 完全独立） */
+function buildNotesDraft(): DetailSectionDraft[] {
+  return (props.detail.user_notes ?? []).map((sec) => ({
+    heading: sec.heading ?? "",
+    body: sec.body,
+    images: sec.images.map((im) => ({ url: im.url, localPath: im.local_path })),
+    open: false,
+  }));
+}
+
+/** 段落脏检查序列化（排除手风琴展开态） */
+function serializeSections(list: DetailSectionDraft[]): string {
+  return JSON.stringify(
+    list.map((s) => ({ heading: s.heading, body: s.body, images: s.images })),
+  );
+}
+
+function resetNotesDraft() {
+  notesDraft.value = buildNotesDraft();
+  notesSnapshot.value = serializeSections(notesDraft.value);
+}
+
+/** 随笔草稿 → 落库结构（全空段落也原样保留，由详情页按「全空视为无内容」过滤） */
+function notesForSave(): MetadataDetailSection[] {
+  return notesDraft.value.map((s) => ({
+    heading: s.heading.trim() || null,
+    body: s.body,
+    images: s.images.map((im) => ({ url: im.url ?? "", local_path: im.localPath ?? null })),
+  }));
+}
+
 function splitList(text: string): string[] {
   return text
     .split("/")
@@ -670,14 +719,22 @@ function preview(text: string): string {
   return flat || "（暂无正文）";
 }
 
+/**
+ * 当前子页签对应的段落数组：「详情介绍」与「我的随笔」共用同一套手风琴模板，
+ * 仅数据源与配图导入命令不同（随笔走独立媒体目录）。
+ */
+const sectionList = computed<DetailSectionDraft[]>(() =>
+  detailSub.value === "notes" ? notesDraft.value : metaDraft.value.details,
+);
+
 function toggleAllDetails(open: boolean) {
-  metaDraft.value.details.forEach((d) => {
+  sectionList.value.forEach((d) => {
     d.open = open;
   });
 }
 
 function moveDetail(index: number, delta: number) {
-  const list = metaDraft.value.details;
+  const list = sectionList.value;
   const target = index + delta;
   if (target < 0 || target >= list.length) return;
   const [item] = list.splice(index, 1);
@@ -685,12 +742,11 @@ function moveDetail(index: number, delta: number) {
 }
 
 function removeDetail(index: number) {
-  metaDraft.value.details.splice(index, 1);
+  sectionList.value.splice(index, 1);
 }
 
 function addDetailBlock() {
-  metaDraft.value.details.push({ heading: "", body: "", images: [], open: true });
-  detailSub.value = "detail";
+  sectionList.value.push({ heading: "", body: "", images: [], open: true });
 }
 
 function addChangelogBlock() {
@@ -704,26 +760,31 @@ function imgSrc(im: DetailImageDraft): string {
 }
 
 async function addDetailImg(index: number) {
-  const sec = metaDraft.value.details[index];
+  const sec = sectionList.value[index];
   if (!sec) return;
+  const isNotes = detailSub.value === "notes";
   try {
     const picked = await openDialog({
       multiple: false,
-      title: "选择段落配图",
+      title: isNotes ? "选择随笔配图" : "选择段落配图",
       filters: [{ name: "图片", extensions: IMAGE_EXTS }],
     });
     if (typeof picked !== "string") return;
-    const localPath = await api.importGameMetaImage(props.detail.id, picked, "detail");
+    // 随笔配图落到独立目录 SakuMeta/<repo>/user_notes/<uuid>/images/，
+    // 元数据媒体清理不会误删；详情介绍配图仍走在线元数据媒体目录。
+    const localPath = isNotes
+      ? await api.importUserNoteImage(props.detail.id, picked)
+      : await api.importGameMetaImage(props.detail.id, picked, "detail");
     sec.images.push({ url: "", localPath });
     sec.open = true;
-    emit("toast", "配图已导入（保存更改后生效）");
+    emit("toast", isNotes ? "随笔配图已导入（保存更改后生效）" : "配图已导入（保存更改后生效）");
   } catch (e) {
     emit("toast", errorText(e), true);
   }
 }
 
 function removeDetailImg(sectionIndex: number, imageIndex: number) {
-  const sec = metaDraft.value.details[sectionIndex];
+  const sec = sectionList.value[sectionIndex];
   if (!sec) return;
   sec.images.splice(imageIndex, 1);
 }
@@ -1169,6 +1230,7 @@ function resetFromDetail() {
   manualOk.value = "";
   draftManualPath.value = "";
   resetMetaForm();
+  resetNotesDraft();
   initCollectionsFromProps();
   void loadCustomLanguages();
   void reloadStates();
@@ -1453,9 +1515,16 @@ async function saveAll() {
 
   saving.value = true;
   const collectionChangedNow = collectionDirty.value;
+  const notesChangedNow = notesDirty.value;
   try {
     if (metaDirty.value) {
       await saveMeta();
+    }
+
+    // v0.6.0 v2：我的随笔独立落库 —— 不触碰 game_metadata，未下载元数据也能保存
+    if (notesChangedNow) {
+      await api.updateGameUserNotes(props.detail.id, notesForSave());
+      notesSnapshot.value = serializeSections(notesDraft.value);
     }
 
     // v0.5.0：收藏归属（先删后插覆盖设置；成功后更新快照清除脏标记）
@@ -1505,6 +1574,7 @@ async function saveAll() {
     newDraft.value = null;
     const parts: string[] = [];
     if (metaDirty.value) parts.push("档案元数据");
+    if (notesChangedNow) parts.push("我的随笔");
     if (collectionChangedNow) parts.push("收藏归属");
     if (nd) parts.push("新建版本");
     if (versionDirty.value) parts.push("版本配置");
@@ -1569,7 +1639,7 @@ async function requestClose() {
           :class="{ active: activeMtab === 'details' }"
           @click="activeMtab = 'details'"
         >
-          详情与日志
+          档案正文
         </button>
         <button
           class="earc-mtab"
@@ -2252,7 +2322,7 @@ async function requestClose() {
           </div>
         </template>
 
-        <!-- ==================== 页签 3：详情与日志 ==================== -->
+        <!-- ==================== 页签 3：档案正文（详情介绍 / 更新日志 / 我的随笔） ==================== -->
         <template v-else-if="activeMtab === 'details'">
           <div class="earc-sub-bar">
             <div class="earc-sub-tabs">
@@ -2270,9 +2340,16 @@ async function requestClose() {
               >
                 更新日志（{{ metaDraft.changelog.length }} 条）
               </button>
+              <button
+                class="earc-stab"
+                :class="{ active: detailSub === 'notes' }"
+                @click="detailSub = 'notes'"
+              >
+                我的随笔（{{ notesDraft.length }} 段）
+              </button>
             </div>
             <div class="earc-sub-actions">
-              <template v-if="detailSub === 'detail'">
+              <template v-if="detailSub !== 'changelog'">
                 <button class="sm" @click="toggleAllDetails(true)">全部展开</button>
                 <button class="sm" @click="toggleAllDetails(false)">全部收起</button>
                 <button class="sm primary" @click="addDetailBlock">＋ 添加段落</button>
@@ -2283,10 +2360,17 @@ async function requestClose() {
             </div>
           </div>
 
-          <!-- 详情介绍：可折叠段落卡片 + 段落配图 -->
-          <div v-if="detailSub === 'detail'" class="earc-acc-list">
+          <div v-if="detailSub === 'notes'" class="earc-note-banner">
+            <span class="dot" />
+            <span>
+              「我的随笔」独立于在线元数据存储，重新下载元数据不会被覆盖；未下载元数据的档案也可随时书写。
+            </span>
+          </div>
+
+          <!-- 详情介绍 / 我的随笔：共用同一套可折叠段落卡片 + 段落配图 -->
+          <div v-if="detailSub !== 'changelog'" class="earc-acc-list">
             <div
-              v-for="(sec, i) in metaDraft.details"
+              v-for="(sec, i) in sectionList"
               :key="i"
               class="earc-acc-card"
               :class="{ 'is-open': sec.open }"
@@ -2305,7 +2389,7 @@ async function requestClose() {
                   <button class="xs" :disabled="i === 0" @click="moveDetail(i, -1)">↑</button>
                   <button
                     class="xs"
-                    :disabled="i === metaDraft.details.length - 1"
+                    :disabled="i === sectionList.length - 1"
                     @click="moveDetail(i, 1)"
                   >
                     ↓
@@ -2327,7 +2411,13 @@ async function requestClose() {
                   <textarea v-model="sec.body" rows="4" placeholder="输入段落正文…" />
                 </div>
                 <div>
-                  <label class="earc-label">段落配图（随本段一起展示在详情介绍中）</label>
+                  <label class="earc-label">
+                    {{
+                      detailSub === "notes"
+                        ? "段落配图（随本段一起展示在「我的随笔」中）"
+                        : "段落配图（随本段一起展示在详情介绍中）"
+                    }}
+                  </label>
                   <div class="earc-img-strip">
                     <div
                       v-for="(im, j) in sec.images"
@@ -2350,8 +2440,13 @@ async function requestClose() {
               </div>
             </div>
 
-            <div v-if="metaDraft.details.length === 0" class="earc-empty-guide">
-              还没有详情段落。点右上角「＋ 添加段落」开始录入，或先到「下载元数据」抓取。
+            <div v-if="sectionList.length === 0" class="earc-empty-guide">
+              <template v-if="detailSub === 'notes'">
+                还没有随笔段落。点右上角「＋ 添加段落」，记录游玩评测、攻略备忘与本地截图吧。
+              </template>
+              <template v-else>
+                还没有详情段落。点右上角「＋ 添加段落」开始录入，或先到「下载元数据」抓取。
+              </template>
             </div>
           </div>
 

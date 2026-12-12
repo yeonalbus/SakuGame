@@ -76,7 +76,7 @@ const dialogTaskId = ref(0);
 
 // v0.3.0：详情页元数据、灯箱与 Tab 状态
 const metaDialogOpen = ref(false);
-const activeTab = ref<"detail" | "changelog">("detail");
+const activeTab = ref<"detail" | "changelog" | "notes">("detail");
 const activeMediaIdx = ref(0);
 const videoPlaying = ref(false);
 const videoStates = ref<VideoAvailability[]>([]);
@@ -108,6 +108,27 @@ type LightboxItem =
 
 const meta = computed(() => detail.value?.metadata ?? null);
 const hasMetadata = computed(() => Boolean(meta.value));
+
+// ---------------------------------------------------------------------------
+// v0.6.0 v2：我的随笔（独立于在线元数据，全空段落视为无内容）
+// ---------------------------------------------------------------------------
+
+const userNotes = computed(() => detail.value?.user_notes ?? []);
+
+/** 只保留至少有一个非空字段的段落（标题 / 正文 / 配图任一） */
+const validUserNotes = computed(() =>
+  userNotes.value.filter(
+    (sec) =>
+      Boolean((sec.heading ?? "").trim()) || Boolean(sec.body.trim()) || sec.images.length > 0,
+  ),
+);
+
+const hasUserNotes = computed(() => validUserNotes.value.length > 0);
+
+// 随笔被清空后（无论从哪个入口触发刷新），停留在该 Tab 时自动回退
+watch(hasUserNotes, (has) => {
+  if (!has && activeTab.value === "notes") activeTab.value = "detail";
+});
 
 /** 直接使用后端按当前激活词表（core ∪ 已启用插件）解析好的展示标签，与首页卡片保持单一真源 */
 const displayTags = computed(() => detail.value?.meta_tags ?? []);
@@ -481,6 +502,10 @@ async function load() {
       videoStates.value = [];
     }
     if (activeTab.value === "changelog" && !(d.metadata?.changelog?.length)) {
+      activeTab.value = "detail";
+    }
+    // v0.6.0 v2：随笔清空（或仅剩全空段落）后隐藏 Tab 并回退
+    if (activeTab.value === "notes" && !hasUserNotes.value) {
       activeTab.value = "detail";
     }
     syncSelectedVer();
@@ -1410,6 +1435,14 @@ onUnmounted(() => {
       >
         更新说明
       </button>
+      <button
+        v-if="hasUserNotes"
+        class="tab"
+        :class="{ active: activeTab === 'notes' }"
+        @click="activeTab = 'notes'"
+      >
+        我的随笔
+      </button>
     </div>
 
     <!-- Tab 1：详情介绍 -->
@@ -1441,13 +1474,41 @@ onUnmounted(() => {
     </section>
 
     <!-- Tab 2：更新说明 -->
-    <section v-else class="gdet-tab-panel">
+    <section v-else-if="activeTab === 'changelog'" class="gdet-tab-panel">
       <div v-for="(c, idx) in meta?.changelog ?? []" :key="idx" class="gdet-changelog-item">
         <div class="gdet-changelog-head">
           <span v-if="c.version" class="gdet-ver-tag">{{ c.version }}</span>
           <span v-if="c.date" class="faint" style="font-size: 12px;">{{ c.date }}</span>
         </div>
         <p class="gdet-changelog-body">{{ c.body }}</p>
+      </div>
+    </section>
+
+    <!-- Tab 3：我的随笔（v0.6.0 v2，复用详情介绍的分段渲染与灯箱） -->
+    <section v-else class="gdet-tab-panel">
+      <div class="gdet-detail-sections">
+        <div
+          v-for="(sec, idx) in validUserNotes"
+          :key="idx"
+          class="gdet-detail-sec"
+          :class="{ 'is-cont': !sec.heading }"
+        >
+          <h3 v-if="sec.heading">{{ sec.heading }}</h3>
+          <p v-if="sec.body">{{ sec.body }}</p>
+          <div v-for="(im, iIdx) in sec.images" :key="iIdx" class="gdet-inline-img-wrap">
+            <img
+              :src="im.local_path ? convertFileSrc(im.local_path) : im.url"
+              alt=""
+              title="点击放大查看"
+              @click="
+                openZoom(
+                  im.local_path ? convertFileSrc(im.local_path) : im.url,
+                  sec.heading || '随笔配图',
+                )
+              "
+            />
+          </div>
+        </div>
       </div>
     </section>
   </div>

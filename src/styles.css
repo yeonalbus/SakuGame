@@ -7797,3 +7797,29 @@ button.gdet-tag-pill:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ==========================================================================
+   v0.6.0 v2：「我的随笔」子页签提示条
+   ========================================================================== */
+
+.earc-note-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  margin: 10px 0;
+  border-radius: 8px;
+  background: rgba(79, 193, 217, 0.08);
+  border: 1px solid rgba(79, 193, 217, 0.25);
+  color: #a9e4ef;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.earc-note-banner .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #4fc1d9;
+  flex-shrink: 0;
+}
