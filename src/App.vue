@@ -155,6 +155,19 @@ async function reloadCollections() {
   }
 }
 
+/**
+ * v0.6.0 v3：轻量刷新全库档案（主页快捷下载元数据后调用）。
+ * 只重拉 `list_games`，不重设 `homeScope` / 不碰滚动记忆 / 不显示整页加载态，
+ * 因此搜索词、筛选、排序与滚动位置都保持不变。
+ */
+async function refreshGames() {
+  try {
+    games.value = await api.listGames(null);
+  } catch (e) {
+    showToast(errorText(e), true);
+  }
+}
+
 function showToast(text: string, error = false) {
   toast.value = { text, error };
   window.clearTimeout(toastTimer);
@@ -306,6 +319,7 @@ onUnmounted(() => {
         @open="(id) => openGame(id, 'home')"
         @toast="showToast"
         @collections-changed="reloadCollections"
+        @refresh-games="refreshGames"
       />
       <CollectionWallView
         v-else-if="view === 'collections'"

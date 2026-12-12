@@ -10,7 +10,12 @@ const props = defineProps<{
   /** v0.5.0：当前是否已选中 */
   selected?: boolean;
 }>();
-const emit = defineEmits<{ open: [id: number]; toggleSelect: [id: number] }>();
+const emit = defineEmits<{
+  open: [id: number];
+  toggleSelect: [id: number];
+  /** v0.6.0 v3：快捷下载元数据（未获取档案的封面右下角按钮） */
+  downloadMeta: [id: number];
+}>();
 
 const tagsBoxEl = ref<HTMLElement | null>(null);
 const imgFailed = ref(false);
@@ -108,6 +113,20 @@ function open() {
       </span>
       <span v-if="game.version_count > 1" class="version-badge">{{ game.version_count }} 版本</span>
       <span v-if="missing" class="missing-badge">路径缺失</span>
+      <!-- v0.6.0 v3：未获取档案的快捷下载入口（多选模式 / 缺失档案隐藏；点击不冒泡到卡片） -->
+      <button
+        v-if="!game.meta_fetched && !selectable && !missing"
+        type="button"
+        class="card-meta-dl-btn"
+        title="下载元数据"
+        @click.stop="emit('downloadMeta', game.id)"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 3v11" />
+          <path d="m7 9 5 5 5-5" />
+          <path d="M4 19h16" />
+        </svg>
+      </button>
     </div>
 
     <div class="card-body">

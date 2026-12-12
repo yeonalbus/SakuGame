@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import GameCard from "../components/GameCard.vue";
 import HomeFilterPanel from "../components/HomeFilterPanel.vue";
 import HomeSearchBar from "../components/HomeSearchBar.vue";
+import MetadataDialog from "../components/MetadataDialog.vue";
 import {
   activeQuery,
   appliedFilter,
@@ -47,6 +48,8 @@ const emit = defineEmits<{
   toast: [text: string, error?: boolean];
   /** v0.5.0：批量增删收藏关系后请求 App 轻量刷新收藏夹 */
   collectionsChanged: [];
+  /** v0.6.0 v3：快捷下载元数据后请求 App 轻量刷新全库档案 */
+  refreshGames: [];
 }>();
 
 function filterByScope(list: GameRow[], scope: HomeScope): GameRow[] {
@@ -148,6 +151,36 @@ function onOpenCard(id: number) {
   emit("open", id);
 }
 
+// ---------------------------------------------------------------------------
+// v0.6.0 v3：卡片快捷下载元数据（直接在本视图挂载 MetadataDialog）
+// ---------------------------------------------------------------------------
+
+const metaDialogOpen = ref(false);
+const metaDialogGame = ref<GameRow | null>(null);
+
+function onQuickDownloadMeta(id: number) {
+  const target = props.games.find((g) => g.id === id);
+  if (!target) return;
+  metaDialogGame.value = target;
+  metaDialogOpen.value = true;
+}
+
+function onMetaDialogSaved(message: string) {
+  emit("toast", message);
+}
+
+/**
+ * 弹窗的任何关闭路径（保存成功 / 取消 / 右上角关闭）都请求刷新档案：
+ * `cancel_conflict` 在点「取消」时同样会把补全的空缺字段落库并改写 `source`，
+ * 只监听 `saved` 会漏掉这部分状态变化。刷新由 App 轻量完成，
+ * 不清空搜索词、不重置筛选与排序、不改变当前滚动位置。
+ */
+function onMetaDialogClose() {
+  metaDialogOpen.value = false;
+  metaDialogGame.value = null;
+  emit("refreshGames");
+}
+
 // 路径 B（同实例切换：已在主页时侧栏平级切换 scope）→ 置顶
 watch(
   () => props.scope,
@@ -218,8 +251,21 @@ onUnmounted(() => {
           :selected="isGameSelected(g.id)"
           @open="onOpenCard"
           @toggle-select="toggleGameSelection"
+          @download-meta="onQuickDownloadMeta"
         />
       </div>
     </div>
+
+    <!-- v0.6.0 v3：快捷下载元数据弹窗。
+         常驻挂载（不用 v-if）：MetadataDialog 靠 `open` 变化触发内部初始化（watch 非 immediate），
+         若挂载即传 open=true 会跳过预填与自动识别；未选档案时 gameId 传 0 占位。 -->
+    <MetadataDialog
+      :open="metaDialogOpen"
+      :game-id="metaDialogGame?.id ?? 0"
+      :initial-query="metaDialogGame?.game_code || ''"
+      @close="onMetaDialogClose"
+      @saved="onMetaDialogSaved"
+      @toast="(text, error) => emit('toast', text, error)"
+    />
   </div>
 </template>

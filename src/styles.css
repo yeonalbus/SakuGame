@@ -2146,6 +2146,43 @@ button.xs {
   border: 1px solid rgba(224, 92, 92, 0.45);
 }
 
+/* v0.6.0 v3：未获取档案的快捷下载按钮（封面右下角，hover 浮现；避开左右上角徽章） */
+.card-meta-dl-btn {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 2;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(18, 21, 27, 0.72);
+  color: #dfe6f5;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.card:hover .card-meta-dl-btn,
+.card-meta-dl-btn:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.card-meta-dl-btn:hover {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+}
+
+.card-meta-dl-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
 .card-body {
   padding: 11px 12px 12px;
   display: flex;
