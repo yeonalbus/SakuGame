@@ -1,6 +1,6 @@
 [package]
 name = "sakugame"
-version = "0.5.0"
+version = "0.6.0"
 description = "SakuGame — NAS game library browser"
 authors = ["yeonalbus"]
 edition = "2021"
