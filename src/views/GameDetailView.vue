@@ -392,11 +392,15 @@ const currentProgress = computed(() => {
   return v ? progressOf(v) : null;
 });
 
-const launchExe = computed(() => {
+/** 当前选中的启动项（即便已失效也返回，用于区分「未配置」与「已失效」） */
+const selectedExe = computed(() => {
   const v = currentVersion.value;
-  if (!v) return "";
-  return v.executables.find((e) => e.is_selected)?.file_name ?? "";
+  return v?.executables.find((e) => e.is_selected) ?? null;
 });
+
+const launchExe = computed(() => selectedExe.value?.file_name ?? "");
+/** v0.6.0 v2：选中项已被重扫标记为失效（文件不在原处） */
+const launchExeInvalid = computed(() => Boolean(selectedExe.value?.invalid));
 
 // ---------------------------------------------------------------------------
 // v0.5.0：游玩状态与统计（次数 / 累计时长）
@@ -449,8 +453,13 @@ async function onPlayStateEvent(ev: PlayStateEvent) {
   if (ev.reason === "timeout") emit("toast", "未检测到游戏进程", true);
 }
 
+/**
+ * 是否有可用的启动项。
+ * v0.6.0 v2：选中项已被重扫标记为失效时同样视为「待配置」，
+ * 避免按钮停在「▶ 启动游戏」却一点就启动失败。
+ */
 function hasLaunchItem(v: GameVersionRow) {
-  return v.executables.some((e) => e.is_selected);
+  return v.executables.some((e) => e.is_selected && !e.invalid);
 }
 
 // ---------------------------------------------------------------------------
@@ -1191,9 +1200,10 @@ onUnmounted(() => {
                   {{ badgeText(currentVersion) }}
                 </span>
                 <span>{{ formatBytes(currentVersion.size_bytes) }}</span>
-                <span v-if="launchExe" class="mono launch-exe" :title="launchExe">
+                <span v-if="launchExe && !launchExeInvalid" class="mono launch-exe" :title="launchExe">
                   启动项: {{ launchExe }}
                 </span>
+                <span v-else-if="launchExeInvalid" class="warn-text">启动项已失效</span>
                 <span v-else class="warn-text">未配置启动项</span>
               </div>
             </div>

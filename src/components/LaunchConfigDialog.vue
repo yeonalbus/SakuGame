@@ -176,8 +176,11 @@ async function toggleDeep() {
       props.version.relative_path,
       4,
     );
-    // 已入库候选与本地暂存候选都要参与过滤，避免同一文件重复列出
-    const known = new Set(candidates.value.map((c) => c.relativePath.toLowerCase()));
+    // 已入库有效候选与本地暂存候选参与过滤，避免同一文件重复列出；
+    // 失效项不占位——文件可能已恢复，需允许重新指定（保存时后端会复位 invalid）
+    const known = new Set(
+      candidates.value.filter((c) => !c.invalid).map((c) => c.relativePath.toLowerCase()),
+    );
     deepCandidates.value = list.filter((c) => !known.has(c.relative_path.toLowerCase()));
   } catch (e) {
     emit("toast", errorText(e), true);
@@ -272,20 +275,19 @@ function addManual() {
   const existed = candidates.value.find(
     (c) => c.relativePath.toLowerCase() === result.path!.toLowerCase(),
   );
-  if (existed) {
-    if (existed.invalid) {
-      manualError.value = "该文件已在候选列表中，但已失效，请改用「＋ 深层文件」重新扫描";
-      return;
-    }
+  if (existed && !existed.invalid) {
     selectedKey.value = existed.key;
     manualOk.value = `该文件已在候选列表，已切换为选中：${existed.fileName}`;
     manualPath.value = "";
     return;
   }
+  // 命中失效项时同样暂存：保存那一刻 add_manual_executable 会把该行 invalid 复位
   const fileName = result.path.split("/").pop() ?? result.path;
   addStaged(result.path, fileName, 0);
   manualPath.value = "";
-  manualOk.value = `已暂存「${fileName}」并设为选中`;
+  manualOk.value = existed
+    ? `已暂存「${fileName}」，保存后将复活该失效启动项`
+    : `已暂存「${fileName}」并设为选中`;
 }
 
 // ---------------------------------------------------------------------------
