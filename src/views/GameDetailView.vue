@@ -17,6 +17,7 @@ import { askConfirm } from "../confirm";
 import { FALLBACK_OPTION, normalizeWorkType } from "../homeFilterState";
 import { setContainerScrollTop } from "../scrollMemory";
 import EditArchiveDialog from "../components/EditArchiveDialog.vue";
+import LaunchConfigDialog from "../components/LaunchConfigDialog.vue";
 import MetadataDialog from "../components/MetadataDialog.vue";
 import WritebackDialog from "../components/WritebackDialog.vue";
 import type {
@@ -60,7 +61,10 @@ const busyVersion = ref(0);
 
 // 编辑档案弹窗（接管版本配置 / 新建 / 删除）
 const editOpen = ref(false);
-const editFocusVersion = ref<number | null>(null);
+
+// v0.6.0 v2：启动项专门小弹窗（已缓存但未配置启动项时取代编辑档案入口）
+const launchOpen = ref(false);
+const launchVersion = ref<GameVersionRow | null>(null);
 
 // 区域 3：版本切换（v0.6.0：切换即写库，覆盖式串行队列保证最终落库值 = 最后一次点击）
 const selectedVerId = ref(0);
@@ -345,6 +349,19 @@ async function onArchiveSaved(msg: string) {
 }
 
 async function onArchiveRefresh() {
+  await load();
+  emit("changed");
+}
+
+/** v0.6.0 v2：启动项弹窗关闭（取消 / × / 遮罩 / ESC 均走这里，本地暂存随之丢弃） */
+function closeLaunchConfig() {
+  launchOpen.value = false;
+  launchVersion.value = null;
+}
+
+/** v0.6.0 v2：启动项已保存 → 刷新详情，主按钮随 hasLaunchItem 变为「▶ 启动游戏」 */
+async function onLaunchConfigSaved() {
+  closeLaunchConfig();
   await load();
   emit("changed");
 }
@@ -686,9 +703,9 @@ async function onPrimary(v: GameVersionRow) {
   }
   if (versionStates.value[v.id]?.cached) {
     if (!hasLaunchItem(v)) {
-      // 无启动项：转到编辑档案里配置（聚焦当前版本）
-      editFocusVersion.value = v.id;
-      editOpen.value = true;
+      // v0.6.0 v2：已缓存但未配置启动项 → 唤起专属小弹窗（不再打开编辑档案）
+      launchVersion.value = v;
+      launchOpen.value = true;
       return;
     }
     busyVersion.value = v.id;
@@ -851,7 +868,6 @@ async function rescan() {
 }
 
 function openEditArchive() {
-  editFocusVersion.value = null;
   editOpen.value = true;
 }
 
@@ -1308,13 +1324,23 @@ onUnmounted(() => {
     v-if="editOpen && detail"
     :open="true"
     :detail="detail"
-    :focus-version-id="editFocusVersion"
     :collections="collections ?? []"
     @close="editOpen = false"
     @saved="onArchiveSaved"
     @refresh="onArchiveRefresh"
     @toast="(text, error) => emit('toast', text, error)"
     @collections-changed="emit('collectionsChanged')"
+  />
+
+  <!-- 4.1 v0.6.0 v2 启动项专门小弹窗（纯暂存，保存才落库） -->
+  <LaunchConfigDialog
+    v-if="detail && launchVersion"
+    :open="launchOpen"
+    :detail="detail"
+    :version="launchVersion"
+    @close="closeLaunchConfig"
+    @saved="onLaunchConfigSaved"
+    @toast="(text, error) => emit('toast', text, error)"
   />
 
   <!-- 5. 变更组勾选弹窗 -->
