@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, errorText } from "../api";
@@ -9,11 +9,19 @@ import {
   setCollectionSortMode,
   sortCollections,
 } from "../collectionSortState";
+import {
+  consumeDrillReturn,
+  registerScrollContainer,
+  saveDrillOrigin,
+  setContainerScrollTop,
+} from "../scrollMemory";
 import type { CollectionRow, CollectionSortMode, GameRow } from "../types";
 
 const props = defineProps<{
   collections: CollectionRow[];
   games: GameRow[];
+  /** v0.6.0：全库档案是否仍在加载（决定滚动位置恢复时机） */
+  loading?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -262,8 +270,53 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
-onMounted(() => window.addEventListener("keydown", onKeydown));
-onUnmounted(() => window.removeEventListener("keydown", onKeydown));
+// ---------------------------------------------------------------------------
+// v0.6.0：书架墙滚动位置记忆（单步下钻返回）
+// ---------------------------------------------------------------------------
+
+const scrollEl = ref<HTMLElement | null>(null);
+/** 首载时列表尚未渲染，等 loading 结束再恢复，否则 scrollTop 会被 clamp 到 0 */
+let stopLoadingWatch: (() => void) | null = null;
+
+function restoreWhenReady(top: number) {
+  const apply = () => {
+    void nextTick(() => setContainerScrollTop("wall", top));
+  };
+  if (!props.loading) {
+    apply();
+    return;
+  }
+  stopLoadingWatch = watch(
+    () => props.loading,
+    (loadingNow) => {
+      if (!loadingNow) {
+        stopLoadingWatch?.();
+        stopLoadingWatch = null;
+        apply();
+      }
+    },
+  );
+}
+
+/** 点开收藏夹前记录书架墙滚动位置（App 侧 openCollection 保留下钻记忆） */
+function onOpenCollection(id: number) {
+  saveDrillOrigin("collections", "wall");
+  emit("openCollection", id);
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", onKeydown);
+  registerScrollContainer("wall", scrollEl.value);
+  const saved = consumeDrillReturn("collections");
+  restoreWhenReady(saved?.scrollTop ?? 0);
+});
+
+onUnmounted(() => {
+  window.removeEventListener("keydown", onKeydown);
+  registerScrollContainer("wall", null);
+  stopLoadingWatch?.();
+  stopLoadingWatch = null;
+});
 </script>
 
 <template>
@@ -314,7 +367,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
       </div>
     </div>
 
-    <div class="wall-scroll">
+    <div class="wall-scroll" ref="scrollEl">
       <div v-if="collections.length === 0" class="wall-empty">
         <div>暂无收藏夹</div>
         <button type="button" class="wall-btn primary" @click="emit('createCollection')">
@@ -367,7 +420,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
           :key="c.id"
           class="shelf-card"
           :class="{ pinned: c.pinned }"
-          @click="emit('openCollection', c.id)"
+          @click="onOpenCollection(c.id)"
         >
           <div class="shelf-cover">
             <img

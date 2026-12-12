@@ -1,9 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, errorText, formatBytes, onTransferProgress, onTransferState } from "../api";
 import { askConfirm } from "../confirm";
 import WritebackDialog from "../components/WritebackDialog.vue";
+import {
+  consumeDrillReturn,
+  saveDrillOrigin,
+  setContainerScrollTop,
+} from "../scrollMemory";
 import type { TransferProgressEvent, TransferTaskView } from "../types";
 
 const emit = defineEmits<{ toast: [text: string, error?: boolean]; open: [id: number] }>();
@@ -254,8 +259,26 @@ async function bulk(action: "pause" | "resume" | "retry" | "cancel") {
   emit("toast", `已处理 ${ok} / ${targets.length} 个任务`, ok !== targets.length);
 }
 
+/** v0.6.0：手动切页签属列表内容整体变化 → 滚动条置顶 */
+function selectTab(key: string) {
+  current.value = key;
+  setContainerScrollTop("main", 0);
+}
+
+/** v0.6.0：进详情前记录 tab 与 .main 滚动位置，供「← 返回」恢复 */
+function onOpenTask(id: number) {
+  saveDrillOrigin("transfer", "main", current.value);
+  emit("open", id);
+}
+
 onMounted(async () => {
+  // v0.6.0：返回搬运页时恢复进入详情前的 tab（同步赋值，避免首帧闪到默认页签）
+  const saved = consumeDrillReturn("transfer");
+  if (saved?.transferTab) current.value = saved.transferTab;
   await load();
+  await nextTick();
+  // 任务列表渲染完成后恢复滚动位置；后续 onTransferState 触发的 load() 不再覆盖
+  setContainerScrollTop("main", saved?.scrollTop ?? 0);
   unProgress = await onTransferProgress((p) => {
     live.value[p.task_id] = p;
     const cur = tasks.value.find((t) => t.task_id === p.task_id);
@@ -300,7 +323,7 @@ onUnmounted(() => {
             :key="t.key"
             class="tv-tab"
             :class="{ active: current === t.key }"
-            @click="current = t.key"
+            @click="selectTab(t.key)"
           >
             <i class="tv-dot" :class="t.dot" />
             {{ t.label }}
@@ -350,7 +373,7 @@ onUnmounted(() => {
         class="tv-task"
         :class="{ wc: t.status === 'waiting_confirm' }"
       >
-        <div class="tv-task-head" @click="emit('open', t.game_id)">
+        <div class="tv-task-head" @click="onOpenTask(t.game_id)">
           <span
             class="tv-dir"
             :class="t.direction === 'writeback' ? 'up' : 'down'"

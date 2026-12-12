@@ -10,10 +10,23 @@ import GameDetailView from "./views/GameDetailView.vue";
 import TransferView from "./views/TransferView.vue";
 import SettingsView from "./views/SettingsView.vue";
 import { api, errorText, onScanFinished, onTransferState } from "./api";
+import { isPinnedInSidebar } from "./collectionPin";
+import { jumpToSearchNoHistory, jumpToTagFilter, jumpToWorkTypeFilter } from "./homeFilterState";
+import {
+  clearScrollMemory,
+  homeScopeKey,
+  peekPendingReturnKey,
+  registerScrollContainer,
+  setContainerScrollTop,
+} from "./scrollMemory";
 import type { CollectionRow, GameRow, HomeScope, RepositoryRow, ViewKey } from "./types";
 
 const view = ref<ViewKey>("home");
 const selectedGameId = ref<number | null>(null);
+/** v0.6.0：详情页来源（决定「← 返回」回到主页还是搬运页，以及侧栏高亮） */
+const detailOrigin = ref<"home" | "transfer">("home");
+/** v0.6.0：共享滚动容器 `.main`（搬运页 / 详情页滚动），注册给 scrollMemory */
+const mainEl = ref<HTMLElement | null>(null);
 const toast = ref<{ text: string; error: boolean } | null>(null);
 let toastTimer: number | undefined;
 
@@ -76,13 +89,29 @@ const counts = computed(() => {
   return { all: games.value.length, cache, byRepo };
 });
 
-/** 侧栏高亮标识：主页范围内用 scope，其他视图用 ViewKey */
-const sidebarActive = computed(() => {
-  if (view.value !== "home") return view.value;
-  const scope = homeScope.value;
+/** 主页范围对应的侧栏高亮标识（未置顶收藏夹回落到「全部收藏」） */
+function homeScopeActiveKey(scope: HomeScope): string {
   if (scope.kind === "repo") return `repo:${scope.repoId}`;
-  if (scope.kind === "collection") return `collection:${scope.collectionId}`;
+  if (scope.kind === "collection") {
+    // 侧栏没有该收藏夹节点（未置顶或超出前 5 个）时高亮「全部收藏」
+    return isPinnedInSidebar(collections.value, scope.collectionId)
+      ? `collection:${scope.collectionId}`
+      : "collections";
+  }
   return scope.kind;
+}
+
+/**
+ * 侧栏高亮标识：主页范围用 scope；详情页继承来源（搬运页进详情高亮「搬运」，
+ * 主页/收藏夹进详情保持来源项）；其他视图用 ViewKey。
+ */
+const sidebarActive = computed(() => {
+  if (view.value === "detail") {
+    if (detailOrigin.value === "transfer") return "transfer";
+    return homeScopeActiveKey(homeScope.value);
+  }
+  if (view.value === "home") return homeScopeActiveKey(homeScope.value);
+  return view.value;
 });
 
 /** 当前激活的次级范围失效（仓库 / 收藏夹已被删除）时回退「全部」 */
@@ -134,24 +163,97 @@ function showToast(text: string, error = false) {
   }, 3600);
 }
 
+/** 视图对应的「列表页 key」；非列表页返回 null */
+function targetListKey(next: ViewKey): string | null {
+  if (next === "home") return homeScopeKey(homeScope.value);
+  if (next === "collections" || next === "transfer") return next;
+  return null;
+}
+
+/**
+ * v0.6.0：进入列表页前的记忆处理。
+ * - 非列表页（设置 / 推荐 / 入库 / 详情）一律丢弃挂起记忆；
+ * - 列表页之间：命中返回记忆时**不碰任何滚动容器**（交给目标视图
+ *   `consumeDrillReturn` 恢复，避免恢复前一帧跳顶）；未命中（平级切换）则
+ *   丢弃挂起记忆并把目标列表容器置顶。
+ */
+function prepareListEntry(next: ViewKey) {
+  const key = targetListKey(next);
+  if (key === null) {
+    clearScrollMemory();
+    return;
+  }
+  if (peekPendingReturnKey() !== key) {
+    clearScrollMemory();
+    if (key === "transfer") setContainerScrollTop("main", 0);
+  }
+}
+
 function navigate(next: ViewKey) {
+  prepareListEntry(next);
   view.value = next;
   if (next !== "detail") selectedGameId.value = null;
 }
 
-/** 侧栏点击「全部 / 缓存 / 仓库N」：切换次级范围并回到主页 */
+/** 侧栏点击「全部 / 缓存 / 仓库N」：切换次级范围并回到主页（平级切换，丢弃挂起记忆） */
 function selectScope(scope: HomeScope) {
+  const key = homeScopeKey(scope);
+  if (peekPendingReturnKey() !== key) clearScrollMemory();
   homeScope.value = scope;
   view.value = "home";
   selectedGameId.value = null;
 }
 
-function openGame(id: number) {
+/**
+ * v0.6.0：书架墙点进收藏夹 —— 属「列表 → 子页」下钻，**必须保留返回记忆**，
+ * 故与 `selectScope` 分开（后者会把它当平级切换清空记忆）。
+ */
+function openCollection(id: number) {
+  homeScope.value = { kind: "collection", collectionId: id };
+  view.value = "home";
+  selectedGameId.value = null;
+}
+
+function openGame(id: number, origin: "home" | "transfer" = "home") {
+  detailOrigin.value = origin;
   selectedGameId.value = id;
   view.value = "detail";
 }
 
+/** 详情页「← 返回」：回到来源列表页（主页 / 搬运页），命中记忆则恢复原滚动位置 */
+function closeDetail() {
+  navigate(detailOrigin.value);
+}
+
+// ---------------------------------------------------------------------------
+// v0.6.0（目标四）：详情页点击标签 / 作品类型 / 社团 / 系列 → 直达主页筛选或搜索
+// ---------------------------------------------------------------------------
+
+/** 直达主页：丢弃滚动记忆、次级范围回到「全部」并置顶展示新结果 */
+function jumpToHome() {
+  clearScrollMemory();
+  homeScope.value = { kind: "all" };
+  view.value = "home";
+  selectedGameId.value = null;
+}
+
+function onJumpTag(tagId: string) {
+  jumpToTagFilter(tagId);
+  jumpToHome();
+}
+
+function onJumpWorkType(rawWorkType: string) {
+  if (!jumpToWorkTypeFilter(rawWorkType)) return;
+  jumpToHome();
+}
+
+function onJumpSearch(keyword: string) {
+  jumpToSearchNoHistory(keyword);
+  jumpToHome();
+}
+
 onMounted(async () => {
+  registerScrollContainer("main", mainEl.value);
   await reload();
   unlisteners.push(
     await onScanFinished(() => {
@@ -169,6 +271,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  registerScrollContainer("main", null);
   for (const off of unlisteners) off();
 });
 </script>
@@ -188,7 +291,11 @@ onUnmounted(() => {
     <!-- 自定义无边框标题栏 -->
     <TitleBar />
 
-    <main class="main" :class="{ 'is-home': view === 'home' || view === 'collections' }">
+    <main
+      ref="mainEl"
+      class="main"
+      :class="{ 'is-home': view === 'home' || view === 'collections' }"
+    >
       <HomeView
         v-if="view === 'home'"
         :games="games"
@@ -196,7 +303,7 @@ onUnmounted(() => {
         :repositories="repositories"
         :collections="collections"
         :loading="loading"
-        @open="openGame"
+        @open="(id) => openGame(id, 'home')"
         @toast="showToast"
         @collections-changed="reloadCollections"
       />
@@ -204,7 +311,8 @@ onUnmounted(() => {
         v-else-if="view === 'collections'"
         :collections="collections"
         :games="games"
-        @open-collection="(id) => selectScope({ kind: 'collection', collectionId: id })"
+        :loading="loading"
+        @open-collection="openCollection"
         @create-collection="openCreateCollectionModal"
         @changed="reloadCollections"
         @toast="showToast"
@@ -213,12 +321,19 @@ onUnmounted(() => {
         v-else-if="view === 'detail' && selectedGameId !== null"
         :game-id="selectedGameId"
         :collections="collections"
-        @back="navigate('home')"
+        @back="closeDetail"
+        @jump-tag="onJumpTag"
+        @jump-work-type="onJumpWorkType"
+        @jump-search="onJumpSearch"
         @changed="reload"
         @toast="showToast"
         @collections-changed="reloadCollections"
       />
-      <TransferView v-else-if="view === 'transfer'" @open="openGame" @toast="showToast" />
+      <TransferView
+        v-else-if="view === 'transfer'"
+        @open="(id) => openGame(id, 'transfer')"
+        @toast="showToast"
+      />
       <SettingsView
         v-else-if="view === 'settings'"
         @toast="showToast"

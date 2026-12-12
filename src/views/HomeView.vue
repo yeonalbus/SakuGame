@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onUnmounted, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import GameCard from "../components/GameCard.vue";
 import HomeFilterPanel from "../components/HomeFilterPanel.vue";
 import HomeSearchBar from "../components/HomeSearchBar.vue";
 import {
   activeQuery,
+  appliedFilter,
   clearSearch,
   countActiveFilters,
   matchesPrimaryFilter,
@@ -19,6 +20,13 @@ import {
   toggleGameSelection,
 } from "../homeSelectionState";
 import { sortGames, sortState } from "../homeSortState";
+import {
+  consumeDrillReturn,
+  homeScopeKey,
+  registerScrollContainer,
+  saveDrillOrigin,
+  setContainerScrollTop,
+} from "../scrollMemory";
 import type { CollectionRow, GameRow, HomeScope, RepositoryRow } from "../types";
 
 const props = defineProps<{
@@ -99,14 +107,68 @@ const collectionEmpty = computed(() => {
 const hasFilter = computed(() => countActiveFilters() > 0);
 const hasQuery = computed(() => activeQuery.value.trim().length > 0);
 
-// 切换侧边栏范围（全部 / 缓存 / 仓库 / 收藏夹）→ 清空已选并退出多选（首次挂载不触发）
+// ---------------------------------------------------------------------------
+// v0.6.0：滚动位置记忆（单步下钻返回）
+// ---------------------------------------------------------------------------
+
+const scrollEl = ref<HTMLElement | null>(null);
+/** 首载 / 返回时列表可能仍在加载，等 loading 结束再恢复，否则 scrollTop 会被 clamp 到 0 */
+let stopLoadingWatch: (() => void) | null = null;
+
+function restoreWhenReady(top: number) {
+  const apply = () => {
+    void nextTick(() => setContainerScrollTop("home", top));
+  };
+  if (!props.loading) {
+    apply();
+    return;
+  }
+  stopLoadingWatch = watch(
+    () => props.loading,
+    (loadingNow) => {
+      if (!loadingNow) {
+        stopLoadingWatch?.();
+        stopLoadingWatch = null;
+        apply();
+      }
+    },
+  );
+}
+
+onMounted(() => {
+  registerScrollContainer("home", scrollEl.value);
+  // 路径 A（v-if 重建：详情页 / 收藏夹页 / 搬运页返回主页）→ 消费一次下钻记忆
+  const saved = consumeDrillReturn(homeScopeKey(props.scope));
+  restoreWhenReady(saved?.scrollTop ?? 0);
+});
+
+/** 点开卡片前记录来源与滚动位置，供详情页「← 返回」恢复 */
+function onOpenCard(id: number) {
+  saveDrillOrigin(homeScopeKey(props.scope), "home");
+  emit("open", id);
+}
+
+// 路径 B（同实例切换：已在主页时侧栏平级切换 scope）→ 置顶
 watch(
   () => props.scope,
-  () => exitSelectionMode(),
+  () => {
+    exitSelectionMode();
+    setContainerScrollTop("home", 0);
+  },
 );
 
-// 离开主页视图（HomeView 由 v-if 控制，切视图即卸载）→ 同样清空
-onUnmounted(() => exitSelectionMode());
+// 列表内变更搜索词 / 首级筛选 / 排序 → 置顶
+watch([activeQuery, () => ({ ...appliedFilter }), () => ({ ...sortState })], () => {
+  void nextTick(() => setContainerScrollTop("home", 0));
+});
+
+// 离开主页视图（HomeView 由 v-if 控制，切视图即卸载）→ 注销容器并清空多选
+onUnmounted(() => {
+  registerScrollContainer("home", null);
+  stopLoadingWatch?.();
+  stopLoadingWatch = null;
+  exitSelectionMode();
+});
 </script>
 
 <template>
@@ -126,7 +188,7 @@ onUnmounted(() => exitSelectionMode());
     </HomeFilterPanel>
 
     <!-- 独立滚动区：空态与卡片墙在这里滚动，上方固定头部不参与滚动 -->
-    <div class="home-scroll">
+    <div class="home-scroll" ref="scrollEl">
       <div class="empty" v-if="loading">加载中…</div>
       <div class="empty" v-else-if="games.length === 0">
         还没有游戏档案<br /><span class="faint">到「设置 → 仓库管理」添加仓库路径并扫描</span>
@@ -154,7 +216,7 @@ onUnmounted(() => exitSelectionMode());
           :game="g"
           :selectable="selectionMode"
           :selected="isGameSelected(g.id)"
-          @open="emit('open', $event)"
+          @open="onOpenCard"
           @toggle-select="toggleGameSelection"
         />
       </div>
