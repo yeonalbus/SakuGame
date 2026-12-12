@@ -4,6 +4,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, errorText, formatBytes } from "../api";
 import { askConfirm } from "../confirm";
+import LanguageMultiSelect from "./LanguageMultiSelect.vue";
 import catalog from "../../shared/catalog/catalog.json";
 import type {
   ActiveGroupInfo,
@@ -51,6 +52,8 @@ interface VerDraft {
   playHours: string;
   playMins: string;
   playSecs: string;
+  /** v0.6.0 v2：版本语言（多选；空数组 = 未配置语言） */
+  langs: string[];
 }
 
 interface NewVersionDraft {
@@ -59,6 +62,8 @@ interface NewVersionDraft {
   exes: ExeCandidate[];
   selected: string | null;
   scanning: boolean;
+  /** v0.6.0 v2：新建版本时一并落库的语言 */
+  langs: string[];
 }
 
 interface DetailImageDraft {
@@ -116,6 +121,12 @@ const drafts = ref<Record<number, VerDraft>>({});
 const activeKey = ref("");
 const newDraft = ref<NewVersionDraft | null>(null);
 const saving = ref(false);
+
+/**
+ * v0.6.0 v2：全局自定义语言词表。
+ * 由弹窗统一加载并传给两个多选实例，保证「现有版本」与「新建草稿」始终同一份。
+ */
+const customLanguages = ref<string[]>([]);
 
 const states = ref<Record<number, VersionState>>({});
 const alters = ref<Record<number, AlterSummary>>({});
@@ -175,7 +186,7 @@ function splitPlayDuration(total: number): { h: string; m: string; s: string } {
   };
 }
 
-/** 版本行 → 草稿（名称 / 备注 / 用户路径 / 启动项 / 游玩统计） */
+/** 版本行 → 草稿（名称 / 备注 / 用户路径 / 启动项 / 游玩统计 / 语言） */
 function buildVerDraft(v: GameVersionRow): VerDraft {
   const d = splitPlayDuration(v.play_duration_secs);
   return {
@@ -187,6 +198,7 @@ function buildVerDraft(v: GameVersionRow): VerDraft {
     playHours: d.h,
     playMins: d.m,
     playSecs: d.s,
+    langs: [...(v.languages ?? [])],
   };
 }
 
@@ -237,6 +249,7 @@ const versionDirty = computed(() => {
     if (d.name.trim() !== v.display_name) return true;
     if ((d.note.trim() || null) !== (v.note ?? null)) return true;
     if (d.userPath.trim() !== (v.user_path ?? "")) return true;
+    if (langKey(d.langs) !== langKey(v.languages)) return true;
     const cur = v.executables.find((e) => e.is_selected)?.id ?? null;
     if (d.exeId !== null && d.exeId !== cur) return true;
     // 启动中 / 游玩中：统计由后台计时接管，草稿差异不算脏（也禁止保存）
@@ -1101,6 +1114,47 @@ function initialKey(): string {
   return versions.value.length ? `v:${versions.value[0].id}` : "";
 }
 
+// ---------------------------------------------------------------------------
+// v0.6.0 v2：版本语言（全局自定义词表 + 各版本草稿）
+// ---------------------------------------------------------------------------
+
+async function loadCustomLanguages() {
+  try {
+    customLanguages.value = await api.getCustomLanguages();
+  } catch {
+    customLanguages.value = [];
+  }
+}
+
+function onCustomLanguagesChange(list: string[]) {
+  customLanguages.value = list;
+}
+
+/**
+ * 自定义语言已被删除（后端已级联清除所有版本上的该语言）。
+ * 这里原地剔除各草稿里的同名语言，再让父组件重拉档案：
+ * `syncAfterRefresh` 只补新版本 / 清已删版本，不会覆盖用户正在编辑的草稿，
+ * 因此既保证脏基线对齐，又不会冲掉未保存的版本名 / 备注等编辑。
+ */
+function onLanguageDeleted(name: string) {
+  for (const d of Object.values(drafts.value)) {
+    d.langs = d.langs.filter((l) => l !== name);
+  }
+  if (newDraft.value) {
+    newDraft.value.langs = newDraft.value.langs.filter((l) => l !== name);
+  }
+  emit("refresh");
+}
+
+/** 语言集合比对键：忽略顺序与空白，避免仅调整顺序就被判成脏 */
+function langKey(list: string[] | null | undefined): string {
+  return [...(list ?? [])]
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .sort()
+    .join("\u0001");
+}
+
 function resetFromDetail() {
   activeMtab.value = "version";
   detailSub.value = "detail";
@@ -1116,6 +1170,7 @@ function resetFromDetail() {
   draftManualPath.value = "";
   resetMetaForm();
   initCollectionsFromProps();
+  void loadCustomLanguages();
   void reloadStates();
   if (activeVersion.value) void loadAlter(activeVersion.value.id);
 }
@@ -1197,6 +1252,7 @@ function startNewDraft() {
     exes: [],
     selected: null,
     scanning: false,
+    langs: [],
   };
   activeKey.value = "new";
 }
@@ -1415,6 +1471,7 @@ async function saveAll() {
         nd.relPath.trim(),
         nd.selected,
         nd.name.trim() || null,
+        nd.langs,
       );
     }
 
@@ -1423,8 +1480,10 @@ async function saveAll() {
       if (!d) continue;
       const name = d.name.trim() || v.display_name;
       const note = d.note.trim() || null;
-      if (name !== v.display_name || note !== (v.note ?? null)) {
-        await api.updateVersion(v.id, name, note);
+      // v0.6.0 v2：语言变更也走同一次 updateVersion，避免「名称已改、语言没写」的半成功
+      const langsChanged = langKey(d.langs) !== langKey(v.languages);
+      if (name !== v.display_name || note !== (v.note ?? null) || langsChanged) {
+        await api.updateVersion(v.id, name, note, d.langs);
       }
       if (d.userPath.trim() !== (v.user_path ?? "")) {
         await api.setVersionUserPath(v.id, d.userPath.trim() || null);
@@ -1556,8 +1615,14 @@ async function requestClose() {
                 <input v-model="activeDraft.name" placeholder="版本显示名" />
               </div>
               <div>
-                <label class="earc-label">备注</label>
-                <input v-model="activeDraft.note" placeholder="例如：已打 1.20 汉化补丁" />
+                <label class="earc-label">版本语言（可多选 · 全局词表）</label>
+                <LanguageMultiSelect
+                  v-model="activeDraft.langs"
+                  :custom-languages="customLanguages"
+                  @custom-languages-change="onCustomLanguagesChange"
+                  @language-deleted="onLanguageDeleted"
+                  @toast="(text, error) => emit('toast', text, error)"
+                />
               </div>
             </div>
 
@@ -1610,7 +1675,8 @@ async function requestClose() {
               {{ playEditLockHint }}（避免与后台计时互相覆写）
             </div>
 
-            <!-- 启动项（通栏） -->
+            <!-- 第 3 行：启动项 | 用户路径 -->
+            <div class="earc-grid2">
             <div class="earc-launch-sec">
               <div class="earc-launch-head">
                 <span class="earc-launch-title">
@@ -1793,6 +1859,13 @@ async function requestClose() {
                 搬运时注入变更组、移出缓存时回写存档都需要它
               </div>
             </div>
+            </div>
+
+            <!-- 第 4 行：备注（通栏） -->
+            <div>
+              <label class="earc-label">备注</label>
+              <input v-model="activeDraft.note" placeholder="例如：已打 1.20 汉化补丁" />
+            </div>
 
             <!-- 版本状态（只读网格） -->
             <div>
@@ -1870,17 +1943,28 @@ async function requestClose() {
                   <input v-model="newDraft.name" placeholder="留空则用目录名" />
                 </div>
                 <div>
-                  <label class="earc-label">版本目录（相对仓库根，新建必填）</label>
-                  <div class="earc-path-row">
-                    <input
-                      v-model="newDraft.relPath"
-                      class="mono"
-                      placeholder="例如 ABC00000001/ExtraPatch"
-                    />
-                    <button :disabled="newDraft.scanning" @click="scanNewDraft">
-                      {{ newDraft.scanning ? "扫描中…" : "扫描启动项" }}
-                    </button>
-                  </div>
+                  <label class="earc-label">版本语言（可多选 · 全局词表）</label>
+                  <LanguageMultiSelect
+                    v-model="newDraft.langs"
+                    :custom-languages="customLanguages"
+                    @custom-languages-change="onCustomLanguagesChange"
+                    @language-deleted="onLanguageDeleted"
+                    @toast="(text, error) => emit('toast', text, error)"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label class="earc-label">版本目录（相对仓库根，新建必填）</label>
+                <div class="earc-path-row">
+                  <input
+                    v-model="newDraft.relPath"
+                    class="mono"
+                    placeholder="例如 ABC00000001/ExtraPatch"
+                  />
+                  <button :disabled="newDraft.scanning" @click="scanNewDraft">
+                    {{ newDraft.scanning ? "扫描中…" : "扫描启动项" }}
+                  </button>
                 </div>
               </div>
 

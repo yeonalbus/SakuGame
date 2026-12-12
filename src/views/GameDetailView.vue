@@ -888,7 +888,100 @@ function onDocClick() {
   if (verMenuOpen.value) verMenuOpen.value = false;
 }
 
+// ---------------------------------------------------------------------------
+// v0.6.0 v2：区域 3 第 2 行（语言胶囊 + 启动项）防挤占
+// 左侧语言组在剩余空间内排布并在溢出时收拢为 +N，右侧启动项路径等宽省略号；
+// 双侧各自保留合理宽度，互不挤没。
+// ---------------------------------------------------------------------------
+
+const launchSubRowEl = ref<HTMLElement | null>(null);
+const launchLangGroupEl = ref<HTMLElement | null>(null);
+/** 语言组中被截断的数量（>0 时在末尾渲染 +N 胶囊） */
+const hiddenLangCount = ref(0);
+
+async function fitLaunchSubRow() {
+  hiddenLangCount.value = 0;
+  await nextTick();
+  const row = launchSubRowEl.value;
+  const group = launchLangGroupEl.value;
+  if (!row) return;
+  const exeWrap = row.querySelector<HTMLElement>(".launch-exe-wrap");
+  if (!exeWrap) return;
+
+  const rowWidth = row.clientWidth - 4; // 扣除左右内边距
+  if (rowWidth <= 0) return;
+
+  // 无语言：整行交给启动项
+  if (!group) {
+    exeWrap.style.maxWidth = `${rowWidth}px`;
+    return;
+  }
+
+  // 给右侧启动项分配上限（≤44% 且至少 115px），左侧语言在剩余空间内排布
+  const exeCap = Math.max(115, Math.floor(rowWidth * 0.44));
+  exeWrap.style.maxWidth = `${exeCap}px`;
+
+  const exeActual = Math.min(exeWrap.scrollWidth, exeCap);
+  const langAvailable = Math.max(80, rowWidth - exeActual - 12);
+
+  const pills = Array.from(
+    group.querySelectorAll<HTMLElement>(".lang-pill:not(.is-more)"),
+  );
+  if (pills.length === 0) return;
+  pills.forEach((p) => {
+    p.style.display = "";
+  });
+
+  const labelEl = group.querySelector<HTMLElement>(".launch-lang-label");
+  const labelW = labelEl ? labelEl.offsetWidth + 6 : 0;
+  const gap = 5;
+
+  let total = labelW;
+  const widths = pills.map((p, idx) => {
+    const w = p.offsetWidth;
+    total += w + (idx > 0 ? gap : 0);
+    return w;
+  });
+  if (total <= langAvailable) return;
+
+  const reserve = 40; // 预留 +N 胶囊及间距
+  const limit = Math.max(labelW, langAvailable - reserve);
+  let used = labelW;
+  let visible = 0;
+  for (let i = 0; i < pills.length; i++) {
+    const next = widths[i] + (i > 0 ? gap : 0);
+    if (used + next <= limit) {
+      used += next;
+      visible++;
+    } else {
+      break;
+    }
+  }
+  if (visible === 0) visible = 1;
+
+  for (let i = visible; i < pills.length; i++) {
+    pills[i].style.display = "none";
+  }
+  hiddenLangCount.value = pills.length - visible;
+}
+
+watch(currentVersion, () => void fitLaunchSubRow(), { immediate: true, flush: "post" });
+
+let launchRowObserver: ResizeObserver | null = null;
+
+watch(launchSubRowEl, (el, prev) => {
+  if (prev) launchRowObserver?.unobserve(prev);
+  if (el) {
+    launchRowObserver?.observe(el);
+    void fitLaunchSubRow();
+  }
+});
+
 onMounted(async () => {
+  if (typeof ResizeObserver !== "undefined") {
+    launchRowObserver = new ResizeObserver(() => void fitLaunchSubRow());
+    if (launchSubRowEl.value) launchRowObserver.observe(launchSubRowEl.value);
+  }
   // v0.6.0：`.main` 与搬运页共享，可能残留搬运页滚动位置 → 详情页固定置顶
   setContainerScrollTop("main", 0);
   document.addEventListener("click", onDocClick);
@@ -918,6 +1011,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   document.removeEventListener("click", onDocClick);
+  launchRowObserver?.disconnect();
+  launchRowObserver = null;
   unlisten?.();
   unProgress?.();
   unState?.();
@@ -1195,12 +1290,40 @@ onUnmounted(() => {
                 </div>
               </div>
 
-              <div v-if="currentVersion" class="launch-card-meta">
+              <div v-if="currentVersion" class="launch-top-status">
                 <span class="vbadge-mini" :class="positionOf(currentVersion)">
                   {{ badgeText(currentVersion) }}
                 </span>
                 <span>{{ formatBytes(currentVersion.size_bytes) }}</span>
-                <span v-if="launchExe && !launchExeInvalid" class="mono launch-exe" :title="launchExe">
+              </div>
+            </div>
+
+            <!-- 第 2 行（v0.6.0 v2 方案 A）：左侧语言胶囊 + 右侧启动项，无外框轻量信息行 -->
+            <div v-if="currentVersion" ref="launchSubRowEl" class="launch-card-subrow">
+              <div
+                v-if="(currentVersion.languages?.length ?? 0) > 0"
+                ref="launchLangGroupEl"
+                class="launch-lang-group"
+              >
+                <span class="launch-lang-label">语言:</span>
+                <span
+                  v-for="l in currentVersion.languages"
+                  :key="l"
+                  class="lang-pill"
+                  :title="l"
+                >
+                  {{ l }}
+                </span>
+                <span v-if="hiddenLangCount > 0" class="lang-pill is-more">
+                  +{{ hiddenLangCount }}
+                </span>
+              </div>
+              <div class="launch-exe-wrap">
+                <span
+                  v-if="launchExe && !launchExeInvalid"
+                  class="launch-exe-chip mono"
+                  :title="launchExe"
+                >
                   启动项: {{ launchExe }}
                 </span>
                 <span v-else-if="launchExeInvalid" class="warn-text">启动项已失效</span>

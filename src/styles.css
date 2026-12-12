@@ -3797,8 +3797,13 @@ button.gdet-tag-pill:hover {
 
 .earc-grid2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* v0.6.0 v2：minmax(0, 1fr) + 子项 min-width: 0，防止极限多选的语言胶囊撑宽右侧列 */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 14px 20px;
+}
+
+.earc-grid2 > * {
+  min-width: 0;
 }
 
 @media (max-width: 720px) {
@@ -7501,4 +7506,294 @@ button.gdet-tag-pill:hover {
   background: rgba(229, 169, 60, 0.16);
   color: #f5c973;
   border: 1px solid rgba(229, 169, 60, 0.36);
+}
+
+/* ==========================================================================
+   v0.6.0 v2：版本语言多选控件（LanguageMultiSelect）
+   触发框单行等高 + 下拉多选 + 自定义语言增删 + 溢出 +N 截断
+   ========================================================================== */
+
+.langsel {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.langsel-trigger {
+  width: 100%;
+  height: 34px; /* 与左侧「版本名称」输入框严格等高 */
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 26px 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  overflow: hidden;
+  position: relative;
+  transition: border-color 0.15s;
+}
+
+.langsel-trigger:hover,
+.langsel-trigger.open {
+  border-color: var(--accent);
+}
+
+.langsel-placeholder {
+  font-size: 12.5px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.langsel-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.langsel-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: rgba(91, 140, 255, 0.15);
+  border: 1px solid rgba(91, 140, 255, 0.35);
+  color: #abc4ff;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.langsel-pill:not(.is-more) {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.langsel-pill.is-custom {
+  background: rgba(79, 193, 217, 0.14);
+  border-color: rgba(79, 193, 217, 0.35);
+  color: #8ce2f3;
+}
+
+.langsel-pill.is-more {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: var(--border);
+  color: var(--text-dim);
+  font-family: Consolas, monospace;
+  font-size: 11px;
+}
+
+.langsel-caret {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 11px;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+
+.langsel-dropdown {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 5px);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.56);
+  z-index: 40;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.langsel-group-label {
+  font-size: 11px;
+  color: var(--text-faint);
+  padding: 2px 4px 0;
+}
+
+.langsel-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 196px;
+  overflow-y: auto;
+}
+
+.langsel-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.langsel-opt:hover {
+  background: var(--bg-hover);
+}
+
+.langsel-opt input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.langsel-opt-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.langsel-opt-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(79, 193, 217, 0.13);
+  border: 1px solid rgba(79, 193, 217, 0.3);
+  color: #7ad7ea;
+  flex-shrink: 0;
+}
+
+.langsel-opt-del {
+  padding: 0 5px;
+  min-width: 20px;
+  height: 20px;
+  font-size: 13px;
+  line-height: 1;
+  border-radius: 5px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+.langsel-opt-del:hover:not(:disabled) {
+  color: var(--danger);
+  background: rgba(224, 92, 92, 0.14);
+  border-color: rgba(224, 92, 92, 0.35);
+}
+
+.langsel-add-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.langsel-add-row input {
+  height: 30px;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+
+.langsel-add-err {
+  font-size: 11.5px;
+  color: var(--danger);
+  padding: 0 2px;
+}
+
+/* ==========================================================================
+   v0.6.0 v2：详情页区域 3 · 方案 A 轻量三层（第 2 行：语言 + 启动项）
+   ========================================================================== */
+
+.launch-top-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+.launch-card-subrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  min-height: 22px;
+  padding: 0 2px;
+}
+
+.launch-lang-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.launch-lang-label {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+  margin-right: 1px;
+}
+
+/* 详情页语言胶囊（较编辑档案内的多选胶囊更紧凑） */
+.lang-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(91, 140, 255, 0.15);
+  border: 1px solid rgba(91, 140, 255, 0.34);
+  color: #abc4ff;
+  white-space: nowrap;
+  flex-shrink: 0;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lang-pill.is-more {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: var(--border);
+  color: var(--text-dim);
+  font-family: Consolas, monospace;
+  font-size: 10.5px;
+}
+
+.launch-exe-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  flex: 0 1 auto;
+  margin-left: auto;
+}
+
+.launch-exe-chip {
+  display: inline-block;
+  max-width: 100%;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  border-radius: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
