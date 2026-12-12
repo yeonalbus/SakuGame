@@ -126,6 +126,12 @@ export const api = {
   /** 删除自定义语言，并级联清除所有版本上的该语言 */
   deleteCustomLanguage: (name: string) => invoke<string[]>("delete_custom_language", { name }),
 
+  // ---- 界面偏好设置（v0.6.0 v3）----
+  /** 「Markdown 渲染默认开关」：仅作用于新建随笔段落，缺省 false */
+  getMarkdownDefaultEnabled: () => invoke<boolean>("get_markdown_default_enabled"),
+  setMarkdownDefaultEnabled: (enabled: boolean) =>
+    invoke<boolean>("set_markdown_default_enabled", { enabled }),
+
   // 黑名单
   listBlocklist: () => invoke<BlocklistRow[]>("list_blocklist"),
   unblock: (blocklistId: number) => invoke<UnblockOutcome>("unblock", { blocklistId }),

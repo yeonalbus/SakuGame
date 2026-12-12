@@ -95,6 +95,10 @@ export interface GameRow {
   meta_release_date_key: number | null;
   /** v0.6.0：所属系列名（搜索字段） */
   meta_series_name: string | null;
+  /** v0.6.0 v3：元数据获取状态（在线来源记录存在且非 `manual`） */
+  meta_fetched: boolean;
+  /** v0.6.0 v3：游戏级有效版本语言汇总（仅 `status='ok'` 版本，按语言词表顺序） */
+  version_languages: string[];
 }
 
 /** 版本内的可执行文件 */
@@ -459,6 +463,8 @@ export interface MetadataDetailSection {
   heading: string | null;
   body: string;
   images: MetadataImageAsset[];
+  /** v0.6.0 v3：随笔段落 Markdown 渲染开关（「详情介绍」恒为 false） */
+  markdown?: boolean;
 }
 
 export interface MetadataChangelogItem {
