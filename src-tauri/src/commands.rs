@@ -4268,4 +4268,65 @@ mod tests {
             vec!["汉化".to_string(), "AI".to_string(), "官中".to_string()]
         );
     }
+
+    // ---- v0.6.0 v2：JSON 列容错与「我的随笔」隔离 ----
+
+    #[test]
+    fn parse_json_string_list_tolerates_bad_input() {
+        assert!(parse_json_string_list(None).is_empty());
+        assert!(parse_json_string_list(Some("not json".to_string())).is_empty());
+        assert!(parse_json_string_list(Some("[]".to_string())).is_empty());
+        assert_eq!(
+            parse_json_string_list(Some(r#"["汉化","AI"]"#.to_string())),
+            vec!["汉化".to_string(), "AI".to_string()]
+        );
+    }
+
+    /// 随笔只存在 games.user_notes_json，读写不得触碰在线元数据
+    #[test]
+    fn user_notes_parse_and_keep_metadata_untouched() {
+        let (db, dir) = temp_db("user_notes");
+        let (_, game_id, _) = seed_game_with_version(&db, "GameA", "GameA/Ver1");
+        let notes = r#"[{"heading":"攻略","body":"第一段落","images":[{"url":"","local_path":"C:/x/1.png"}]}]"#;
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE games SET user_notes_json=?1 WHERE id=?2",
+                params![notes, game_id],
+            )?;
+            c.execute(
+                "INSERT INTO game_metadata(game_id, source, title, updated_at)
+                 VALUES(?1, 'manual', '在线标题', 'now')",
+                params![game_id],
+            )?;
+            Ok(())
+        })
+        .expect("seed notes");
+
+        let parsed = db.with(|c| load_user_notes(c, game_id)).expect("load notes");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].heading.as_deref(), Some("攻略"));
+        assert_eq!(parsed[0].body, "第一段落");
+        assert_eq!(parsed[0].images.len(), 1);
+        assert_eq!(parsed[0].images[0].local_path.as_deref(), Some("C:/x/1.png"));
+
+        // 元数据行原样保留
+        let title: String = db
+            .with(|c| -> AppResult<String> {
+                Ok(c.query_row(
+                    "SELECT title FROM game_metadata WHERE game_id=?1",
+                    params![game_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .expect("read metadata");
+        assert_eq!(title, "在线标题");
+
+        // 未配置随笔的游戏读到空数组而非报错
+        let (_, other_id, _) = seed_game_with_version(&db, "GameB", "GameB/Ver1");
+        let empty = db
+            .with(|c| load_user_notes(c, other_id))
+            .expect("load empty notes");
+        assert!(empty.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
