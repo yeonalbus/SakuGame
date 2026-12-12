@@ -15,6 +15,7 @@ import {
 } from "../api";
 import { askConfirm } from "../confirm";
 import { FALLBACK_OPTION, normalizeWorkType } from "../homeFilterState";
+import { renderNoteBody, renderNoteHeading } from "../noteMarkdown";
 import { setContainerScrollTop } from "../scrollMemory";
 import EditArchiveDialog from "../components/EditArchiveDialog.vue";
 import LaunchConfigDialog from "../components/LaunchConfigDialog.vue";
@@ -124,6 +125,23 @@ const validUserNotes = computed(() =>
 );
 
 const hasUserNotes = computed(() => validUserNotes.value.length > 0);
+
+/**
+ * v0.6.0 v3：阅读态外链点击委托。
+ * 命中随笔渲染块中的 `a[data-external-url]` 时阻止默认跳转，改用系统浏览器打开（仅 http/https）。
+ */
+function onNoteLinkClick(e: MouseEvent) {
+  const target = e.target;
+  if (!(target instanceof Element)) return;
+  const anchor = target.closest("a[data-external-url]");
+  if (!anchor) return;
+  e.preventDefault();
+  const url = anchor.getAttribute("data-external-url") ?? "";
+  if (!/^https?:\/\//i.test(url)) return;
+  void openUrl(url).catch(() => {
+    emit("toast", "外链不可达，请检查网络代理设置", true);
+  });
+}
 
 // 随笔被清空后（无论从哪个入口触发刷新），停留在该 Tab 时自动回退
 watch(hasUserNotes, (has) => {
@@ -1484,17 +1502,23 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <!-- Tab 3：我的随笔（v0.6.0 v2，复用详情介绍的分段渲染与灯箱） -->
+    <!-- Tab 3：我的随笔（v0.6.0 v2；v0.6.0 v3 起按段落 md 开关渲染，外链走系统浏览器） -->
     <section v-else class="gdet-tab-panel">
-      <div class="gdet-detail-sections">
+      <div class="gdet-detail-sections" @click="onNoteLinkClick">
         <div
           v-for="(sec, idx) in validUserNotes"
           :key="idx"
           class="gdet-detail-sec"
           :class="{ 'is-cont': !sec.heading }"
         >
-          <h3 v-if="sec.heading">{{ sec.heading }}</h3>
-          <p v-if="sec.body">{{ sec.body }}</p>
+          <template v-if="sec.markdown">
+            <h3 v-if="sec.heading" v-html="renderNoteHeading(sec.heading)"></h3>
+            <div v-if="sec.body" class="md-render-body" v-html="renderNoteBody(sec.body)"></div>
+          </template>
+          <template v-else>
+            <h3 v-if="sec.heading">{{ sec.heading }}</h3>
+            <p v-if="sec.body">{{ sec.body }}</p>
+          </template>
           <div v-for="(im, iIdx) in sec.images" :key="iIdx" class="gdet-inline-img-wrap">
             <img
               :src="im.local_path ? convertFileSrc(im.local_path) : im.url"

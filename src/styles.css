@@ -8057,3 +8057,379 @@ button.gdet-tag-pill:hover {
   background: #4fc1d9;
   flex-shrink: 0;
 }
+
+/* ---------------------------------------------------------------------------
+ * v0.6.0 v3：随笔 Markdown 渲染（详情页阅读态 / 编辑弹窗渲染态共用）
+ * 类名口径见 DSPlans/plans/v0.6.0-v3-implementation-plan.md §2.2
+ * ------------------------------------------------------------------------- */
+
+.md-render-body {
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--text-dim);
+  word-break: break-word;
+}
+
+.md-render-heading {
+  font-size: 15px;
+  color: #c2d4ff;
+  border-left: 3px solid var(--accent);
+  padding-left: 10px;
+  margin: 0 0 8px;
+}
+
+/* 空行分段：每个段落独立，间距由这里控制（依赖引擎输出的 <p class="md-render-para">） */
+.md-render-body .md-render-para {
+  margin: 0 0 10px;
+  white-space: normal;
+}
+
+.md-render-body .md-render-para:last-child {
+  margin-bottom: 0;
+}
+
+.md-render-body strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.md-render-body em {
+  color: #cfd8ea;
+}
+
+.md-render-body del {
+  color: var(--text-faint);
+}
+
+.md-render-link {
+  color: #8fb4ff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.md-render-link:hover {
+  color: #b9cdff;
+}
+
+.md-render-code {
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #e8d9a8;
+}
+
+.md-code-block {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.md-code-block code {
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #d8deeb;
+  white-space: pre;
+}
+
+.md-render-hr {
+  margin: 12px 0;
+  border: none;
+  border-top: 1px solid var(--border);
+}
+
+.md-render-quote {
+  margin: 0 0 10px;
+  padding: 6px 12px;
+  border-left: 3px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-dim);
+}
+
+.md-render-list {
+  list-style: disc;
+  margin: 0 0 10px;
+  padding-left: 22px;
+  line-height: 1.75;
+}
+
+.md-render-body ol.md-render-list {
+  list-style: decimal;
+}
+
+.md-render-list li {
+  margin: 2px 0;
+}
+
+/* 任务清单（只读展示） */
+.md-task-list {
+  list-style: none;
+  margin: 0 0 10px;
+  padding-left: 2px;
+}
+
+.md-task-item {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin: 3px 0;
+}
+
+.md-task-box {
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.md-task-item.is-checked .md-task-box {
+  color: #8be0b1;
+}
+
+.md-task-item.is-checked .md-task-text {
+  color: var(--text-faint);
+  text-decoration: line-through;
+}
+
+/* 标注块：NOTE / TIP / WARNING */
+.md-callout {
+  margin: 0 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  padding: 8px 12px;
+}
+
+.md-callout--note {
+  border-left-color: #5b8cff;
+  background: rgba(91, 140, 255, 0.08);
+}
+
+.md-callout--tip {
+  border-left-color: #4caf7d;
+  background: rgba(76, 175, 125, 0.08);
+}
+
+.md-callout--warning {
+  border-left-color: #e5a93c;
+  background: rgba(229, 169, 60, 0.08);
+}
+
+.md-callout-title {
+  font-size: 12px;
+  font-weight: 700;
+  margin-bottom: 4px;
+  letter-spacing: 0.04em;
+}
+
+.md-callout--note .md-callout-title {
+  color: #9cb7ff;
+}
+
+.md-callout--tip .md-callout-title {
+  color: #8be0b1;
+}
+
+.md-callout--warning .md-callout-title {
+  color: #f0c36d;
+}
+
+.md-callout-body {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-dim);
+}
+
+/* 编辑弹窗「展开-渲染态」容器 */
+.md-render-preview {
+  border: 1px dashed rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: rgba(0, 0, 0, 0.16);
+  cursor: text;
+  min-height: 44px;
+}
+
+.md-render-preview:hover {
+  border-color: rgba(91, 140, 255, 0.35);
+}
+
+.md-render-empty {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+/* ---- 随笔段落 md 胶囊与语法提示浮层 ---- */
+
+.md-hint-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.md-toggle-pill {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text-faint);
+}
+
+.md-toggle-pill:hover {
+  border-color: #3a4152;
+  color: var(--text-dim);
+}
+
+.md-toggle-pill.on {
+  background: rgba(91, 140, 255, 0.18);
+  border-color: var(--accent);
+  color: #d6e4ff;
+}
+
+.md-hint-trigger {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 11px;
+  line-height: 1;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-faint);
+}
+
+.md-hint-trigger:hover {
+  color: var(--text);
+  border-color: #3a4152;
+}
+
+.md-hint-popover {
+  display: none;
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 80;
+  width: min(430px, 78vw);
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #1b1f27;
+  border: 1px solid #384050;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6);
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.md-hint-wrap:hover .md-hint-popover {
+  display: block;
+}
+
+.md-hint-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 8px;
+}
+
+.md-hint-group {
+  margin-bottom: 8px;
+}
+
+.md-hint-group-label {
+  font-size: 11px;
+  color: var(--text-faint);
+  margin-bottom: 4px;
+}
+
+.md-hint-row {
+  display: flex;
+  gap: 10px;
+  padding: 2px 0;
+  line-height: 1.5;
+}
+
+.md-hint-row code {
+  flex-shrink: 0;
+  min-width: 128px;
+  font-family: Consolas, monospace;
+  font-size: 11.5px;
+  color: #e8d9a8;
+}
+
+.md-hint-note {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+
+/* ---- 设置「常规」Tab：Markdown 子集速查表 ---- */
+
+.general-md-card {
+  margin-top: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elev);
+  padding: 14px 16px;
+}
+
+.general-md-head {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 10px;
+}
+
+.general-md-section {
+  margin-bottom: 12px;
+}
+
+.general-md-section:last-child {
+  margin-bottom: 0;
+}
+
+.general-md-label {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  margin-bottom: 6px;
+}
+
+.general-md-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.general-md-item {
+  display: flex;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+
+.general-md-item code {
+  flex-shrink: 0;
+  min-width: 150px;
+  font-family: Consolas, monospace;
+  font-size: 11.5px;
+  color: #e8d9a8;
+}
+
+.general-md-rule {
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.6;
+}

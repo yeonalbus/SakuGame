@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, errorText, formatBytes } from "../api";
 import { askConfirm } from "../confirm";
+import { MARKDOWN_SUBSET_HINTS, renderNoteBody, renderNoteHeading } from "../noteMarkdown";
 import LanguageMultiSelect from "./LanguageMultiSelect.vue";
 import catalog from "../../shared/catalog/catalog.json";
 import type {
@@ -77,6 +78,10 @@ interface DetailSectionDraft {
   body: string;
   images: DetailImageDraft[];
   open: boolean;
+  /** v0.6.0 v3：该段是否启用 Markdown 渲染（仅「我的随笔」可用；「详情介绍」恒为 false） */
+  markdown: boolean;
+  /** v0.6.0 v3：编辑态（true = 输入框；false = 渲染态）；折叠时强制 false */
+  editing: boolean;
 }
 
 interface ChangelogDraft {
@@ -623,6 +628,9 @@ function buildMetaForm(): MetaForm {
     body: sec.body,
     images: sec.images.map((im) => ({ url: im.url, localPath: im.local_path })),
     open: idx === 0,
+    // 「详情介绍」不参与 Markdown 渲染：开关恒为 false、始终编辑态
+    markdown: false,
+    editing: true,
   }));
   base.changelog = m.changelog.map((c) => ({
     version: c.version ?? "",
@@ -679,13 +687,21 @@ function buildNotesDraft(): DetailSectionDraft[] {
     body: sec.body,
     images: sec.images.map((im) => ({ url: im.url, localPath: im.local_path })),
     open: false,
+    markdown: sec.markdown === true,
+    editing: false,
   }));
 }
 
-/** 段落脏检查序列化（排除手风琴展开态） */
+/** 段落脏检查序列化（排除手风琴展开态与编辑态） */
 function serializeSections(list: DetailSectionDraft[]): string {
   return JSON.stringify(
-    list.map((s) => ({ heading: s.heading, body: s.body, images: s.images })),
+    list.map((s) => ({
+      heading: s.heading,
+      body: s.body,
+      images: s.images,
+      // v0.6.0 v3：md 开关必须参与脏检查，否则切换胶囊不会置脏、点保存不落库
+      markdown: s.markdown,
+    })),
   );
 }
 
@@ -694,12 +710,60 @@ function resetNotesDraft() {
   notesSnapshot.value = serializeSections(notesDraft.value);
 }
 
+// ---- v0.6.0 v3：随笔 Markdown 渲染（默认开关 + 段落三态） ----
+
+/** 「Markdown 渲染默认开关」：仅作用于新建段落；读取失败按关闭处理 */
+const markdownDefaultEnabled = ref(false);
+
+async function loadMarkdownDefault() {
+  try {
+    markdownDefaultEnabled.value = await api.getMarkdownDefaultEnabled();
+  } catch {
+    markdownDefaultEnabled.value = false;
+  }
+}
+
+/** md 胶囊：只切换渲染方式，绝不改写 heading / body 原文 */
+function toggleSectionMarkdown(sec: DetailSectionDraft) {
+  sec.markdown = !sec.markdown;
+  // 关闭渲染后回到编辑态，让原文立即可见
+  if (!sec.markdown) sec.editing = true;
+}
+
+/** 折叠头点击收口：收起时强制退出编辑态（否则下次展开会直接进编辑态而非渲染态） */
+function toggleSection(sec: DetailSectionDraft) {
+  sec.open = !sec.open;
+  if (!sec.open) sec.editing = false;
+}
+
+/** 渲染态点击 → 切到编辑态，并聚焦该段正文输入框（优先 textarea） */
+function startEditSection(e: MouseEvent, sec: DetailSectionDraft) {
+  sec.editing = true;
+  const host = (e.currentTarget as HTMLElement | null)?.closest(".earc-acc-card");
+  void nextTick(() => {
+    const field =
+      host?.querySelector<HTMLElement>("textarea") ?? host?.querySelector<HTMLElement>("input");
+    field?.focus();
+  });
+}
+
+/**
+ * 段落失焦 → 恢复渲染态。
+ * 焦点仍落在同一张段落卡片内（小标题 ↔ 正文、md 胶囊、操作按钮）时不退出编辑态，避免误闪烁。
+ */
+function onSectionFocusout(e: FocusEvent, sec: DetailSectionDraft) {
+  const next = e.relatedTarget as Node | null;
+  if (next instanceof Element && next.closest(".earc-acc-card")) return;
+  sec.editing = false;
+}
+
 /** 随笔草稿 → 落库结构（全空段落也原样保留，由详情页按「全空视为无内容」过滤） */
 function notesForSave(): MetadataDetailSection[] {
   return notesDraft.value.map((s) => ({
     heading: s.heading.trim() || null,
     body: s.body,
     images: s.images.map((im) => ({ url: im.url ?? "", local_path: im.localPath ?? null })),
+    markdown: s.markdown,
   }));
 }
 
@@ -730,6 +794,8 @@ const sectionList = computed<DetailSectionDraft[]>(() =>
 function toggleAllDetails(open: boolean) {
   sectionList.value.forEach((d) => {
     d.open = open;
+    // 收起时同步退出编辑态（与单段折叠口径一致）
+    if (!open) d.editing = false;
   });
 }
 
@@ -746,7 +812,16 @@ function removeDetail(index: number) {
 }
 
 function addDetailBlock() {
-  sectionList.value.push({ heading: "", body: "", images: [], open: true });
+  const isNotes = detailSub.value === "notes";
+  sectionList.value.push({
+    heading: "",
+    body: "",
+    images: [],
+    open: true,
+    editing: true,
+    // 新建随笔段落取「默认开关」当前值；「详情介绍」始终纯文本
+    markdown: isNotes ? markdownDefaultEnabled.value : false,
+  });
 }
 
 function addChangelogBlock() {
@@ -1231,6 +1306,7 @@ function resetFromDetail() {
   draftManualPath.value = "";
   resetMetaForm();
   resetNotesDraft();
+  void loadMarkdownDefault();
   initCollectionsFromProps();
   void loadCustomLanguages();
   void reloadStates();
@@ -2375,7 +2451,7 @@ async function requestClose() {
               class="earc-acc-card"
               :class="{ 'is-open': sec.open }"
             >
-              <div class="earc-acc-head" @click="sec.open = !sec.open">
+              <div class="earc-acc-head" @click="toggleSection(sec)">
                 <span class="earc-acc-caret">{{ sec.open ? "▾" : "▸" }}</span>
                 <span class="earc-acc-idx">#{{ i + 1 }}</span>
                 <span class="earc-acc-title" :class="{ 'is-empty': !sec.heading.trim() }">
@@ -2395,21 +2471,99 @@ async function requestClose() {
                     ↓
                   </button>
                   <button class="xs danger" @click="removeDetail(i)">删除</button>
+                  <!-- v0.6.0 v3：仅在「我的随笔」子页显示 Markdown 段落开关与语法提示 -->
+                  <span v-if="detailSub === 'notes'" class="md-hint-wrap">
+                    <button
+                      type="button"
+                      class="md-toggle-pill"
+                      :class="{ on: sec.markdown }"
+                      :title="
+                        sec.markdown
+                          ? '当前段落启用 Markdown 渲染（点击关闭，原文符号不会丢失）'
+                          : '当前段落关闭 Markdown 渲染（点击开启）'
+                      "
+                      @click="toggleSectionMarkdown(sec)"
+                    >
+                      md
+                    </button>
+                    <button
+                      type="button"
+                      class="md-hint-trigger"
+                      title="查看支持的 Markdown 语法"
+                      aria-label="Markdown 语法说明"
+                    >
+                      ?
+                    </button>
+                    <div class="md-hint-popover">
+                      <div class="md-hint-title">支持的 Markdown 格式子集</div>
+                      <div class="md-hint-group">
+                        <div class="md-hint-group-label">行内</div>
+                        <div
+                          v-for="item in MARKDOWN_SUBSET_HINTS.inline"
+                          :key="`hint-inline-${item.syntax}`"
+                          class="md-hint-row"
+                        >
+                          <code>{{ item.syntax }}</code>
+                          <span>{{ item.usage }}</span>
+                        </div>
+                      </div>
+                      <div class="md-hint-group">
+                        <div class="md-hint-group-label">块级</div>
+                        <div
+                          v-for="item in MARKDOWN_SUBSET_HINTS.block"
+                          :key="`hint-block-${item.syntax}`"
+                          class="md-hint-row"
+                        >
+                          <code>{{ item.syntax }}</code>
+                          <span>{{ item.usage }}</span>
+                        </div>
+                      </div>
+                      <div v-for="rule in MARKDOWN_SUBSET_HINTS.rules" :key="rule" class="md-hint-note">
+                        {{ rule }}
+                      </div>
+                    </div>
+                  </span>
                 </div>
               </div>
 
-              <div v-if="sec.open" class="earc-acc-body">
-                <div>
-                  <label class="earc-label">段落小标题（可留空）</label>
-                  <input
-                    v-model="sec.heading"
-                    placeholder="例如：■あらすじ（留空表示无标题续接段落）"
-                  />
+              <div v-if="sec.open" class="earc-acc-body" @focusout="onSectionFocusout($event, sec)">
+                <!-- v0.6.0 v3 展开-渲染态：开 md 且非编辑时只读展示渲染结果（点击进入编辑） -->
+                <div
+                  v-if="sec.markdown && !sec.editing"
+                  class="md-render-preview"
+                  title="点击进入编辑"
+                  @click.prevent="startEditSection($event, sec)"
+                >
+                  <div
+                    v-if="sec.heading.trim()"
+                    class="md-render-heading"
+                    v-html="renderNoteHeading(sec.heading)"
+                  ></div>
+                  <div
+                    v-if="sec.body.trim()"
+                    class="md-render-body"
+                    v-html="renderNoteBody(sec.body)"
+                  ></div>
+                  <div v-if="!sec.heading.trim() && !sec.body.trim()" class="md-render-empty">
+                    点击此处编辑段落内容…
+                  </div>
                 </div>
-                <div>
-                  <label class="earc-label">正文内容</label>
-                  <textarea v-model="sec.body" rows="4" placeholder="输入段落正文…" />
-                </div>
+
+                <!-- 展开-编辑态（未开 md 的段落恒为此态） -->
+                <template v-else>
+                  <div>
+                    <label class="earc-label">段落小标题（可留空）</label>
+                    <input
+                      v-model="sec.heading"
+                      placeholder="例如：■あらすじ（留空表示无标题续接段落）"
+                    />
+                  </div>
+                  <div>
+                    <label class="earc-label">正文内容</label>
+                    <textarea v-model="sec.body" rows="4" placeholder="输入段落正文…" />
+                  </div>
+                </template>
+
                 <div>
                   <label class="earc-label">
                     {{

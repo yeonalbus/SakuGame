@@ -5,6 +5,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { api, errorText, formatBytes, onScanFailed, onScanFinished, onScanProgress } from "../api";
 import MissingGamesDialog from "../components/MissingGamesDialog.vue";
 import { askConfirm } from "../confirm";
+import { MARKDOWN_SUBSET_HINTS } from "../noteMarkdown";
 import type {
   AppPathsInfo,
   BlocklistRow,
@@ -18,7 +19,36 @@ import type {
 
 const emit = defineEmits<{ toast: [text: string, error?: boolean]; changed: [] }>();
 
-const tab = ref<"repos" | "network" | "blocklist" | "plugins" | "about">("repos");
+const tab = ref<"repos" | "general" | "network" | "blocklist" | "plugins" | "about">("repos");
+
+// ---- v0.6.0 v3：常规（界面偏好） ----
+/** 「Markdown 渲染默认开关」：仅作用于新建的随笔段落 */
+const markdownDefaultEnabled = ref(false);
+const generalSaving = ref(false);
+
+async function loadGeneral() {
+  try {
+    markdownDefaultEnabled.value = await api.getMarkdownDefaultEnabled();
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
+async function onMarkdownDefaultChange(e: Event) {
+  if (generalSaving.value) return;
+  const next = (e.target as HTMLInputElement).checked;
+  generalSaving.value = true;
+  try {
+    markdownDefaultEnabled.value = await api.setMarkdownDefaultEnabled(next);
+    emit("toast", next ? "已开启 Markdown 渲染默认开关" : "已关闭 Markdown 渲染默认开关");
+  } catch (err) {
+    // 写入失败时回滚复选框显示，避免与后端状态不一致
+    markdownDefaultEnabled.value = !next;
+    emit("toast", errorText(err), true);
+  } finally {
+    generalSaving.value = false;
+  }
+}
 
 // ---- v0.3.0：网络与代理配置 ----
 const proxyMode = ref<"manual" | "system">("manual");
@@ -549,6 +579,7 @@ onMounted(async () => {
   await loadBlocklist();
   await loadCache();
   await loadNetwork();
+  await loadGeneral();
   await refreshProgress();
   void loadAppPaths();
   version.value = await getVersion().catch(() => "0.1.0");
@@ -594,6 +625,9 @@ onUnmounted(() => {
       <button class="nav-item" :class="{ active: tab === 'repos' }" @click="tab = 'repos'">
         仓库管理
       </button>
+      <button class="nav-item" :class="{ active: tab === 'general' }" @click="tab = 'general'">
+        常规
+      </button>
       <button class="nav-item" :class="{ active: tab === 'network' }" @click="tab = 'network'">
         网络
       </button>
@@ -619,7 +653,80 @@ onUnmounted(() => {
       </button>
     </nav>
 
-    <div v-if="tab === 'network'" class="section">
+    <div v-if="tab === 'general'" class="section">
+      <h3>常规</h3>
+      <div class="net-form-grid">
+        <div class="net-form-row">
+          <span class="net-form-label">Markdown 渲染默认开关</span>
+          <div class="net-form-ctrl">
+            <label class="net-switch">
+              <input
+                type="checkbox"
+                :checked="markdownDefaultEnabled"
+                :disabled="generalSaving"
+                @change="onMarkdownDefaultChange"
+              />
+              <span class="net-slider" />
+            </label>
+            <span class="faint">
+              {{
+                markdownDefaultEnabled
+                  ? "已开启：新建的随笔段落默认启用 Markdown 渲染（仅影响之后新建的段落，不回溯已保存内容）"
+                  : "当前关闭（默认）：新建的随笔段落按纯文本展示，可在段落上单独开启 md"
+              }}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="general-md-card">
+        <div class="general-md-head">支持的 Markdown 格式子集</div>
+        <div class="general-md-section">
+          <div class="general-md-label">行内</div>
+          <div class="general-md-list">
+            <span
+              v-for="item in MARKDOWN_SUBSET_HINTS.inline"
+              :key="`md-inline-${item.syntax}`"
+              class="general-md-item"
+            >
+              <code>{{ item.syntax }}</code>
+              <span>{{ item.usage }}</span>
+            </span>
+          </div>
+        </div>
+        <div class="general-md-section">
+          <div class="general-md-label">块级</div>
+          <div class="general-md-list">
+            <span
+              v-for="item in MARKDOWN_SUBSET_HINTS.block"
+              :key="`md-block-${item.syntax}`"
+              class="general-md-item"
+            >
+              <code>{{ item.syntax }}</code>
+              <span>{{ item.usage }}</span>
+            </span>
+          </div>
+        </div>
+        <div class="general-md-section">
+          <div class="general-md-label">隐形规则</div>
+          <div v-for="rule in MARKDOWN_SUBSET_HINTS.rules" :key="rule" class="general-md-rule">
+            {{ rule }}
+          </div>
+        </div>
+        <div class="general-md-section">
+          <div class="general-md-label">不支持（按纯文本显示）</div>
+          <div
+            v-for="item in MARKDOWN_SUBSET_HINTS.unsupported"
+            :key="`md-unsupported-${item}`"
+            class="general-md-rule"
+          >
+            {{ item }}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div v-else-if="tab === 'network'" class="section">
       <h3>网络</h3>
       <div class="net-form-grid">
         <div class="net-form-row">
