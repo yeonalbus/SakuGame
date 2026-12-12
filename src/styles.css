@@ -6135,6 +6135,203 @@ button.gdet-tag-pill:hover {
   background: transparent;
 }
 
+/* ---------------------------------------------------------------------------
+ * v0.6.0 v3：筛选面板「版本语言」下拉多选（交互对齐标签选择器，独立类名）
+ * ------------------------------------------------------------------------- */
+
+.lang-filter-wrap {
+  position: relative;
+}
+
+.lang-filter-trigger {
+  width: 100%;
+  min-height: 36px;
+  padding: 4px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+  user-select: none;
+}
+
+.lang-filter-trigger:hover {
+  border-color: #3a4152;
+}
+
+.lang-filter-trigger.open {
+  border-color: var(--accent-dim);
+  box-shadow: 0 0 0 2px rgba(91, 140, 255, 0.12);
+}
+
+.lang-filter-pills {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.lang-filter-placeholder {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.lang-filter-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.4;
+  background: rgba(91, 140, 255, 0.14);
+  border: 1px solid rgba(91, 140, 255, 0.45);
+  color: #9cb7ff;
+}
+
+.lang-filter-capsule-x {
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+  color: inherit;
+  opacity: 0.75;
+}
+
+.lang-filter-capsule-x:hover {
+  opacity: 1;
+  background: transparent;
+}
+
+.lang-filter-caret {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-dim);
+  transition: transform 0.16s ease;
+  padding: 0 2px;
+}
+
+.lang-filter-trigger.open .lang-filter-caret {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+
+/* 面板内就地展开：随筛选面板一起滚动，避免被滚动容器裁剪 */
+.lang-filter-popover {
+  margin-top: 6px;
+  background: var(--bg-elev);
+  border: 1px solid #384050;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.lang-filter-head {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.lang-filter-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lang-filter-clear {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+}
+
+.lang-filter-clear:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.lang-filter-clear:not(:disabled):hover {
+  color: var(--danger);
+  border-color: rgba(224, 92, 92, 0.45);
+  background: rgba(224, 92, 92, 0.08);
+}
+
+.lang-filter-list {
+  max-height: 240px;
+  overflow-y: auto;
+  background: var(--bg);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lang-filter-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.lang-filter-item:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.lang-filter-item.on {
+  background: rgba(91, 140, 255, 0.14);
+  border-color: rgba(91, 140, 255, 0.35);
+  color: #d6e4ff;
+}
+
+.lang-filter-check {
+  width: 12px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.lang-filter-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lang-filter-empty {
+  padding: 8px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.lang-filter-foot {
+  padding: 7px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
 /* 标签条目：XXX  +  - */
 .tag-tri-item {
   display: inline-flex;

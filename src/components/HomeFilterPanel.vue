@@ -4,17 +4,21 @@ import catalog from "../../shared/catalog/catalog.json";
 import { api, errorText } from "../api";
 import HomeSortControl from "./HomeSortControl.vue";
 import {
+  UNCONFIGURED_LANGUAGE,
+  UNCONFIGURED_LANGUAGE_LABEL,
   ageOptions,
   appliedFilter,
   applyFilter,
   countActiveFilters,
   emptyFilter,
   filterPanelOpen,
+  languageOptions,
   resetFilter,
   tagInLibrary,
   workTypeOptions,
   yearOptions,
   type AppliedFilter,
+  type MetaStatusFilter,
 } from "../homeFilterState";
 import {
   clearSelection,
@@ -62,6 +66,8 @@ function syncDraft() {
   draft.ages = [...appliedFilter.ages];
   draft.includeTags = [...appliedFilter.includeTags];
   draft.excludeTags = [...appliedFilter.excludeTags];
+  draft.metaStatus = appliedFilter.metaStatus;
+  draft.languages = [...appliedFilter.languages];
 }
 
 watch(filterPanelOpen, (open) => {
@@ -90,6 +96,8 @@ function onReset() {
   draft.ages = [];
   draft.includeTags = [];
   draft.excludeTags = [];
+  draft.metaStatus = "all";
+  draft.languages = [];
   resetFilter();
   filterPanelOpen.value = false;
 }
@@ -102,6 +110,24 @@ const ages = computed(() => ageOptions(props.games));
 
 function toggleIn<T>(list: T[], value: T): T[] {
   return list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
+}
+
+// ---- v0.6.0 v3：元数据状态（单选可取消）与版本语言（下拉多选） ----
+
+/** 「未配置语言」的展示文案；其余语言原样展示 */
+function langLabel(name: string): string {
+  return name === UNCONFIGURED_LANGUAGE ? UNCONFIGURED_LANGUAGE_LABEL : name;
+}
+
+function toggleMetaStatus(value: MetaStatusFilter) {
+  draft.metaStatus = draft.metaStatus === value ? "all" : value;
+}
+
+const langs = computed(() => languageOptions(props.games));
+const langOpen = ref(false);
+
+function toggleLanguage(name: string) {
+  draft.languages = toggleIn(draft.languages, name);
 }
 
 // ---------------------------------------------------------------------------
@@ -249,6 +275,8 @@ function removeApplied(mutate: (next: AppliedFilter) => void) {
     ages: [...appliedFilter.ages],
     includeTags: [...appliedFilter.includeTags],
     excludeTags: [...appliedFilter.excludeTags],
+    metaStatus: appliedFilter.metaStatus,
+    languages: [...appliedFilter.languages],
   };
   mutate(next);
   applyFilter(next);
@@ -306,6 +334,27 @@ const summaryPills = computed<SummaryPill[]>(() => {
         }),
     });
   }
+  // v0.6.0 v3：元数据状态与版本语言
+  if (appliedFilter.metaStatus !== "all") {
+    pills.push({
+      key: `meta:${appliedFilter.metaStatus}`,
+      label: appliedFilter.metaStatus === "unfetched" ? "元数据: 未获取" : "元数据: 已获取",
+      remove: () =>
+        removeApplied((next) => {
+          next.metaStatus = "all";
+        }),
+    });
+  }
+  for (const name of appliedFilter.languages) {
+    pills.push({
+      key: `lang:${name}`,
+      label: `语言: ${langLabel(name)}`,
+      remove: () =>
+        removeApplied((next) => {
+          next.languages = next.languages.filter((v) => v !== name);
+        }),
+    });
+  }
   return pills;
 });
 
@@ -315,6 +364,8 @@ function resetAll() {
   draft.ages = [];
   draft.includeTags = [];
   draft.excludeTags = [];
+  draft.metaStatus = "all";
+  draft.languages = [];
   resetFilter();
 }
 
@@ -528,6 +579,29 @@ onUnmounted(() => {
       </div>
 
       <div class="filter-row">
+        <div class="filter-row-label">元数据状态</div>
+        <div class="filter-chips">
+          <button
+            type="button"
+            class="f-chip"
+            :class="{ on: draft.metaStatus === 'unfetched' }"
+            @click="toggleMetaStatus('unfetched')"
+          >
+            未获取
+          </button>
+          <button
+            type="button"
+            class="f-chip"
+            :class="{ on: draft.metaStatus === 'fetched' }"
+            @click="toggleMetaStatus('fetched')"
+          >
+            已获取
+          </button>
+          <span class="filter-empty-hint">单选，再次点击取消</span>
+        </div>
+      </div>
+
+      <div class="filter-row">
         <div class="filter-row-label">标签筛选</div>
         <div class="tag-picker-wrap">
           <button
@@ -639,6 +713,78 @@ onUnmounted(() => {
             <div class="tag-pop-foot">
               <span>仅列出当前库中出现的标签（+ 绿色全匹配 AND · - 红色排除）</span>
               <button type="button" class="primary xs" @click="tagOpen = false">完成</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="filter-row">
+        <div class="filter-row-label">版本语言</div>
+        <div class="lang-filter-wrap">
+          <button
+            type="button"
+            class="lang-filter-trigger"
+            :class="{ open: langOpen }"
+            role="combobox"
+            :aria-expanded="langOpen"
+            @click="langOpen = !langOpen"
+          >
+            <div class="lang-filter-pills">
+              <span v-if="draft.languages.length === 0" class="lang-filter-placeholder"
+                >点击选择版本语言（可多选）</span
+              >
+              <span
+                v-for="name in draft.languages"
+                :key="`lang-${name}`"
+                class="lang-filter-capsule"
+              >
+                {{ langLabel(name) }}
+                <button
+                  type="button"
+                  class="lang-filter-capsule-x"
+                  title="移除"
+                  @click.stop="toggleLanguage(name)"
+                >
+                  ×
+                </button>
+              </span>
+            </div>
+            <span class="lang-filter-caret">▾</span>
+          </button>
+
+          <div v-if="langOpen" class="lang-filter-popover">
+            <div class="lang-filter-head">
+              <span>已选 {{ draft.languages.length }} 项 · 组内取 OR</span>
+              <div class="lang-filter-head-actions">
+                <button
+                  type="button"
+                  class="lang-filter-clear"
+                  :disabled="draft.languages.length === 0"
+                  @click="draft.languages = []"
+                >
+                  清空
+                </button>
+                <button type="button" class="primary xs" @click="langOpen = false">完成</button>
+              </div>
+            </div>
+            <div class="lang-filter-list">
+              <button
+                v-for="name in langs"
+                :key="`lang-opt-${name}`"
+                type="button"
+                class="lang-filter-item"
+                :class="{ on: draft.languages.includes(name) }"
+                @click="toggleLanguage(name)"
+              >
+                <span class="lang-filter-check">{{
+                  draft.languages.includes(name) ? "✓" : ""
+                }}</span>
+                <span class="lang-filter-name">{{ langLabel(name) }}</span>
+              </button>
+              <div v-if="langs.length === 0" class="lang-filter-empty">库内暂无版本语言</div>
+            </div>
+            <div class="lang-filter-foot">
+              <span>仅列出库内有效版本（status = 'ok'）出现过的语言</span>
             </div>
           </div>
         </div>

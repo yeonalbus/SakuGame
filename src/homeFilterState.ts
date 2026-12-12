@@ -47,16 +47,42 @@ export function normalizeAge(raw: string | null): string | null {
 // 首级筛选（作用于全库）
 // ---------------------------------------------------------------------------
 
+/** v0.6.0 v3：「版本语言」筛选里代表「未配置语言」的哨兵值（展示文案见 `UNCONFIGURED_LANGUAGE_LABEL`） */
+export const UNCONFIGURED_LANGUAGE = "__UNCONFIGURED__";
+/** v0.6.0 v3：`UNCONFIGURED_LANGUAGE` 的展示文案 */
+export const UNCONFIGURED_LANGUAGE_LABEL = "未配置语言";
+
+/**
+ * v0.6.0 v3：版本语言词表的固定顺序（与 `components/LanguageMultiSelect.vue` 的 `DEFAULT_LANGS` 同序）。
+ * 词表外的自定义语言按库内出现顺序追加在尾部。
+ */
+const DEFAULT_LANGUAGE_ORDER = ["机翻", "AI", "汉化", "官中", "日文", "英文"];
+
+/** v0.6.0 v3：「元数据状态」筛选（`all` = 未启用） */
+export type MetaStatusFilter = "all" | "unfetched" | "fetched";
+
 export interface AppliedFilter {
   workTypes: string[];
   years: number[];
   ages: string[];
   includeTags: string[];
   excludeTags: string[];
+  /** v0.6.0 v3：元数据获取状态（单选；`all` 表示不筛选） */
+  metaStatus: MetaStatusFilter;
+  /** v0.6.0 v3：版本语言（组内 OR；可含 `UNCONFIGURED_LANGUAGE`） */
+  languages: string[];
 }
 
 export function emptyFilter(): AppliedFilter {
-  return { workTypes: [], years: [], ages: [], includeTags: [], excludeTags: [] };
+  return {
+    workTypes: [],
+    years: [],
+    ages: [],
+    includeTags: [],
+    excludeTags: [],
+    metaStatus: "all",
+    languages: [],
+  };
 }
 
 /** 已生效的首级筛选（与仓库范围、搜索词互相独立） */
@@ -69,6 +95,8 @@ export function applyFilter(next: AppliedFilter) {
   appliedFilter.ages = [...next.ages];
   appliedFilter.includeTags = [...next.includeTags];
   appliedFilter.excludeTags = [...next.excludeTags];
+  appliedFilter.metaStatus = next.metaStatus;
+  appliedFilter.languages = [...next.languages];
 }
 
 /** 清空首级筛选（不影响搜索词与仓库范围） */
@@ -79,7 +107,13 @@ export function resetFilter() {
 /** 生效条件总条数（筛选按钮角标） */
 export function countActiveFilters(f: AppliedFilter = appliedFilter): number {
   return (
-    f.workTypes.length + f.years.length + f.ages.length + f.includeTags.length + f.excludeTags.length
+    f.workTypes.length +
+    f.years.length +
+    f.ages.length +
+    f.includeTags.length +
+    f.excludeTags.length +
+    (f.metaStatus !== "all" ? 1 : 0) +
+    f.languages.length
   );
 }
 
@@ -243,6 +277,17 @@ export function matchesPrimaryFilter(game: GameRow, f: AppliedFilter = appliedFi
   for (const id of f.excludeTags) {
     if (game.meta_tag_ids.includes(id)) return false;
   }
+  // v0.6.0 v3：元数据状态（口径见 `meta_fetched`；历史数据降级为「未获取」）
+  if (f.metaStatus === "unfetched" && game.meta_fetched) return false;
+  if (f.metaStatus === "fetched" && !game.meta_fetched) return false;
+  // v0.6.0 v3：版本语言（组内 OR）；「未配置语言」= 没有任何有效版本配置语言
+  if (f.languages.length > 0) {
+    const langs = game.version_languages ?? [];
+    const hit = f.languages.some((selected) =>
+      selected === UNCONFIGURED_LANGUAGE ? langs.length === 0 : langs.includes(selected),
+    );
+    if (!hit) return false;
+  }
   return true;
 }
 
@@ -288,4 +333,27 @@ export function tagInLibrary(games: GameRow[]): Set<string> {
     for (const id of game.meta_tag_ids) ids.add(id);
   }
   return ids;
+}
+
+/**
+ * v0.6.0 v3：版本语言候选（仅列库内出现过的语言）
+ *
+ * 顺序：语言词表固定序 → 词表外自定义语言按出现顺序 → 「未配置语言」垫底。
+ * 「未配置语言」命中 `version_languages.length === 0` 的档案：既包含「有效版本都没配语言」，
+ * 也包含「没有任何 `status='ok'` 有效版本」的档案（两者不做区分）。
+ */
+export function languageOptions(games: GameRow[]): string[] {
+  const seen: string[] = [];
+  for (const game of games) {
+    for (const raw of game.version_languages ?? []) {
+      const name = raw.trim();
+      if (name && !seen.includes(name)) seen.push(name);
+    }
+  }
+  const ordered = [
+    ...DEFAULT_LANGUAGE_ORDER.filter((name) => seen.includes(name)),
+    ...seen.filter((name) => !DEFAULT_LANGUAGE_ORDER.includes(name)),
+  ];
+  if (games.length > 0) ordered.push(UNCONFIGURED_LANGUAGE);
+  return ordered;
 }
