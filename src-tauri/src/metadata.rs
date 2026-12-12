@@ -828,6 +828,8 @@ impl SteamDetailBuilder {
             heading,
             body,
             images,
+            // 解析出的段落来自在线元数据 / 详情介绍，不含「我的随笔」Markdown 开关
+            markdown: false,
         });
     }
 
@@ -1409,6 +1411,7 @@ pub fn apply_manual_patch(
             heading: trim_opt(&sec.heading),
             body: sec.body.clone(),
             images: sec.images.clone(),
+            markdown: sec.markdown,
         })
         .collect();
     meta.changelog = patch
@@ -2371,6 +2374,7 @@ fn apply_field_from_new(
                     heading: sec.heading.clone(),
                     body: sec.body.clone(),
                     images: imgs,
+                    markdown: sec.markdown,
                 });
             }
             target.details = secs;
@@ -3199,6 +3203,7 @@ mod tests {
                     url: String::new(),
                     local_path: Some("C:/meta/x.png".into()),
                 }],
+                markdown: false,
             }],
             changelog: vec![MetadataChangelogItem {
                 version: Some("Ver1.1".into()),
@@ -3641,6 +3646,7 @@ $J( function() {
                     url: "u".into(),
                     local_path: Some("c/det.jpg".into()),
                 }],
+                markdown: false,
             }],
             videos: vec![MetadataVideoAsset {
                 url: "v".into(),
@@ -3776,5 +3782,145 @@ $J( function() {
         }
 
         let _ = std::fs::remove_dir_all(&meta_dir);
+    }
+
+    // ---- v0.6.0 v3：冲突确认 / 取消后 source 必须是在线源 ----
+
+    /// 冲突弹窗「全选保留旧值」落库后 `source` 仍应为本次在线源（不回落 manual）
+    #[test]
+    fn test_resolve_conflict_all_old_keeps_online_source() {
+        let (db, dir) = temp_db("conflict_old_source");
+        let game_id = seed_game(&db);
+        let repo_id: i64 = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT repository_id FROM games WHERE id=?1",
+                    params![game_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .expect("read repo id");
+
+        db.with(|c| {
+            save_game_metadata(
+                c,
+                &GameMetadata {
+                    game_id,
+                    source: "manual".into(),
+                    title: Some("旧标题".into()),
+                    updated_at: Db::now(),
+                    ..Default::default()
+                },
+            )
+        })
+        .expect("save manual");
+
+        // fetch_metadata 构建合并基线时的行为：source 已切到本次在线源
+        let mut merged = db
+            .with(|c| load_game_metadata(c, game_id))
+            .expect("load old")
+            .expect("old meta exists");
+        merged.source = "steam".into();
+        merged.updated_at = Db::now();
+
+        let game_uuid = format!("test-conflict-old-{}", std::process::id());
+        let session = PendingMetaSession {
+            game_id,
+            repository_id: repo_id,
+            game_uuid: game_uuid.clone(),
+            staging_dir: dir.join("staging_conflict_old"),
+            merged_auto: merged,
+            candidate_new: GameMetadata {
+                game_id,
+                source: "steam".into(),
+                title: Some("新标题".into()),
+                updated_at: Db::now(),
+                ..Default::default()
+            },
+            conflict_keys: vec!["title".into()],
+        };
+        resolve_conflict(
+            &db,
+            session,
+            &[MetadataConflictChoice {
+                key: "title".into(),
+                choice: "old".into(),
+            }],
+        )
+        .expect("resolve conflict with all old");
+
+        let saved = db
+            .with(|c| load_game_metadata(c, game_id))
+            .expect("load saved")
+            .expect("saved meta exists");
+        assert_eq!(saved.source, "steam", "全选保留旧值后 source 应仍是在线源");
+        assert_eq!(saved.title.as_deref(), Some("旧标题"));
+
+        let _ = std::fs::remove_dir_all(game_meta_dir(repo_id, &game_uuid).expect("meta dir"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 冲突弹窗点「取消」（已补全的空缺字段落库）同样把 `source` 写成在线源
+    #[test]
+    fn test_cancel_conflict_keeps_online_source() {
+        let (db, dir) = temp_db("conflict_cancel_source");
+        let game_id = seed_game(&db);
+        let repo_id: i64 = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT repository_id FROM games WHERE id=?1",
+                    params![game_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .expect("read repo id");
+
+        db.with(|c| {
+            save_game_metadata(
+                c,
+                &GameMetadata {
+                    game_id,
+                    source: "manual".into(),
+                    title: Some("旧标题".into()),
+                    updated_at: Db::now(),
+                    ..Default::default()
+                },
+            )
+        })
+        .expect("save manual");
+
+        let mut merged = db
+            .with(|c| load_game_metadata(c, game_id))
+            .expect("load old")
+            .expect("old meta exists");
+        merged.source = "steam".into();
+        merged.updated_at = Db::now();
+
+        let game_uuid = format!("test-conflict-cancel-{}", std::process::id());
+        let session = PendingMetaSession {
+            game_id,
+            repository_id: repo_id,
+            game_uuid: game_uuid.clone(),
+            staging_dir: dir.join("staging_conflict_cancel"),
+            merged_auto: merged,
+            candidate_new: GameMetadata {
+                game_id,
+                source: "steam".into(),
+                title: Some("新标题".into()),
+                updated_at: Db::now(),
+                ..Default::default()
+            },
+            conflict_keys: vec!["title".into()],
+        };
+        cancel_conflict(&db, session).expect("cancel conflict");
+
+        let saved = db
+            .with(|c| load_game_metadata(c, game_id))
+            .expect("load saved")
+            .expect("saved meta exists");
+        assert_eq!(saved.source, "steam", "取消落库后 source 也应是在线源");
+
+        let _ = std::fs::remove_dir_all(game_meta_dir(repo_id, &game_uuid).expect("meta dir"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

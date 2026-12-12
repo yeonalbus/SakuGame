@@ -104,6 +104,8 @@ pub fn run() {
             commands::get_repository_delete_preview,
             commands::get_network_config,
             commands::set_network_config,
+            commands::get_markdown_default_enabled,
+            commands::set_markdown_default_enabled,
             commands::search_metadata,
             commands::fetch_metadata,
             commands::detect_game_search_hint,

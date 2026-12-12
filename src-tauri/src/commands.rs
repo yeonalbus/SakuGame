@@ -1,7 +1,7 @@
 //! Tauri 命令层：仓库配置、档案 / 版本读写、扫描控制、黑名单。
 //! 依据：DSPlans/MVPv1.1技术规格.md §7（行为细则）、§8（IPC 协议）
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -238,7 +238,7 @@ pub fn delete_repository(state: State<'_, AppState>, repository_id: i64) -> AppR
 ///
 /// 索引对照见 `map_game_row`：`0..=12` 档案自身 → `13` tags_json / `14` rating / `15` cover_local →
 /// `16` has_cached_version → `17..=24` 元数据搜索字段 → `25` archive_time_secs →
-/// `26` series_name（v0.6.0，所属系列名搜索字段）。
+/// `26` series_name（v0.6.0，所属系列名搜索字段）→ `27` meta_fetched（v0.6.0 v3，元数据获取状态）。
 const GAME_ROW_SQL: &str = "SELECT g.id, g.repository_id, g.relative_path, g.layout, g.display_name,
         g.game_code, g.cover_path, g.size_bytes, g.status, g.selected_version_id, g.updated_at,
         (SELECT COUNT(*) FROM game_versions v WHERE v.game_id = g.id AND v.status = 'ok'),
@@ -261,7 +261,8 @@ const GAME_ROW_SQL: &str = "SELECT g.id, g.repository_id, g.relative_path, g.lay
         gm.creators_json,
         (SELECT MAX(v.anchor_created_at) FROM game_versions v
          WHERE v.game_id = g.id AND v.status = 'ok'),
-        gm.series_name
+        gm.series_name,
+        CASE WHEN gm.game_id IS NOT NULL AND gm.source <> 'manual' THEN 1 ELSE 0 END AS meta_fetched
    FROM games g
    LEFT JOIN game_metadata gm ON gm.game_id = g.id";
 
@@ -277,10 +278,16 @@ pub fn list_games(
              ORDER BY g.display_name COLLATE NOCASE ASC"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt
+        let mut rows: Vec<GameRow> = stmt
             .query_map(params![repository_id], map_game_row)?
             .filter_map(|r| r.ok())
             .collect();
+        drop(stmt);
+        // v0.6.0 v3：有效版本语言汇总一次性查出（避免逐行 N+1）
+        let languages = load_all_game_languages(conn)?;
+        for row in rows.iter_mut() {
+            row.version_languages = languages.get(&row.id).cloned().unwrap_or_default();
+        }
         Ok(rows)
     })
 }
@@ -289,11 +296,13 @@ pub fn list_games(
 pub fn get_game(state: State<'_, AppState>, game_id: i64) -> AppResult<GameDetail> {
     state.db.with(|conn| {
         let sql = format!("{GAME_ROW_SQL} WHERE g.id=?1");
-        let row = conn
+        let mut row = conn
             .prepare(&sql)?
             .query_row(params![game_id], map_game_row)
             .optional()?
             .ok_or(AppError::GameNotFound(game_id))?;
+        // v0.6.0 v3：单游戏有效版本语言汇总（详情页展示用）
+        row.version_languages = load_game_languages(conn, game_id)?;
 
         let versions = load_versions(conn, game_id)?;
         let abs = absolute_path(conn, &row)?;
@@ -1695,6 +1704,66 @@ fn load_user_notes(conn: &Connection, game_id: i64) -> AppResult<Vec<MetadataDet
         .unwrap_or_default())
 }
 
+// ---------------------------------------------------------------------------
+// v0.6.0 v3：版本语言汇总（语言字段进入筛选 / 详情页展示）
+// ---------------------------------------------------------------------------
+
+/// 版本语言词表固定顺序（与前端 `LanguageMultiSelect.vue` 的 `DEFAULT_LANGS` 同序）
+const DEFAULT_LANGUAGE_ORDER: [&str; 6] = ["机翻", "AI", "汉化", "官中", "日文", "英文"];
+
+/// 版本语言规范化 + 排序：去空、去重；词表内按固定顺序，词表外按首次出现顺序追加在尾部。
+fn order_languages(raw: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for item in raw {
+        let name = item.trim();
+        if name.is_empty() || seen.iter().any(|existing| existing.as_str() == name) {
+            continue;
+        }
+        seen.push(name.to_string());
+    }
+    let mut ordered = Vec::with_capacity(seen.len());
+    for preset in DEFAULT_LANGUAGE_ORDER {
+        if seen.iter().any(|name| name.as_str() == preset) {
+            ordered.push(preset.to_string());
+        }
+    }
+    ordered.extend(
+        seen.into_iter()
+            .filter(|name| !DEFAULT_LANGUAGE_ORDER.contains(&name.as_str())),
+    );
+    ordered
+}
+
+/// 单游戏有效版本语言汇总（详情页用；仅 `status='ok'` 版本）
+fn load_game_languages(conn: &Connection, game_id: i64) -> AppResult<Vec<String>> {
+    let mut stmt =
+        conn.prepare("SELECT languages_json FROM game_versions WHERE game_id=?1 AND status='ok'")?;
+    let rows = stmt.query_map(params![game_id], |r| r.get::<_, String>(0))?;
+    let mut raw: Vec<String> = Vec::new();
+    for row in rows {
+        raw.extend(parse_json_string_list(Some(row?)));
+    }
+    Ok(order_languages(raw))
+}
+
+/// 全库有效版本语言汇总（主页列表用；一次查询，避免 N+1）
+fn load_all_game_languages(conn: &Connection) -> AppResult<HashMap<i64, Vec<String>>> {
+    let mut stmt =
+        conn.prepare("SELECT game_id, languages_json FROM game_versions WHERE status='ok'")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    let mut acc: HashMap<i64, Vec<String>> = HashMap::new();
+    for row in rows {
+        let (game_id, json) = row?;
+        acc.entry(game_id)
+            .or_default()
+            .extend(parse_json_string_list(Some(json)));
+    }
+    Ok(acc
+        .into_iter()
+        .map(|(game_id, raw)| (game_id, order_languages(raw)))
+        .collect())
+}
+
 fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRow> {
     // 索引 13：`LEFT JOIN` 后未刮削档案整行为 NULL，必须按 Option 读
     let tags_json: Option<String> = r.get(13)?;
@@ -1741,6 +1810,10 @@ fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRow> {
         meta_release_date_key: parse_release_date_key(release_date.as_deref()),
         // 索引 26：v0.6.0 所属系列名（搜索字段）
         meta_series_name: r.get(26)?,
+        // 索引 27：v0.6.0 v3 元数据获取状态（在线来源记录存在且非 manual）
+        meta_fetched: r.get::<_, i64>(27)? != 0,
+        // v0.6.0 v3：语言汇总不来自 SQL，由调用方（list_games / get_game）填充
+        version_languages: Vec::new(),
     })
 }
 
@@ -2602,6 +2675,36 @@ pub fn get_network_config(state: State<'_, AppState>) -> AppResult<NetworkConfig
 #[tauri::command]
 pub fn set_network_config(state: State<'_, AppState>, config: NetworkConfig) -> AppResult<()> {
     metadata::set_network_config(&state.db, &config)
+}
+
+// ---------------------------------------------------------------------------
+// v0.6.0 v3：界面偏好设置（「设置 → 常规」）
+// ---------------------------------------------------------------------------
+
+const MARKDOWN_DEFAULT_ENABLED_KEY: &str = "markdown_default_enabled";
+
+/// 「Markdown 渲染默认开关」：仅作用于「＋ 添加段落」新建的随笔段落，缺省关闭
+#[tauri::command]
+pub fn get_markdown_default_enabled(state: State<'_, AppState>) -> AppResult<bool> {
+    Ok(state
+        .db
+        .get_setting(MARKDOWN_DEFAULT_ENABLED_KEY)?
+        .map(|raw| parse_bool_setting(&raw))
+        .unwrap_or(false))
+}
+
+#[tauri::command]
+pub fn set_markdown_default_enabled(state: State<'_, AppState>, enabled: bool) -> AppResult<bool> {
+    state.db.set_setting(
+        MARKDOWN_DEFAULT_ENABLED_KEY,
+        if enabled { "true" } else { "false" },
+    )?;
+    Ok(enabled)
+}
+
+/// 设置项布尔解析：兼容 `"1"` / `"true"`（不区分大小写）
+fn parse_bool_setting(raw: &str) -> bool {
+    raw == "1" || raw.eq_ignore_ascii_case("true")
 }
 
 /// 统一搜索入口：内置 Steam；其他数据源由已启用扩展插件提供
@@ -4328,5 +4431,146 @@ mod tests {
             .expect("load empty notes");
         assert!(empty.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- v0.6.0 v3：元数据状态 / 版本语言汇总 / Markdown 字段序列化 ----
+
+    /// `meta_fetched`：无记录与 `source='manual'` 为未获取，在线来源为已获取
+    #[test]
+    fn meta_fetched_reflects_online_source() {
+        let (db, dir) = temp_db("meta_fetched");
+        let (_, game_id, _) = seed_game_with_version(&db, "GameA", "GameA/Ver1");
+
+        // 无 game_metadata 记录 → 未获取
+        assert!(!game_row_of(&db, game_id).meta_fetched);
+
+        // 手动来源 → 仍未获取
+        db.with(|c| {
+            metadata::save_game_metadata(
+                c,
+                &crate::models::GameMetadata {
+                    game_id,
+                    source: "manual".into(),
+                    title: Some("手填标题".into()),
+                    updated_at: Db::now(),
+                    ..Default::default()
+                },
+            )
+        })
+        .expect("save manual");
+        assert!(!game_row_of(&db, game_id).meta_fetched);
+
+        // 在线来源 → 已获取
+        db.with(|c| {
+            metadata::save_game_metadata(
+                c,
+                &crate::models::GameMetadata {
+                    game_id,
+                    source: "steam".into(),
+                    title: Some("在线标题".into()),
+                    updated_at: Db::now(),
+                    ..Default::default()
+                },
+            )
+        })
+        .expect("save steam");
+        assert!(game_row_of(&db, game_id).meta_fetched);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 语言汇总只统计 `status='ok'` 版本，词表内按固定顺序、词表外按出现顺序追加
+    #[test]
+    fn version_languages_aggregate_only_ok_versions_in_order() {
+        let (db, dir) = temp_db("version_languages");
+        let (_, game_id, v1) = seed_game_with_version(&db, "GameA", "GameA/Ver1");
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE game_versions SET languages_json=?1 WHERE id=?2",
+                params![r#"["官中","英文","自定义补丁"]"#, v1],
+            )?;
+            c.execute(
+                "INSERT INTO game_versions(game_id, relative_path, version_label, display_name,
+                    game_type, status, languages_json, created_at, updated_at)
+                 VALUES(?1, 'GameA/Ver2', 'v2', 'v2', 'folder', 'ok', '[\"机翻\",\"官中\"]', 'now', 'now')",
+                params![game_id],
+            )?;
+            // 缺失版本不参与汇总
+            c.execute(
+                "INSERT INTO game_versions(game_id, relative_path, version_label, display_name,
+                    game_type, status, languages_json, created_at, updated_at)
+                 VALUES(?1, 'GameA/Ver3', 'v3', 'v3', 'folder', 'missing', '[\"日文\"]', 'now', 'now')",
+                params![game_id],
+            )?;
+            Ok(())
+        })
+        .expect("seed languages");
+
+        let expected = vec![
+            "机翻".to_string(),
+            "官中".to_string(),
+            "英文".to_string(),
+            "自定义补丁".to_string(),
+        ];
+        let single = db
+            .with(|c| load_game_languages(c, game_id))
+            .expect("single game languages");
+        assert_eq!(single, expected);
+        let all = db
+            .with(|c| load_all_game_languages(c))
+            .expect("all game languages");
+        assert_eq!(all.get(&game_id), Some(&expected));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn order_languages_prefers_vocab_order() {
+        assert_eq!(
+            order_languages(vec![
+                "英文".to_string(),
+                "自定义A".to_string(),
+                "官中".to_string(),
+                "英文".to_string(),
+                "  ".to_string(),
+                "机翻".to_string(),
+            ]),
+            vec![
+                "机翻".to_string(),
+                "官中".to_string(),
+                "英文".to_string(),
+                "自定义A".to_string(),
+            ]
+        );
+    }
+
+    /// 缺省 markdown 反序列化为 false；false 不落库；true 正常序列化
+    #[test]
+    fn metadata_detail_section_markdown_serde() {
+        let sec: MetadataDetailSection =
+            serde_json::from_str(r#"{"heading":null,"body":"b","images":[]}"#).expect("parse");
+        assert!(!sec.markdown);
+        let json = serde_json::to_string(&sec).expect("serialize");
+        assert!(!json.contains("markdown"), "关闭时不应写出该键: {json}");
+
+        let on = MetadataDetailSection {
+            markdown: true,
+            ..sec
+        };
+        let json = serde_json::to_string(&on).expect("serialize on");
+        assert!(
+            json.contains(r#""markdown":true"#),
+            "开启时应写出该键: {json}"
+        );
+    }
+
+    #[test]
+    fn parse_bool_setting_accepts_history_forms() {
+        assert!(parse_bool_setting("true"));
+        assert!(parse_bool_setting("TRUE"));
+        assert!(parse_bool_setting("1"));
+        assert!(!parse_bool_setting("false"));
+        assert!(!parse_bool_setting("0"));
+        assert!(!parse_bool_setting(""));
     }
 }

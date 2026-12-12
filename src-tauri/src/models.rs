@@ -395,6 +395,16 @@ pub struct GameRow {
     /// v0.6.0：所属系列名（搜索字段）
     #[serde(default)]
     pub meta_series_name: Option<String>,
+    /// v0.6.0 v3：元数据获取状态（`game_metadata.source` 存在且非 `manual` 时为 true）
+    ///
+    /// 由 `GAME_ROW_SQL` 尾部索引 27 派生；供主页卡片快捷下载按钮与「元数据状态」筛选使用。
+    #[serde(default)]
+    pub meta_fetched: bool,
+    /// v0.6.0 v3：游戏级有效版本语言汇总（仅 `status='ok'` 版本，按语言词表顺序）
+    ///
+    /// 不来自 `GAME_ROW_SQL`：由 `list_games`（批量）与 `get_game`（单游戏）在 Rust 侧填充。
+    #[serde(default)]
+    pub version_languages: Vec<String>,
 }
 
 /// 收藏夹行（v11；一个游戏可同时属于多个收藏夹）
@@ -854,6 +864,12 @@ pub struct MetadataDetailSection {
     pub body: String,
     #[serde(default)]
     pub images: Vec<MetadataImageAsset>,
+    /// v0.6.0 v3：随笔段落 Markdown 渲染开关。
+    ///
+    /// 该结构被「我的随笔」（`games.user_notes_json`）与「详情介绍」（`game_metadata.details_json`）共用，
+    /// `false` 时不写进 JSON，保证在线元数据 `details_json` 往返后形状不变。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub markdown: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
