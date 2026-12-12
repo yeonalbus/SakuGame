@@ -68,6 +68,10 @@ watch(filterPanelOpen, (open) => {
   if (open) syncDraft();
 });
 
+// v0.6.0：面板展开期间外部（详情页直达筛选）改写 appliedFilter 时同步草稿，
+// 否则此时点「确认」会用过期草稿把直达条件覆盖回旧值
+watch(appliedFilter, syncDraft, { deep: true });
+
 const activeCount = computed(() => countActiveFilters(appliedFilter));
 
 function togglePanel() {

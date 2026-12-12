@@ -14,6 +14,8 @@ import {
   onTransferState,
 } from "../api";
 import { askConfirm } from "../confirm";
+import { FALLBACK_OPTION, normalizeWorkType } from "../homeFilterState";
+import { setContainerScrollTop } from "../scrollMemory";
 import EditArchiveDialog from "../components/EditArchiveDialog.vue";
 import MetadataDialog from "../components/MetadataDialog.vue";
 import WritebackDialog from "../components/WritebackDialog.vue";
@@ -39,6 +41,12 @@ const emit = defineEmits<{
   toast: [text: string, error?: boolean];
   /** v0.5.0：收藏归属已保存（App 走 reloadCollections 轻量刷新） */
   collectionsChanged: [];
+  /** v0.6.0：点击标准标签 → 主页按标签筛选 */
+  jumpTag: [tagId: string];
+  /** v0.6.0：点击标准作品类型 → 主页按作品类型筛选 */
+  jumpWorkType: [rawWorkType: string];
+  /** v0.6.0：点击社团 / 系列名 → 主页按关键词搜索（不写入搜索历史） */
+  jumpSearch: [keyword: string];
 }>();
 
 const detail = ref<GameDetail | null>(null);
@@ -54,7 +62,7 @@ const busyVersion = ref(0);
 const editOpen = ref(false);
 const editFocusVersion = ref<number | null>(null);
 
-// 区域 3：版本切换（前端视图态；点「启动游戏」时才写 selected_version_id）
+// 区域 3：版本切换（v0.6.0：切换即写库，覆盖式串行队列保证最终落库值 = 最后一次点击）
 const selectedVerId = ref(0);
 const verMenuOpen = ref(false);
 
@@ -99,6 +107,35 @@ const hasMetadata = computed(() => Boolean(meta.value));
 
 /** 直接使用后端按当前激活词表（core ∪ 已启用插件）解析好的展示标签，与首页卡片保持单一真源 */
 const displayTags = computed(() => detail.value?.meta_tags ?? []);
+
+// ---------------------------------------------------------------------------
+// v0.6.0（目标四）：可点击元数据项 → 主页直达筛选 / 搜索
+// ---------------------------------------------------------------------------
+
+/** 带标准 `genre_id` 的展示标签（v0.6.0 新增；为空时回退 `displayTags` 只读展示） */
+const tagItems = computed(() => detail.value?.meta_tag_items ?? []);
+/** 作品类型是否可点击：仅标准值（非空且不落入「其他/未分类」桶） */
+const workTypeClickable = computed(() => {
+  const normalized = normalizeWorkType(meta.value?.work_type ?? null);
+  return normalized !== null && normalized !== FALLBACK_OPTION;
+});
+
+function onClickWorkType() {
+  if (!workTypeClickable.value) return;
+  emit("jumpWorkType", meta.value?.work_type ?? "");
+}
+
+function onClickMaker() {
+  const name = meta.value?.maker_name?.trim();
+  if (!name) return;
+  emit("jumpSearch", name);
+}
+
+function onClickSeries() {
+  const name = meta.value?.series_name?.trim();
+  if (!name) return;
+  emit("jumpSearch", name);
+}
 
 /** 平台原始标签（只读；仅兜未归入统一词表的零散平台词） */
 const rawTags = computed(() => meta.value?.raw_tags ?? []);
@@ -532,9 +569,61 @@ function lockedStage(v: GameVersionRow) {
 // 区域 3：版本切换与主操作
 // ---------------------------------------------------------------------------
 
+// v0.6.0：版本选择写入队列（覆盖式串行：同一时刻最多 1 个在飞，槽位只留最后一次点击）
+let writeInFlight = false;
+let pendingGameId: number | null = null;
+let pendingVersionId: number | null = null;
+let queueIdle: Promise<void> = Promise.resolve();
+let resolveQueueIdle: (() => void) | null = null;
+
+async function drainSelectionQueue() {
+  if (writeInFlight) return;
+  writeInFlight = true;
+  try {
+    while (pendingVersionId !== null && pendingGameId !== null) {
+      const gameId = pendingGameId;
+      const versionId = pendingVersionId;
+      pendingGameId = null;
+      pendingVersionId = null;
+      try {
+        await api.setSelectedVersion(gameId, versionId);
+        // 不整页 load()：只本地同步库值，避免重置灯箱与视频播放态
+        if (detail.value) detail.value.selected_version_id = versionId;
+      } catch (e) {
+        emit("toast", errorText(e), true);
+        if (detail.value) {
+          selectedVerId.value = detail.value.selected_version_id ?? selectedVerId.value;
+        }
+      }
+    }
+  } finally {
+    writeInFlight = false;
+    resolveQueueIdle?.();
+    resolveQueueIdle = null;
+  }
+}
+
+/** 入队一次版本选择写入；返回的 Promise 在队列彻底清空后 resolve（供启动前兜底等待） */
+function enqueueSelectedVersion(gameId: number, versionId: number): Promise<void> {
+  pendingGameId = gameId;
+  pendingVersionId = versionId;
+  if (!resolveQueueIdle) {
+    queueIdle = new Promise<void>((resolve) => {
+      resolveQueueIdle = resolve;
+    });
+  }
+  void drainSelectionQueue();
+  return queueIdle;
+}
+
 function selectVersion(id: number) {
-  selectedVerId.value = id;
   verMenuOpen.value = false;
+  if (id === selectedVerId.value) return;
+  selectedVerId.value = id;
+  // 切换即持久化；失败回退由队列统一处理
+  if (detail.value && detail.value.selected_version_id !== id) {
+    void enqueueSelectedVersion(detail.value.id, id);
+  }
 }
 
 function primaryLabel(v: GameVersionRow): string {
@@ -604,10 +693,10 @@ async function onPrimary(v: GameVersionRow) {
     }
     busyVersion.value = v.id;
     try {
-      // 下拉切换只是视图态：启动前才把选中版本写回库
+      // v0.6.0：切换时已立即写库，这里仅兜底补写（异常未同步时）；
+      // 不再整页 load()，避免启动时重置灯箱与视频播放态
       if (detail.value && detail.value.selected_version_id !== v.id) {
-        await api.setSelectedVersion(detail.value.id, v.id);
-        await load();
+        await enqueueSelectedVersion(detail.value.id, v.id);
       }
       await api.launchGame(props.gameId);
       // 后端已把该版本置为 starting 并推送事件；这里立刻拉一次，避免事件早于渲染
@@ -775,6 +864,8 @@ function onDocClick() {
 }
 
 onMounted(async () => {
+  // v0.6.0：`.main` 与搬运页共享，可能残留搬运页滚动位置 → 详情页固定置顶
+  setContainerScrollTop("main", 0);
   document.addEventListener("click", onDocClick);
   await load();
   unlisten = await onScanFinished(async (s) => {
@@ -957,7 +1048,11 @@ onUnmounted(() => {
 
           <div class="gdet-tier-primary">
             <div class="gdet-primary-top">
-              <span class="gdet-type-badge" :class="{ 'is-empty': !meta?.work_type }">
+              <span
+                class="gdet-type-badge"
+                :class="{ 'is-empty': !meta?.work_type, 'gdet-clickable': workTypeClickable }"
+                @click="onClickWorkType"
+              >
                 {{ meta?.work_type || "未知/暂无" }}
               </span>
               <span
@@ -971,7 +1066,23 @@ onUnmounted(() => {
               </span>
             </div>
             <div class="gdet-tag-list">
-              <span v-if="displayTags.length === 0" class="gdet-tag-pill is-empty">未知/暂无</span>
+              <span
+                v-if="tagItems.length === 0 && displayTags.length === 0"
+                class="gdet-tag-pill is-empty"
+              >
+                未知/暂无
+              </span>
+              <template v-else-if="tagItems.length > 0">
+                <button
+                  v-for="item in tagItems"
+                  :key="item.id"
+                  type="button"
+                  class="gdet-tag-pill gdet-clickable"
+                  @click="emit('jumpTag', item.id)"
+                >
+                  {{ item.name }}
+                </button>
+              </template>
               <span v-for="(t, i) in displayTags" v-else :key="i" class="gdet-tag-pill">{{ t }}</span>
             </div>
           </div>
@@ -988,12 +1099,12 @@ onUnmounted(() => {
             <template v-if="meta?.maker_name || meta?.series_name">
               <div v-if="meta?.maker_name" class="gdet-kv">
                 <span class="k">社团 / 品牌</span>
-                <span class="v">{{ meta.maker_name }}</span>
+                <span class="v gdet-clickable" @click="onClickMaker">{{ meta.maker_name }}</span>
                 <span v-if="meta.maker_id" class="id-sub">{{ meta.maker_id }}</span>
               </div>
               <div v-if="meta?.series_name" class="gdet-kv">
                 <span class="k">所属系列</span>
-                <span class="v">{{ meta.series_name }}</span>
+                <span class="v gdet-clickable" @click="onClickSeries">{{ meta.series_name }}</span>
               </div>
             </template>
             <div v-else class="gdet-kv">

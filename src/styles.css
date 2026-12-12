@@ -2914,6 +2914,38 @@ button.xs {
   border-style: dashed;
 }
 
+/* v0.6.0：详情页可点击元数据项的轻量交互反馈（不改动任何尺寸、间距与排版结构） */
+.gdet-clickable {
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.gdet-type-badge.gdet-clickable:hover {
+  border-color: rgba(91, 140, 255, 0.62);
+  background: rgba(91, 140, 255, 0.26);
+}
+
+/* 标签改为 button 后沿用 pill 外观，需重置浏览器默认样式 */
+button.gdet-tag-pill {
+  font: inherit;
+  font-size: 12px;
+  line-height: inherit;
+  cursor: pointer;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+button.gdet-tag-pill:hover {
+  border-color: rgba(91, 140, 255, 0.62);
+  color: #c9d8ff;
+}
+
+.gdet-kv .v.gdet-clickable:hover {
+  color: #b2c8ff;
+  text-decoration: underline;
+}
+
 .gdet-tier-secondary {
   display: flex;
   flex-wrap: wrap;

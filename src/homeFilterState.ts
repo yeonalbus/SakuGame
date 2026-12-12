@@ -151,6 +151,40 @@ export function clearSearch() {
   activeQuery.value = "";
 }
 
+// ---------------------------------------------------------------------------
+// v0.6.0：详情页点击元数据 → 直达主页（完全覆盖旧条件、不写搜索历史、不改排序）
+// ---------------------------------------------------------------------------
+
+/** 点击标准标签 → 仅保留该标签的首级筛选（多个标签取 AND，这里只放一个） */
+export function jumpToTagFilter(tagId: string) {
+  clearSearch();
+  applyFilter({ ...emptyFilter(), includeTags: [tagId] });
+  filterPanelOpen.value = false;
+}
+
+/**
+ * 点击作品类型 → 仅保留该类型的首级筛选。
+ * 非标准值（空 / 归入「其他/未分类」桶）不可直达，返回 `false` 且不改动任何条件。
+ */
+export function jumpToWorkTypeFilter(rawWorkType: string): boolean {
+  const normalized = normalizeWorkType(rawWorkType);
+  if (normalized === null || normalized === FALLBACK_OPTION) return false;
+  clearSearch();
+  applyFilter({ ...emptyFilter(), workTypes: [normalized] });
+  filterPanelOpen.value = false;
+  return true;
+}
+
+/** 点击社团 / 系列名 → 关键词搜索（覆盖旧筛选与旧搜索，且不写入搜索历史） */
+export function jumpToSearchNoHistory(keyword: string) {
+  const query = keyword.trim();
+  if (!query) return;
+  resetFilter();
+  searchDraft.value = query;
+  activeQuery.value = query;
+  filterPanelOpen.value = false;
+}
+
 /** 空格分词（AND）；空串返回空数组 */
 export function splitKeywords(query: string): string[] {
   return query
@@ -163,7 +197,7 @@ export function splitKeywords(query: string): string[] {
 /**
  * 搜索匹配：每个关键词做不区分大小写的包含匹配，命中以下**任意字段**即算该词命中。
  *
- * 主字段：作品编号 / 标题 / 品牌名 / 品牌 ID / 原画 / 脚本 / 声优 / 音乐；
+ * 主字段：作品编号 / 标题 / 品牌名 / 品牌 ID / 所属系列名 / 原画 / 脚本 / 声优 / 音乐；
  * 兜底字段：档案显示名 / 编号（未刮削元数据的档案也能搜到）。
  */
 export function matchesSearch(game: GameRow, keywords: string[]): boolean {
@@ -177,6 +211,7 @@ export function matchesSearch(game: GameRow, keywords: string[]): boolean {
   push(game.meta_title);
   push(game.meta_maker_name);
   push(game.meta_maker_id);
+  push(game.meta_series_name);
   push(creators?.illust_by.join(" "));
   push(creators?.scenario_by.join(" "));
   push(creators?.voice_by.join(" "));
