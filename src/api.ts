@@ -15,6 +15,7 @@ import type {
   GameMetadataPatch,
   GameRow,
   MetadataConflictChoice,
+  MetadataDetailSection,
   MetadataFetchOutcome,
   MetadataProgressEvent,
   MetadataSearchItem,
@@ -69,8 +70,19 @@ export const api = {
     invoke<void>("delete_missing_game", { gameId }),
 
   // 版本
-  updateVersion: (versionId: number, displayName: string, note: string | null) =>
-    invoke<void>("update_version", { versionId, displayName, note }),
+  /** v0.6.0 v2：`languages` 省略 / 传 null 时后端保持原值，避免误清空语言 */
+  updateVersion: (
+    versionId: number,
+    displayName: string,
+    note: string | null,
+    languages?: string[] | null,
+  ) =>
+    invoke<void>("update_version", {
+      versionId,
+      displayName,
+      note,
+      languages: languages ?? null,
+    }),
   /** v0.5.0：手动编辑游玩次数与累计时长（秒）；启动中 / 游玩中会被后端拒绝 */
   updateVersionPlayStats: (versionId: number, playCount: number, playDurationSecs: number) =>
     invoke<void>("update_version_play_stats", { versionId, playCount, playDurationSecs }),
@@ -84,12 +96,14 @@ export const api = {
     relativePath: string,
     executableRelativePath: string,
     displayName?: string | null,
+    languages?: string[] | null,
   ) =>
     invoke<number>("create_manual_version", {
       gameId,
       relativePath,
       executableRelativePath,
       displayName: displayName ?? null,
+      languages: languages ?? null,
     }),
   addManualExecutable: (versionId: number, relativePath: string) =>
     invoke<number>("add_manual_executable", { versionId, relativePath }),
@@ -101,6 +115,16 @@ export const api = {
       relativePath,
       maxDepth: maxDepth ?? null,
     }),
+
+  // ---- 版本语言与自定义语言（v0.6.0 v2）----
+  /** 全局自定义语言词表；默认 6 项是前端内置常量，不在此列表内 */
+  getCustomLanguages: () => invoke<string[]>("get_custom_languages"),
+  addCustomLanguage: (name: string) => invoke<string[]>("add_custom_language", { name }),
+  /** 删除确认弹窗用：统计全库（含失效记录）多少个版本正在使用该语言 */
+  countVersionsUsingLanguage: (name: string) =>
+    invoke<number>("count_versions_using_language", { name }),
+  /** 删除自定义语言，并级联清除所有版本上的该语言 */
+  deleteCustomLanguage: (name: string) => invoke<string[]>("delete_custom_language", { name }),
 
   // 黑名单
   listBlocklist: () => invoke<BlocklistRow[]>("list_blocklist"),
@@ -181,6 +205,15 @@ export const api = {
     invoke<void>("update_game_metadata", { gameId, patch }),
   importGameMetaImage: (gameId: number, sourcePath: string, kind: MetaImageKind) =>
     invoke<string>("import_game_meta_image", { gameId, sourcePath, kind }),
+  /**
+   * v0.6.0 v2：保存「我的随笔」——只写 `games.user_notes_json`，绝不触碰在线元数据
+   * （未下载过元数据的档案同样可保存）；落库后后端清理未被引用的孤立配图。
+   */
+  updateGameUserNotes: (gameId: number, notes: MetadataDetailSection[]) =>
+    invoke<MetadataDetailSection[]>("update_game_user_notes", { gameId, notes }),
+  /** v0.6.0 v2：导入随笔本地配图，返回落盘路径（独立于在线元数据媒体目录） */
+  importUserNoteImage: (gameId: number, sourcePath: string) =>
+    invoke<string>("import_user_note_image", { gameId, sourcePath }),
 
   // ---- 扩展插槽（v0.4.0 Phase C）----
   openPluginDir: () => invoke<void>("open_plugin_dir"),

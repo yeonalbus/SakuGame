@@ -127,6 +127,8 @@ export interface GameVersionRow {
   play_count: number;
   /** v0.5.0：累计游玩时长（秒；≤ 30s 的会话只加时长不加次数） */
   play_duration_secs: number;
+  /** v0.6.0 v2：版本语言（多选；默认 6 项 + 自定义词表，存 languages_json） */
+  languages: string[];
   executables: ExecutableRow[];
   updated_at: string;
 }
@@ -143,6 +145,8 @@ export interface GameDetail extends GameRow {
   metadata?: GameMetadata | null;
   /** v0.6.0：按当前激活词表解析且去重后的展示标签（含标准 genre_id） */
   meta_tag_items?: TagItem[];
+  /** v0.6.0 v2：「我的随笔」分段内容（独立存 games.user_notes_json，不参与元数据下载与合并） */
+  user_notes: MetadataDetailSection[];
 }
 
 export interface BlocklistRow {
