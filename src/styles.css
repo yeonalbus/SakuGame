@@ -1976,7 +1976,7 @@ button.danger-solid:hover:not(:disabled) {
   font-weight: 600;
   border-radius: 999px;
   padding: 1px 9px;
-  margin-right: 8px;
+  flex-shrink: 0;
 }
 
 .layout-pill i {
@@ -2045,6 +2045,11 @@ button.danger-solid:hover:not(:disabled) {
   letter-spacing: -0.2px;
   line-height: 1.35;
   word-break: break-word;
+  /* v0.6.0 v2：标题固定 1 行，超宽省略号截断（完整标题走 :title 悬浮） */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 /* ---- 顶部胶囊按钮 ---- */
@@ -2821,9 +2826,9 @@ button.xs {
 
 .gdet-title-line {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .gdet-code-pill {
@@ -2835,6 +2840,7 @@ button.xs {
   background: rgba(91, 140, 255, 0.16);
   color: #9bb8ff;
   border: 1px solid rgba(91, 140, 255, 0.36);
+  flex-shrink: 0;
 }
 
 .gdet-code-pill.is-empty {

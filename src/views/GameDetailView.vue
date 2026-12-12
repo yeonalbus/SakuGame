@@ -1039,11 +1039,13 @@ onUnmounted(() => {
             <span class="gdet-code-pill" :class="{ 'is-empty': !(meta?.workno || detail.game_code) }">
               {{ meta?.workno || detail.game_code || "未知/暂无" }}
             </span>
-            <h1 class="gdet-title">{{ meta?.title || detail.display_name || "未知/暂无" }}</h1>
             <span class="layout-pill" :class="detail.layout === 'compact' ? 'compact' : 'standard'">
               <i />
               {{ detail.layout === "compact" ? "紧凑" : "标准" }}
             </span>
+            <h1 class="gdet-title" :title="meta?.title || detail.display_name || ''">
+              {{ meta?.title || detail.display_name || "未知/暂无" }}
+            </h1>
           </div>
 
           <div class="gdet-tier-primary">
