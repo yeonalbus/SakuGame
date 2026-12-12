@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { pinnedCollectionsOf } from "../collectionPin";
 import type { CollectionRow, HomeScope, RepositoryRow } from "../types";
 
 const props = defineProps<{
@@ -40,16 +41,10 @@ function scopeBadgeOf(repoId: number): number {
 // v0.5.0：侧边栏收藏（全部收藏 + 新建收藏 + 置顶收藏，最多 5 个）
 // ---------------------------------------------------------------------------
 
-const COLLECTION_PIN_LIMIT = 5;
-
 const totalCollectionsCount = computed(() => props.collections?.length ?? 0);
 
-const pinnedCollections = computed(() =>
-  (props.collections ?? [])
-    .filter((c) => c.pinned)
-    .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
-    .slice(0, COLLECTION_PIN_LIMIT),
-);
+/** 置顶收藏夹（v0.6.0：规则抽到 collectionPin.ts，与 App.vue 高亮判定共用同一实现） */
+const pinnedCollections = computed(() => pinnedCollectionsOf(props.collections ?? []));
 </script>
 
 <template>
