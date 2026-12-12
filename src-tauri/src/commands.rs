@@ -20,11 +20,11 @@ use crate::plugins;
 use crate::models::{
     AlterRef, AlterSummary, AppPathsInfo, BlocklistRow, CacheConfig, CacheUsage, CollectionRow,
     ExecutableRow, ExeCandidate, GameDetail, GameMetadataPatch, GameRow, GameVersionRow, LocatorKind,
-    MetaImageKind, MetadataConflictChoice, MetadataCreators, MetadataFetchOutcome,
-    MetadataSearchItem, MissingGameRow, NetworkConfig, NewRepository, RepositoryDeletePreview,
-    RepositoryLocator, RepositoryRow, ScanPhase, ScanProgress, ScanScope, ScanSummary, SearchHint,
-    TransferPreflight, TransferTaskView, UnblockOutcome, VersionState, VideoAvailability,
-    WritebackCandidates,
+    MetaImageKind, MetadataConflictChoice, MetadataCreators, MetadataDetailSection,
+    MetadataFetchOutcome, MetadataSearchItem, MissingGameRow, NetworkConfig, NewRepository,
+    RepositoryDeletePreview, RepositoryLocator, RepositoryRow, ScanPhase, ScanProgress, ScanScope,
+    ScanSummary, SearchHint, TransferPreflight, TransferTaskView, UnblockOutcome, VersionState,
+    VideoAvailability, WritebackCandidates,
 };
 use crate::play_monitor;
 use crate::scanner::{self, ScanConfig, ScanControl};
@@ -298,6 +298,8 @@ pub fn get_game(state: State<'_, AppState>, game_id: i64) -> AppResult<GameDetai
         let versions = load_versions(conn, game_id)?;
         let abs = absolute_path(conn, &row)?;
         let meta = metadata::load_game_metadata(conn, game_id)?;
+        // v0.6.0 v2：「我的随笔」独立存 games.user_notes_json，与在线元数据互不影响
+        let user_notes = load_user_notes(conn, game_id)?;
         // v0.6.0：row 即将被 move 进 GameDetail，先按当前激活词表解析展示标签项
         let meta_tag_items = crate::catalog::catalog().display_tag_items(&row.meta_tag_ids);
         Ok(GameDetail {
@@ -306,6 +308,7 @@ pub fn get_game(state: State<'_, AppState>, game_id: i64) -> AppResult<GameDetai
             absolute_path: abs,
             metadata: meta,
             meta_tag_items,
+            user_notes,
         })
     })
 }
@@ -342,26 +345,177 @@ pub fn update_version(
     version_id: i64,
     display_name: String,
     note: Option<String>,
+    languages: Option<Vec<String>>,
 ) -> AppResult<()> {
     let name = display_name.trim().to_string();
     if name.is_empty() {
         return Err(AppError::InvalidInput("版本名称不能为空".into()));
     }
     state.db.with(|conn| {
-        let affected = conn.execute(
-            "UPDATE game_versions SET display_name=?1, note=?2, updated_at=?3 WHERE id=?4",
-            params![
-                name,
-                note.filter(|s| !s.trim().is_empty()),
-                Db::now(),
-                version_id
-            ],
-        )?;
+        let now = Db::now();
+        let note = note.filter(|s| !s.trim().is_empty());
+        // v0.6.0 v2：`languages` 为 None 时保持原值，避免其它调用点误清空语言
+        let affected = match languages {
+            Some(langs) => {
+                let json = languages_json_of(&langs);
+                conn.execute(
+                    "UPDATE game_versions SET display_name=?1, note=?2, languages_json=?3,
+                        updated_at=?4 WHERE id=?5",
+                    params![name, note, json, now, version_id],
+                )?
+            }
+            None => conn.execute(
+                "UPDATE game_versions SET display_name=?1, note=?2, updated_at=?3 WHERE id=?4",
+                params![name, note, now, version_id],
+            )?,
+        };
         if affected == 0 {
             return Err(AppError::VersionNotFound(version_id));
         }
         Ok(())
     })
+}
+
+/// 语言列表 → 入库 JSON（规范化后序列化；序列化失败兜底空数组）。
+fn languages_json_of(langs: &[String]) -> String {
+    let normalized = normalize_languages(langs.to_vec());
+    serde_json::to_string(&normalized).unwrap_or_else(|_| "[]".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// v0.6.0 v2：自定义语言词表（全局共享，存 settings.custom_languages）
+// ---------------------------------------------------------------------------
+
+/// 默认语言词表（内置，不可删除）；与前端 `DEFAULT_LANGS` 严格一致。
+const DEFAULT_LANGUAGES: [&str; 6] = ["机翻", "AI", "汉化", "官中", "日文", "英文"];
+
+const CUSTOM_LANGUAGES_KEY: &str = "custom_languages";
+
+/// 读取自定义语言词表（顺序即用户添加顺序）
+fn read_custom_languages(db: &Db) -> AppResult<Vec<String>> {
+    Ok(parse_json_string_list(db.get_setting(CUSTOM_LANGUAGES_KEY)?))
+}
+
+#[tauri::command]
+pub fn get_custom_languages(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    read_custom_languages(&state.db)
+}
+
+/// 新增自定义语言：trim 后校验空值与重名（含默认 6 项，ASCII 大小写不敏感）。
+fn add_custom_language_impl(db: &Db, name: &str) -> AppResult<Vec<String>> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::InvalidInput("语言名称不能为空".into()));
+    }
+    if DEFAULT_LANGUAGES
+        .iter()
+        .any(|builtin| builtin.eq_ignore_ascii_case(&name))
+    {
+        return Err(AppError::InvalidInput(format!(
+            "「{name}」是内置语言，无需重复添加"
+        )));
+    }
+    let mut list = read_custom_languages(db)?;
+    if list
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(&name))
+    {
+        return Err(AppError::InvalidInput(format!(
+            "自定义语言「{name}」已存在"
+        )));
+    }
+    list.push(name);
+    db.set_setting(CUSTOM_LANGUAGES_KEY, &languages_json_of(&list))?;
+    Ok(list)
+}
+
+#[tauri::command]
+pub fn add_custom_language(state: State<'_, AppState>, name: String) -> AppResult<Vec<String>> {
+    add_custom_language_impl(&state.db, &name)
+}
+
+/// 统计全库有多少个版本使用了该语言（含 `missing` 记录，与删除清理口径一致）。
+fn count_versions_using_language_impl(db: &Db, name: &str) -> AppResult<usize> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(0);
+    }
+    db.with(|conn| {
+        let mut stmt = conn.prepare("SELECT languages_json FROM game_versions")?;
+        let rows = stmt.query_map([], |r| r.get::<_, Option<String>>(0))?;
+        let mut count = 0usize;
+        for raw in rows.flatten() {
+            if parse_json_string_list(raw).iter().any(|item| item == name) {
+                count += 1;
+            }
+        }
+        Ok(count)
+    })
+}
+
+#[tauri::command]
+pub fn count_versions_using_language(
+    state: State<'_, AppState>,
+    name: String,
+) -> AppResult<usize> {
+    count_versions_using_language_impl(&state.db, &name)
+}
+
+/// 删除自定义语言：事务内从 settings 移除，并级联清除所有版本上的该语言。
+fn delete_custom_language_impl(db: &Db, name: &str) -> AppResult<Vec<String>> {
+    let name = name.trim().to_string();
+    if name.is_empty()
+        || DEFAULT_LANGUAGES
+            .iter()
+            .any(|builtin| builtin.eq_ignore_ascii_case(&name))
+    {
+        return Err(AppError::InvalidInput("内置语言不可删除".into()));
+    }
+    let mut list = read_custom_languages(db)?;
+    list.retain(|existing| !existing.eq_ignore_ascii_case(&name));
+    let settings_json = languages_json_of(&list);
+    db.with_mut(|conn| {
+        let tx = conn.transaction()?;
+        let rows: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, languages_json FROM game_versions")?;
+            let collected: Vec<(i64, String)> = stmt
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default()))
+                })?
+                .filter_map(|r| r.ok())
+                .collect();
+            collected
+        };
+        for (version_id, raw) in rows {
+            let langs = parse_json_string_list(Some(raw));
+            if !langs.iter().any(|item| item == &name) {
+                continue;
+            }
+            let kept: Vec<String> = langs.into_iter().filter(|item| item != &name).collect();
+            tx.execute(
+                "UPDATE game_versions SET languages_json=?1 WHERE id=?2",
+                params![
+                    serde_json::to_string(&kept).unwrap_or_else(|_| "[]".to_string()),
+                    version_id
+                ],
+            )?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO settings(key, value) VALUES(?1, ?2)",
+            params![CUSTOM_LANGUAGES_KEY, settings_json],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })?;
+    Ok(list)
+}
+
+#[tauri::command]
+pub fn delete_custom_language(
+    state: State<'_, AppState>,
+    name: String,
+) -> AppResult<Vec<String>> {
+    delete_custom_language_impl(&state.db, &name)
 }
 
 /// v0.5.0：手动编辑版本的游玩次数与累计时长
@@ -492,9 +646,12 @@ pub fn create_manual_version(
     relative_path: String,
     executable_relative_path: String,
     display_name: Option<String>,
+    languages: Option<Vec<String>>,
 ) -> AppResult<i64> {
     let rel = normalize_rel_arg(&relative_path);
     let exe_rel = normalize_rel_arg(&executable_relative_path);
+    // v0.6.0 v2：新建版本时一并写入语言；None 表示不动（复用时保持原值 / 新行落空数组）
+    let langs_json = languages.map(|l| languages_json_of(&l));
 
     let (repository_id, game_rel): (i64, String) = state.db.with(|conn| {
         conn.query_row(
@@ -555,14 +712,28 @@ pub fn create_manual_version(
                     "UPDATE game_versions SET source='manual', status='ok', updated_at=?1 WHERE id=?2",
                     params![now, id],
                 )?;
+                if let Some(json) = langs_json.as_deref() {
+                    tx.execute(
+                        "UPDATE game_versions SET languages_json=?1 WHERE id=?2",
+                        params![json, id],
+                    )?;
+                }
                 id
             }
             None => {
                 tx.execute(
                     "INSERT INTO game_versions(game_id, relative_path, version_label, display_name,
-                        note, game_type, size_bytes, source, status, created_at, updated_at)
-                     VALUES(?1, ?2, ?3, ?4, NULL, 'folder', 0, 'manual', 'ok', ?5, ?5)",
-                    params![game_id, rel, label, shown, now],
+                        note, game_type, size_bytes, source, status, created_at, updated_at,
+                        languages_json)
+                     VALUES(?1, ?2, ?3, ?4, NULL, 'folder', 0, 'manual', 'ok', ?5, ?5, ?6)",
+                    params![
+                        game_id,
+                        rel,
+                        label,
+                        shown,
+                        now,
+                        langs_json.as_deref().unwrap_or("[]")
+                    ],
                 )?;
                 tx.last_insert_rowid()
             }
@@ -803,6 +974,8 @@ pub fn delete_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
     })?;
     if let Some((repo_id, Some(guuid))) = meta_target {
         metadata::cleanup_game_meta(repo_id, &guuid);
+        // v0.6.0 v2：随笔配图目录独立于在线元数据媒体，需单独清理
+        metadata::cleanup_game_user_notes(repo_id, &guuid);
     }
     Ok(())
 }
@@ -881,6 +1054,8 @@ pub fn delete_missing_game(state: State<'_, AppState>, game_id: i64) -> AppResul
     })?;
     if let Some((repo_id, Some(guuid))) = meta_target {
         metadata::cleanup_game_meta(repo_id, &guuid);
+        // v0.6.0 v2：随笔配图目录独立于在线元数据媒体，需单独清理
+        metadata::cleanup_game_user_notes(repo_id, &guuid);
     }
     Ok(())
 }
@@ -1485,6 +1660,41 @@ fn run_single_scan(
 // 辅助
 // ---------------------------------------------------------------------------
 
+/// 解析库里存的 JSON 字符串数组（语言词表等）；NULL 或解析失败一律兜底为空数组。
+fn parse_json_string_list(raw: Option<String>) -> Vec<String> {
+    raw.as_deref()
+        .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+        .unwrap_or_default()
+}
+
+/// 语言词表规范化：trim、丢弃空串、按首次出现去重（保留用户选择顺序）。
+fn normalize_languages(langs: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(langs.len());
+    for raw in langs {
+        let name = raw.trim();
+        if name.is_empty() || out.iter().any(|existing| existing == name) {
+            continue;
+        }
+        out.push(name.to_string());
+    }
+    out
+}
+
+/// 读取「我的随笔」分段内容（`games.user_notes_json`）；解析失败兜底为空数组。
+fn load_user_notes(conn: &Connection, game_id: i64) -> AppResult<Vec<MetadataDetailSection>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT user_notes_json FROM games WHERE id=?1",
+            params![game_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default())
+}
+
 fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRow> {
     // 索引 13：`LEFT JOIN` 后未刮削档案整行为 NULL，必须按 Option 读
     let tags_json: Option<String> = r.get(13)?;
@@ -1694,7 +1904,7 @@ fn load_versions(conn: &Connection, game_id: i64) -> AppResult<Vec<GameVersionRo
     let mut stmt = conn.prepare(
         "SELECT id, game_id, relative_path, version_label, display_name, note, game_type,
                 size_bytes, source, status, updated_at, user_path,
-                play_count, play_duration_secs
+                play_count, play_duration_secs, languages_json
          FROM game_versions WHERE game_id=?1 AND status='ok'
          ORDER BY version_label COLLATE NOCASE ASC",
     )?;
@@ -1715,6 +1925,7 @@ fn load_versions(conn: &Connection, game_id: i64) -> AppResult<Vec<GameVersionRo
                 user_path: r.get(11)?,
                 play_count: r.get(12)?,
                 play_duration_secs: r.get(13)?,
+                languages: parse_json_string_list(r.get(14)?),
                 executables: Vec::new(),
             })
         })?
@@ -2584,6 +2795,50 @@ pub fn import_game_meta_image(
 ) -> AppResult<String> {
     let (repository_id, game_uuid) = game_meta_identity(&state, game_id)?;
     metadata::import_meta_image(repository_id, &game_uuid, Path::new(&source_path), kind)
+}
+
+// ---------------------------------------------------------------------------
+// v0.6.0 v2：「我的随笔」读写与本地配图
+// ---------------------------------------------------------------------------
+
+/// 保存「我的随笔」：只写 `games.user_notes_json`，绝不触碰在线元数据
+/// （未下载过元数据的档案同样可保存）；落库后清理随笔配图目录内的孤立图片。
+#[tauri::command]
+pub fn update_game_user_notes(
+    state: State<'_, AppState>,
+    game_id: i64,
+    notes: Vec<MetadataDetailSection>,
+) -> AppResult<Vec<MetadataDetailSection>> {
+    let (repository_id, game_uuid) = game_meta_identity(&state, game_id)?;
+    let json = serde_json::to_string(&notes).unwrap_or_else(|_| "[]".to_string());
+    state.db.with(|conn| {
+        let affected = conn.execute(
+            "UPDATE games SET user_notes_json=?1 WHERE id=?2",
+            params![json, game_id],
+        )?;
+        if affected == 0 {
+            return Err(AppError::GameNotFound(game_id));
+        }
+        Ok(())
+    })?;
+    let keep: HashSet<String> = notes
+        .iter()
+        .flat_map(|section| section.images.iter())
+        .filter_map(|image| image.local_path.clone())
+        .collect();
+    metadata::cleanup_unused_user_note_images(repository_id, &game_uuid, &keep);
+    Ok(notes)
+}
+
+/// 导入随笔本地配图：复制到 `SakuMeta/<repo_id>/user_notes/<game_uuid>/images/`，返回落盘路径。
+#[tauri::command]
+pub fn import_user_note_image(
+    state: State<'_, AppState>,
+    game_id: i64,
+    source_path: String,
+) -> AppResult<String> {
+    let (repository_id, game_uuid) = game_meta_identity(&state, game_id)?;
+    metadata::import_user_note_image(repository_id, &game_uuid, Path::new(&source_path))
 }
 
 // ---------------------------------------------------------------------------
@@ -3928,5 +4183,89 @@ mod tests {
         assert!(list2.iter().find(|c| c.id == ids[0]).unwrap().cover_path.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- v0.6.0 v2：自定义语言词表 ----
+
+    fn version_languages(db: &Db, version_id: i64) -> String {
+        db.with(|c| -> AppResult<String> {
+            Ok(c.query_row(
+                "SELECT languages_json FROM game_versions WHERE id=?1",
+                params![version_id],
+                |r| r.get(0),
+            )?)
+        })
+        .expect("read languages")
+    }
+
+    #[test]
+    fn custom_language_add_validates_and_dedupes() {
+        let (db, dir) = temp_db("lang_add");
+        // 空值拦截
+        assert!(add_custom_language_impl(&db, "   ").is_err());
+        // 与内置 6 项重名拦截（ASCII 大小写不敏感）
+        assert!(add_custom_language_impl(&db, "汉化").is_err());
+        assert!(add_custom_language_impl(&db, "ai").is_err());
+        // 正常添加：trim 后入表
+        let list = add_custom_language_impl(&db, "  粤语 ").expect("add 粤语");
+        assert_eq!(list, vec!["粤语".to_string()]);
+        // 重复添加拦截
+        assert!(add_custom_language_impl(&db, "粤语").is_err());
+        // 已落库
+        assert_eq!(read_custom_languages(&db).expect("read"), vec!["粤语".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_language_delete_cascades_all_versions() {
+        let (db, dir) = temp_db("lang_delete");
+        let (_, _, v1) = seed_game_with_version(&db, "GameA", "GameA/Ver1");
+        let (_, _, v2) = seed_game_with_version(&db, "GameB", "GameB/Ver1");
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE game_versions SET languages_json=?1 WHERE id=?2",
+                params![r#"["粤语","汉化"]"#, v1],
+            )?;
+            c.execute(
+                "UPDATE game_versions SET languages_json=?1 WHERE id=?2",
+                params![r#"["粤语"]"#, v2],
+            )?;
+            Ok(())
+        })
+        .expect("seed languages");
+
+        add_custom_language_impl(&db, "粤语").expect("add");
+        assert_eq!(
+            count_versions_using_language_impl(&db, "粤语").expect("count"),
+            2
+        );
+
+        // 删除：词表移除 + 所有版本级联清除，其它语言保留
+        let list = delete_custom_language_impl(&db, "粤语").expect("delete");
+        assert!(list.is_empty());
+        assert_eq!(
+            count_versions_using_language_impl(&db, "粤语").expect("count after"),
+            0
+        );
+        assert_eq!(version_languages(&db, v1), r#"["汉化"]"#);
+        assert_eq!(version_languages(&db, v2), "[]");
+
+        // 内置语言不可删除
+        assert!(delete_custom_language_impl(&db, "汉化").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_languages_trims_and_dedupes_in_order() {
+        assert_eq!(
+            normalize_languages(vec![
+                " 汉化 ".to_string(),
+                "AI".to_string(),
+                "汉化".to_string(),
+                "".to_string(),
+                "官中".to_string(),
+            ]),
+            vec!["汉化".to_string(), "AI".to_string(), "官中".to_string()]
+        );
     }
 }

@@ -53,6 +53,7 @@ impl Db {
         ensure_v9_columns(&conn)?;
         ensure_v10_columns(&conn)?;
         ensure_v12_columns(&conn)?;
+        ensure_v13_columns(&conn)?;
         if !table_has_column(&conn, "games", "missing_resolved")? {
             conn.execute(
                 "ALTER TABLE games ADD COLUMN missing_resolved INTEGER NOT NULL DEFAULT 0",
@@ -94,6 +95,11 @@ impl Db {
         // v8：允许自签证书（兼容 SteamTools 等加速器，默认关闭）
         conn.execute(
             "INSERT OR IGNORE INTO settings(key, value) VALUES('network_allow_insecure_tls', '0')",
+            [],
+        )?;
+        // v13：用户自定义语言词表（JSON 数组；默认 6 项内置在前端常量里，不入库）
+        conn.execute(
+            "INSERT OR IGNORE INTO settings(key, value) VALUES('custom_languages', '[]')",
             [],
         )?;
         Ok(())
@@ -148,7 +154,9 @@ impl Db {
 /// v10（v0.5.0）：game_versions 追加 anchor_created_at（锚点首次创建时间，Unix 秒，主页排序用）。
 /// v11（v0.5.0）：追加 collections / collection_games 两表（收藏架多对多归属）。
 /// v12（v0.5.0）：collections 追加 pinned（置顶）与 cover_path（自定义封面）。
-pub const SCHEMA_VERSION: i32 = 12;
+/// v13（v0.6.0 v2）：game_versions 追加 languages_json（版本语言多选）；
+///     games 追加 user_notes_json（「我的随笔」分段手写内容）；settings 初始化 custom_languages。
+pub const SCHEMA_VERSION: i32 = 13;
 
 /// 仓库根级目录排除名单默认值（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）
 pub const DEFAULT_ROOT_EXCLUDED_DIRS: &str = r##"["#recycle","@eaDir","#snapshot","$RECYCLE.BIN","System Volume Information","lost+found",".Trash*",".DS_Store"]"##;
@@ -202,6 +210,7 @@ CREATE TABLE IF NOT EXISTS games (
     selected_version_id INTEGER,
     status              TEXT    NOT NULL DEFAULT 'ok' CHECK (status IN ('ok','missing')),
     missing_resolved    INTEGER NOT NULL DEFAULT 0,
+    user_notes_json     TEXT    NOT NULL DEFAULT '[]',
     created_at          TEXT    NOT NULL,
     updated_at          TEXT    NOT NULL,
     UNIQUE (repository_id, relative_path)
@@ -222,6 +231,7 @@ CREATE TABLE IF NOT EXISTS game_versions (
     created_at    TEXT    NOT NULL,
     updated_at    TEXT    NOT NULL,
     anchor_created_at INTEGER,
+    languages_json TEXT   NOT NULL DEFAULT '[]',
     UNIQUE (game_id, relative_path)
 );
 
@@ -587,6 +597,26 @@ fn ensure_v12_columns(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// v12 → v13 补列：`game_versions.languages_json`（版本语言多选，JSON 数组）
+/// 与 `games.user_notes_json`（「我的随笔」分段内容，JSON 数组）。
+///
+/// 走列探测 + ALTER，新库老库共用一条幂等路径；既有行默认补空数组 `'[]'`。
+fn ensure_v13_columns(conn: &Connection) -> AppResult<()> {
+    let adds: [(&str, &str); 2] = [
+        ("game_versions", "languages_json"),
+        ("games", "user_notes_json"),
+    ];
+    for (table, column) in adds {
+        if !table_has_column(conn, table, column)? {
+            conn.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'"),
+                [],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// 给缺 UUID 的历史行补 UUID v4（v2.1 首次启动时一次性完成）
 fn backfill_v21_uuids(conn: &Connection) -> AppResult<()> {
     for (table, column) in [("games", "game_uuid"), ("game_versions", "version_uuid")] {
@@ -694,7 +724,7 @@ mod tests {
         let (db, dir) = temp_db("meta");
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("12")
+            Some("13")
         );
         db.with(|c| {
             assert!(table_has_column(c, "games", "missing_resolved")?);
@@ -761,11 +791,11 @@ mod tests {
             Some("1")
         );
 
-        // 二次打开：标记已写入，不重复迁移；schema_version 已升到 11
+        // 二次打开：标记已写入，不重复迁移；schema_version 已是当前版本
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("12")
+            Some("13")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -845,13 +875,13 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("12")
+            Some("13")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// v9 旧库（game_versions 无 anchor_created_at）
-    /// → v10 迁移：补列、历史行 NULL、既有行不丢、二次打开幂等、schema_version = 10
+    /// → v10 迁移：补列、历史行 NULL、既有行不丢、二次打开幂等、schema_version 为当前版本
     #[test]
     fn migrate_v9_adds_anchor_created_at() {
         let dir = std::env::temp_dir().join(format!("sakugame_db_v9_{}", std::process::id()));
@@ -926,7 +956,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("12")
+            Some("13")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1155,7 +1185,7 @@ mod tests {
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("12")
+            Some("13")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1216,8 +1246,126 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("12")
+            Some("13")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v12 旧库（games 无 user_notes_json / game_versions 无 languages_json）
+    /// → v13 迁移：补两列、既有行默认 `'[]'`、业务字段与元数据零丢失、
+    /// settings.custom_languages 初始化、二次打开幂等。
+    #[test]
+    fn migrate_v12_adds_languages_and_user_notes() {
+        let dir = std::env::temp_dir().join(format!("sakugame_db_v13_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v12.db");
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+                 CREATE TABLE repositories(id INTEGER PRIMARY KEY, name TEXT, share_name TEXT,
+                    relative_root TEXT, active_locator TEXT, created_at TEXT, last_scan_at TEXT,
+                    is_offline INTEGER NOT NULL DEFAULT 0, cache_slot INTEGER);
+                 CREATE TABLE games(id INTEGER PRIMARY KEY, repository_id INTEGER,
+                    relative_path TEXT, layout TEXT, display_name TEXT, game_code TEXT,
+                    cover_path TEXT, size_bytes INTEGER, selected_version_id INTEGER,
+                    status TEXT, missing_resolved INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT, updated_at TEXT);
+                 CREATE TABLE game_versions(
+                    id INTEGER PRIMARY KEY, game_id INTEGER, relative_path TEXT,
+                    version_label TEXT, display_name TEXT, note TEXT, game_type TEXT,
+                    size_bytes INTEGER, source TEXT, status TEXT, created_at TEXT,
+                    updated_at TEXT, version_uuid TEXT, last_known_path TEXT,
+                    anchor_hash TEXT, user_path TEXT,
+                    play_count INTEGER NOT NULL DEFAULT 0,
+                    play_duration_secs INTEGER NOT NULL DEFAULT 0,
+                    anchor_created_at INTEGER);
+                 CREATE TABLE game_metadata(
+                    game_id INTEGER PRIMARY KEY, source TEXT NOT NULL DEFAULT 'manual',
+                    workno TEXT, title TEXT, work_type TEXT, age_category TEXT, series_name TEXT,
+                    maker_name TEXT, maker_id TEXT, release_date TEXT, rating REAL,
+                    tags_json TEXT NOT NULL DEFAULT '[]', raw_tags_json TEXT NOT NULL DEFAULT '[]',
+                    creators_json TEXT NOT NULL DEFAULT '{}',
+                    details_json TEXT NOT NULL DEFAULT '[]',
+                    changelog_json TEXT NOT NULL DEFAULT '[]',
+                    cover_url TEXT, cover_local TEXT, thumb_url TEXT, thumb_local TEXT,
+                    samples_json TEXT NOT NULL DEFAULT '[]',
+                    videos_json TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL);
+                 INSERT INTO repositories(id,name,relative_root,created_at)
+                    VALUES(1,'旧库','D:/repo','x');
+                 INSERT INTO games(id,repository_id,relative_path,layout,display_name,size_bytes,
+                    status,created_at,updated_at)
+                    VALUES(1,1,'GameA','standard','旧游戏',123,'ok','x','x');
+                 INSERT INTO game_versions(id,game_id,relative_path,version_label,display_name,note,
+                    game_type,size_bytes,source,status,created_at,updated_at,
+                    play_count,play_duration_secs)
+                    VALUES(1,1,'GameA/Ver1','Ver1','正式版','旧备注','folder',123,'scan','ok',
+                           'x','x',7,99);
+                 INSERT INTO game_metadata(game_id,title,workno,updated_at)
+                    VALUES(1,'旧标题','ABC00000001','x');",
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        db.with(|c| {
+            assert!(table_has_column(c, "game_versions", "languages_json")?);
+            assert!(table_has_column(c, "games", "user_notes_json")?);
+            // 既有行补默认空数组
+            let (langs, notes): (String, String) = c.query_row(
+                "SELECT v.languages_json, g.user_notes_json
+                   FROM game_versions v JOIN games g ON g.id = v.game_id WHERE v.id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(langs, "[]");
+            assert_eq!(notes, "[]");
+            // 业务字段与游玩统计零丢失
+            let (name, note, count): (String, Option<String>, i64) = c.query_row(
+                "SELECT display_name, note, play_count FROM game_versions WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(name, "正式版");
+            assert_eq!(note.as_deref(), Some("旧备注"));
+            assert_eq!(count, 7);
+            // 在线元数据零丢失
+            let meta_title: String =
+                c.query_row("SELECT title FROM game_metadata WHERE game_id=1", [], |r| {
+                    r.get(0)
+                })?;
+            assert_eq!(meta_title, "旧标题");
+            // 自定义语言词表初始化
+            let custom: String = c.query_row(
+                "SELECT value FROM settings WHERE key='custom_languages'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(custom, "[]");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            db.get_setting("schema_version").unwrap().as_deref(),
+            Some("13")
+        );
+
+        // 二次打开：幂等，不重复迁移、不丢数据
+        let db2 = Db::open(&path).unwrap();
+        db2.with(|c| {
+            let n: i64 = c.query_row("SELECT COUNT(*) FROM game_versions", [], |r| r.get(0))?;
+            assert_eq!(n, 1);
+            let custom: String = c.query_row(
+                "SELECT value FROM settings WHERE key='custom_languages'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(custom, "[]");
+            Ok(())
+        })
+        .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

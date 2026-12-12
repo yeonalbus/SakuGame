@@ -303,6 +303,99 @@ pub fn cleanup_game_meta(repo_id: i64, game_uuid: &str) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// v0.6.0 v2：「我的随笔」本地配图（独立子树，与在线元数据媒体彻底隔离）
+// ---------------------------------------------------------------------------
+
+/// 随笔配图子树名。挂在 `SakuMeta/<repo_id>/` 下、与 `game_meta_dir` **平级**，
+/// 因此 `cleanup_unused_media` 的遍历永远碰不到它，元数据下载不会误删随笔配图。
+const USER_NOTES_DIR: &str = "user_notes";
+/// 随笔配图图片子目录（预留其它随笔素材的扩展位）
+const USER_NOTES_IMAGE_DIR: &str = "images";
+
+/// 随笔配图根目录：`SakuMeta/<repo_id>/user_notes/`
+pub fn repo_user_notes_dir(repo_id: i64) -> AppResult<PathBuf> {
+    Ok(repo_meta_dir(repo_id)?.join(USER_NOTES_DIR))
+}
+
+/// 某游戏的随笔配图目录：`SakuMeta/<repo_id>/user_notes/<game_uuid>/images/`
+pub fn user_notes_dir(repo_id: i64, game_uuid: &str) -> AppResult<PathBuf> {
+    Ok(repo_user_notes_dir(repo_id)?
+        .join(game_uuid)
+        .join(USER_NOTES_IMAGE_DIR))
+}
+
+/// 导入随笔本地配图：校验格式与存在性，复制到随笔目录并返回落盘绝对路径。
+pub fn import_user_note_image(
+    repo_id: i64,
+    game_uuid: &str,
+    source: &Path,
+) -> AppResult<String> {
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !DETAIL_IMAGE_EXTS.contains(&ext.as_str()) {
+        return Err(AppError::InvalidInput(format!(
+            "不支持的图片格式：{ext}（仅支持 jpg / png / webp / gif / bmp）"
+        )));
+    }
+    if !source.is_file() {
+        return Err(AppError::InvalidInput(format!(
+            "图片不存在：{}",
+            source.to_string_lossy()
+        )));
+    }
+    let dir = user_notes_dir(repo_id, game_uuid)?;
+    fs::create_dir_all(scanner::extend_path(&dir))?;
+    let dest = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
+    fs::copy(scanner::extend_path(source), scanner::extend_path(&dest))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+/// 清理随笔配图目录下已不再被引用的孤立图片，保留 `keep` 中列出的文件；返回删除数量。
+pub fn cleanup_unused_user_note_images(
+    repo_id: i64,
+    game_uuid: &str,
+    keep: &HashSet<String>,
+) -> usize {
+    let Ok(dir) = user_notes_dir(repo_id, game_uuid) else {
+        return 0;
+    };
+    if !dir.exists() {
+        return 0;
+    }
+    let keep_keys: HashSet<String> = keep.iter().map(|p| normalize_media_path_key(p)).collect();
+    let Ok(entries) = fs::read_dir(scanner::extend_path(&dir)) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() || keep_keys.contains(&normalize_media_path_key(&path.to_string_lossy())) {
+            continue;
+        }
+        if fs::remove_file(scanner::extend_path(&path)).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// 删除某游戏的全部随笔配图目录（`delete_game` 用；删仓库时由 `cleanup_repo_meta` 连带清理）。
+pub fn cleanup_game_user_notes(repo_id: i64, game_uuid: &str) {
+    if game_uuid.trim().is_empty() {
+        return;
+    }
+    if let Ok(dir) = repo_user_notes_dir(repo_id) {
+        let game_dir = dir.join(game_uuid);
+        if game_dir.exists() {
+            let _ = fs::remove_dir_all(scanner::extend_path(&game_dir));
+        }
+    }
+}
+
 fn write_meta_anchor(dir: &Path, game_uuid: &str, workno: Option<&str>) -> AppResult<()> {
     fs::create_dir_all(scanner::extend_path(dir))?;
     let payload = serde_json::json!({

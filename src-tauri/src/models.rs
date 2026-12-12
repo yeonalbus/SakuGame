@@ -455,6 +455,9 @@ pub struct GameVersionRow {
     /// v0.5.0：累计游玩时长（秒；≤ 30s 的会话只加时长不加次数）
     #[serde(default)]
     pub play_duration_secs: i64,
+    /// v0.6.0 v2：版本语言（多选；默认 6 项 + 用户自定义词表，存 `languages_json`）
+    #[serde(default)]
+    pub languages: Vec<String>,
     pub executables: Vec<ExecutableRow>,
     pub updated_at: String,
 }
@@ -473,6 +476,9 @@ pub struct GameDetail {
     /// v0.6.0：按当前激活词表解析且去重后的展示标签（含标准 genre_id，供详情页点击直达筛选）
     #[serde(default)]
     pub meta_tag_items: Vec<TagItem>,
+    /// v0.6.0 v2：「我的随笔」分段内容（独立存 `games.user_notes_json`，不参与元数据下载与合并）
+    #[serde(default)]
+    pub user_notes: Vec<MetadataDetailSection>,
 }
 
 /// 黑名单记录
