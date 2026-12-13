@@ -9,7 +9,7 @@
  */
 import { reactive, ref } from "vue";
 import catalog from "../shared/catalog/catalog.json";
-import type { GameRow } from "./types";
+import type { GameRow, HomeScope } from "./types";
 
 // ---------------------------------------------------------------------------
 // 词表归一（前端内置静态词表，与 Rust 侧 core_catalog() 是同一份 JSON）
@@ -226,6 +226,24 @@ export function splitKeywords(query: string): string[] {
     .toLowerCase()
     .split(/\s+/)
     .filter(Boolean);
+}
+
+/**
+ * v0.7.0：主页「范围」口径（侧栏 / 筛选器 / 计数胶囊共用同一实现，避免口径漂移）
+ *
+ * - `all`：全部有效档案
+ * - `cache`：**严格限定 HDD 缓存池**——SSD 仓库的档案永远不算「已缓存」
+ * - `local`：本机 SSD 档案（原地直玩，不占用缓存池）
+ * - `repo` / `collection`：归属关系由调用方按仓库 id / 收藏夹成员处理
+ */
+export function matchesScope(game: GameRow, scope: HomeScope): boolean {
+  if (scope.kind === "cache") {
+    return game.repo_storage_type === "hdd" && game.has_cached_version;
+  }
+  if (scope.kind === "local") {
+    return game.repo_storage_type === "ssd" && game.status !== "missing";
+  }
+  return true;
 }
 
 /**

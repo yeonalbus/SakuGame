@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import Sidebar from "./components/Sidebar.vue";
 import TitleBar from "./components/TitleBar.vue";
@@ -78,16 +78,37 @@ async function submitCreateCollection() {
   }
 }
 
-/** 侧栏徽章计数：全部 / 缓存（有任一版本已缓存）/ 各仓库 */
+/**
+ * 侧栏徽章计数：全部 / 本机（SSD 原地直玩）/ 缓存（HDD 缓存池）/ 各仓库
+ *
+ * v0.7.0 口径：
+ * - `local`：`repo_storage_type = 'ssd'` 且有效的档案（与 `list_games` 的 `status='ok'` 一致，另加防御）
+ * - `cache`：严格限定 HDD 缓存池——`repo_storage_type = 'hdd' && has_cached_version`
+ */
 const counts = computed(() => {
   const byRepo: Record<number, number> = {};
   let cache = 0;
+  let local = 0;
   for (const g of games.value) {
     byRepo[g.repository_id] = (byRepo[g.repository_id] ?? 0) + 1;
-    if (g.has_cached_version) cache += 1;
+    if (g.repo_storage_type === "ssd" && g.status !== "missing") local += 1;
+    if (g.repo_storage_type === "hdd" && g.has_cached_version) cache += 1;
   }
-  return { all: games.value.length, cache, byRepo };
+  return { all: games.value.length, local, cache, byRepo };
 });
+
+/**
+ * v0.7.0：本机档案清零（最后一个 SSD 仓库被删 / 被改成 HDD）时，
+ * 若正停留在「本机」范围则自动回退「全部」，避免落在空列表上。
+ */
+watch(
+  () => counts.value.local,
+  (n) => {
+    if (n === 0 && homeScope.value.kind === "local") {
+      homeScope.value = { kind: "all" };
+    }
+  },
+);
 
 /** 主页范围对应的侧栏高亮标识（未置顶收藏夹回落到「全部收藏」） */
 function homeScopeActiveKey(scope: HomeScope): string {

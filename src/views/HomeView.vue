@@ -10,6 +10,7 @@ import {
   clearSearch,
   countActiveFilters,
   matchesPrimaryFilter,
+  matchesScope,
   matchesSearch,
   resetFilter,
   splitKeywords,
@@ -53,21 +54,22 @@ const emit = defineEmits<{
 }>();
 
 function filterByScope(list: GameRow[], scope: HomeScope): GameRow[] {
-  if (scope.kind === "all") return list;
-  if (scope.kind === "cache") return list.filter((g) => g.has_cached_version);
+  // 仓库 / 收藏夹按归属关系过滤，其余（全部 / 本机 / 缓存）统一走 matchesScope 的口径
+  if (scope.kind === "repo") return list.filter((g) => g.repository_id === scope.repoId);
   if (scope.kind === "collection") {
     const target = props.collections?.find((c) => c.id === scope.collectionId);
     if (!target) return [];
     const hit = new Set(target.game_ids);
     return list.filter((g) => hit.has(g.id));
   }
-  return list.filter((g) => g.repository_id === scope.repoId);
+  return list.filter((g) => matchesScope(g, scope));
 }
 
 /** 当前范围文案 */
 const scopeLabel = computed(() => {
   const scope = props.scope;
   if (scope.kind === "all") return "全部";
+  if (scope.kind === "local") return "本机";
   if (scope.kind === "cache") return "缓存";
   if (scope.kind === "collection") {
     const target = props.collections?.find((c) => c.id === scope.collectionId);

@@ -145,6 +145,21 @@ function open() {
           <span>★</span>
           <span>{{ ratingText }}</span>
         </span>
+        <!-- v0.7.0：本机 SSD 与 HDD 缓存池角标互斥，绝不混用 -->
+        <span
+          v-if="game.repo_storage_type === 'ssd'"
+          class="tag ok"
+          title="本机 SSD：原地直玩，不占用缓存池"
+        >
+          本机
+        </span>
+        <span
+          v-else-if="game.has_cached_version"
+          class="tag"
+          title="已缓存到 HDD 缓存池"
+        >
+          缓存
+        </span>
       </div>
     </div>
   </article>

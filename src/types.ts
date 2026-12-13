@@ -400,12 +400,14 @@ export type ViewKey =
  * v0.5.0：主页次级筛选范围（只影响最终呈现，不参与首级筛选）
  *
  * - `all`：全部有效档案
- * - `cache`：至少有一个版本已缓存到缓存池
+ * - `local`：本机 SSD 档案（所属仓库 `storage_type = 'ssd'`，原地直玩；v0.7.0）
+ * - `cache`：至少有一个版本已缓存到 HDD 缓存池（v0.7.0 起严格要求 `storage_type = 'hdd'`）
  * - `repo`：指定仓库下的档案
  * - `collection`：指定收藏夹内的档案（v0.5.0 收藏架）
  */
 export type HomeScope =
   | { kind: "all" }
+  | { kind: "local" }
   | { kind: "cache" }
   | { kind: "repo"; repoId: number }
   | { kind: "collection"; collectionId: number };

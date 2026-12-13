@@ -4,13 +4,13 @@ import { pinnedCollectionsOf } from "../collectionPin";
 import type { CollectionRow, HomeScope, RepositoryRow } from "../types";
 
 const props = defineProps<{
-  /** 当前高亮项：`all` | `cache` | `repo:<id>` | `collection:<id>` | `collections` | `transfer` | `settings` | `recommend` | `ingest` */
+  /** 当前高亮项：`all` | `local` | `cache` | `repo:<id>` | `collection:<id>` | `collections` | `transfer` | `settings` | `recommend` | `ingest` */
   active: string;
   repositories: RepositoryRow[];
   /** v0.5.0：收藏夹列表（侧栏仅展示已置顶，最多 5 个） */
   collections?: CollectionRow[];
   /** 侧栏徽章计数（由 App.vue 统一计算） */
-  counts: { all: number; cache: number; byRepo: Record<number, number> };
+  counts: { all: number; local: number; cache: number; byRepo: Record<number, number> };
 }>();
 
 const emit = defineEmits<{
@@ -76,6 +76,23 @@ const pinnedCollections = computed(() => pinnedCollectionsOf(props.collections ?
           </svg>
           <span class="nav-label">全部</span>
           <span class="nav-badge">{{ counts.all }}</span>
+        </button>
+
+        <!-- v0.7.0：本机（SSD 原地直玩）——零计数时整体隐藏，不占视觉重心 -->
+        <button
+          v-if="counts.local > 0"
+          type="button"
+          class="nav-item"
+          :class="{ active: active === 'local' }"
+          title="本机 SSD 档案（原地直玩，不占用缓存池）"
+          @click="emit('selectScope', { kind: 'local' })"
+        >
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="4" width="18" height="12" rx="2" />
+            <path d="M8 20h8m-4-4v4" />
+          </svg>
+          <span class="nav-label">本机</span>
+          <span class="nav-badge">{{ counts.local }}</span>
         </button>
 
         <button
