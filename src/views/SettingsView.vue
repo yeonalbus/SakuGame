@@ -2,6 +2,7 @@
 import { ref, reactive, computed, onMounted, onUnmounted } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, errorText, formatBytes, onScanFailed, onScanFinished, onScanProgress } from "../api";
 import MarkdownSubsetCard from "../components/MarkdownSubsetCard.vue";
 import MissingGamesDialog from "../components/MissingGamesDialog.vue";
@@ -13,6 +14,7 @@ import type {
   NewRepository,
   PluginInfo,
   PluginPythonStatus,
+  PluginSettingDef,
   RepositoryRow,
   ScanProgress,
   StorageType,
@@ -156,6 +158,28 @@ function configValue(p: PluginInfo, key: string): unknown {
 
 function setConfigValue(p: PluginInfo, key: string, value: unknown) {
   pluginConfigs[p.id] = { ...(pluginConfigs[p.id] ?? {}), [key]: value };
+}
+
+/**
+ * v0.7.0 v2：`type === "file"` 设置项的文件选择（协议 §4）。
+ * `file_filters` 非空时按其扩展名过滤，选中后回填绝对路径；手动输入仍可用。
+ */
+async function browsePluginFile(p: PluginInfo, field: PluginSettingDef) {
+  try {
+    const current = String(configValue(p, field.key) ?? "").trim();
+    const picked = await openDialog({
+      multiple: false,
+      directory: false,
+      defaultPath: current || undefined,
+      filters: field.file_filters?.length
+        ? [{ name: "可执行文件", extensions: field.file_filters }]
+        : undefined,
+    });
+    const path = Array.isArray(picked) ? picked[0] : picked;
+    if (typeof path === "string" && path) setConfigValue(p, field.key, path);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
 }
 
 async function savePluginConfig(p: PluginInfo) {
@@ -1156,6 +1180,9 @@ onUnmounted(() => {
                   <span v-if="p.catalog" class="cap-badge cat">
                     词表扩展 +{{ p.catalog.tags }}
                   </span>
+                  <span v-if="p.launchers?.length" class="cap-badge launch" title="可在「编辑档案 → 插件配置」中勾选">
+                    启动器 ×{{ p.launchers.length }}
+                  </span>
                   <span v-if="p.catalog?.badge" class="cap-badge">{{ p.catalog.badge }}</span>
                 </div>
               </div>
@@ -1191,7 +1218,7 @@ onUnmounted(() => {
                   v-for="field in p.settingsSchema"
                   :key="field.key"
                   class="schema-field"
-                  :class="{ full: field.type === 'boolean' }"
+                  :class="{ full: field.type === 'boolean' || field.type === 'select' }"
                 >
                   <div v-if="field.type === 'boolean'" class="bool-row">
                     <span>{{ field.label }}</span>
@@ -1202,6 +1229,27 @@ onUnmounted(() => {
                       @click="setConfigValue(p, field.key, !configValue(p, field.key))"
                     />
                   </div>
+                  <template v-else-if="field.type === 'select'">
+                    <label class="schema-label">{{ field.label }}</label>
+                    <select
+                      :value="String(configValue(p, field.key) ?? '')"
+                      @change="
+                        setConfigValue(
+                          p,
+                          field.key,
+                          ($event.target as HTMLSelectElement).value,
+                        )
+                      "
+                    >
+                      <option
+                        v-for="opt in field.options ?? []"
+                        :key="opt.value"
+                        :value="opt.value"
+                      >
+                        {{ opt.label || opt.value }}
+                      </option>
+                    </select>
+                  </template>
                   <template v-else>
                     <label class="schema-label">{{ field.label }}</label>
                     <div class="pwd-wrap">
@@ -1222,6 +1270,20 @@ onUnmounted(() => {
                           )
                         "
                       />
+                      <!-- v0.7.0 v2：file 设置项支持「浏览…」回填绝对路径 -->
+                      <button
+                        v-if="field.type === 'file'"
+                        type="button"
+                        class="xs"
+                        :title="
+                          field.file_filters?.length
+                            ? `选择文件（${field.file_filters.join(' / ')}）`
+                            : '选择文件'
+                        "
+                        @click="browsePluginFile(p, field)"
+                      >
+                        浏览…
+                      </button>
                       <button
                         v-if="field.type === 'password'"
                         type="button"

@@ -17,6 +17,8 @@ import type {
   GameDetail,
   GameMetadataPatch,
   GameVersionRow,
+  LauncherInfo,
+  LaunchMode,
   MetadataDetailSection,
   PlayStatus,
   VersionState,
@@ -29,6 +31,8 @@ const props = defineProps<{
   focusVersionId?: number | null;
   /** v0.5.0：全部收藏夹（「所属收藏夹」勾选候选） */
   collections?: CollectionRow[];
+  /** v0.7.0 v2：打开时默认停留的页签（详情页「调整启动方式」直达插件配置） */
+  initialTab?: MetaTab;
 }>();
 
 const emit = defineEmits<{
@@ -57,6 +61,12 @@ interface VerDraft {
   playSecs: string;
   /** v0.6.0 v2：版本语言（多选；空数组 = 未配置语言） */
   langs: string[];
+  /** v0.7.0 v2：版本启动方式（direct 原生直启 / steam 内置 Steam / plugins 插件启动器链） */
+  launchMode: LaunchMode;
+  /** v0.7.0 v2：插件启动器组合（`<plugin_id>:<launcher_id>` 列表） */
+  launcherIds: string[];
+  /** v0.7.0 v2：Steam AppID（空串 = 留空保存，启动时回退元数据 workno） */
+  steamAppid: string;
 }
 
 interface NewVersionDraft {
@@ -113,7 +123,7 @@ interface MetaForm {
   samples: DetailImageDraft[];
 }
 
-type MetaTab = "version" | "basic" | "details" | "media";
+type MetaTab = "version" | "basic" | "details" | "media" | "plugins";
 
 const IMAGE_EXTS = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 
@@ -204,7 +214,7 @@ function splitPlayDuration(total: number): { h: string; m: string; s: string } {
   };
 }
 
-/** 版本行 → 草稿（名称 / 备注 / 用户路径 / 启动项 / 游玩统计 / 语言） */
+/** 版本行 → 草稿（名称 / 备注 / 用户路径 / 启动项 / 游玩统计 / 语言 / 启动方式） */
 function buildVerDraft(v: GameVersionRow): VerDraft {
   const d = splitPlayDuration(v.play_duration_secs);
   return {
@@ -217,6 +227,9 @@ function buildVerDraft(v: GameVersionRow): VerDraft {
     playMins: d.m,
     playSecs: d.s,
     langs: [...(v.languages ?? [])],
+    launchMode: v.launch_mode ?? "direct",
+    launcherIds: [...(v.launcher_ids ?? [])],
+    steamAppid: v.steam_appid ?? "",
   };
 }
 
@@ -268,6 +281,11 @@ const versionDirty = computed(() => {
     if ((d.note.trim() || null) !== (v.note ?? null)) return true;
     if (d.userPath.trim() !== (v.user_path ?? "")) return true;
     if (langKey(d.langs) !== langKey(v.languages)) return true;
+    if (d.launchMode !== (v.launch_mode ?? "direct")) return true;
+    if (launcherKey(d.launcherIds) !== launcherKey(v.launcher_ids)) return true;
+    if (d.launchMode === "steam" && (d.steamAppid.trim() || null) !== (v.steam_appid ?? null)) {
+      return true;
+    }
     const cur = v.executables.find((e) => e.is_selected)?.id ?? null;
     if (d.exeId !== null && d.exeId !== cur) return true;
     // 启动中 / 游玩中：统计由后台计时接管，草稿差异不算脏（也禁止保存）
@@ -358,6 +376,180 @@ const launchSelItem = computed(() => {
   if (!d) return null;
   return launchItems.value.find((e) => e.id === d.exeId) ?? null;
 });
+
+// ---------------------------------------------------------------------------
+// v0.7.0 v2：版本启动方式与插件包装（第 5 页签「插件配置」）
+// ---------------------------------------------------------------------------
+
+/** 已启用插件提供的启动器（空 = 未安装任何启动器插件） */
+const launchers = ref<LauncherInfo[]>([]);
+
+async function loadLaunchers() {
+  try {
+    launchers.value = await api.listActiveLaunchers();
+  } catch {
+    launchers.value = [];
+  }
+}
+
+/** 压缩包型版本：搬运解压前不可配置启动方式与插件包装 */
+const launchCfgLocked = computed(() => launchLocked.value);
+
+/** 启动器分层徽章文案（协议 §3.1） */
+function layerLabel(layer: string): string {
+  if (layer === "env") return "环境层 · 外";
+  if (layer === "hook") return "注入层 · 内";
+  return "独立模式 · 互斥";
+}
+
+/** 启动器展示信息（插件被禁用 / 已卸载时返回 null，链路预览里会显性提示失效） */
+function launcherInfoOf(key: string): LauncherInfo | null {
+  return launchers.value.find((l) => l.key === key) ?? null;
+}
+
+function launcherChecked(key: string): boolean {
+  const d = activeDraft.value;
+  return Boolean(d && d.launchMode === "plugins" && d.launcherIds.includes(key));
+}
+
+/** 未配置路径（`required_config` 缺项）的启动器禁止勾选 */
+function launcherDisabled(l: LauncherInfo): boolean {
+  return launchCfgLocked.value || !l.configured;
+}
+
+/**
+ * 勾选 / 取消勾选启动器（防呆互斥）：
+ * - `standalone` 勾选时清空其他项，且其他项勾选时会把 `standalone` 踢掉；
+ * - `hook` 层最多 1 个（后勾替换前勾）；
+ * - 全部取消后自动回落到原生直启。
+ */
+function toggleLauncher(l: LauncherInfo) {
+  const d = activeDraft.value;
+  if (!d || launchCfgLocked.value || !l.configured) return;
+  if (launcherChecked(l.key)) {
+    d.launcherIds = d.launcherIds.filter((k) => k !== l.key);
+    if (d.launcherIds.length === 0) d.launchMode = "direct";
+    return;
+  }
+  d.launchMode = "plugins";
+  if (l.layer === "standalone") {
+    d.launcherIds = [l.key];
+    return;
+  }
+  const next = d.launcherIds.filter((k) => {
+    const def = launcherInfoOf(k);
+    if (!def || def.layer === "standalone") return false;
+    if (l.layer === "hook" && def.layer === "hook") return false;
+    return true;
+  });
+  next.push(l.key);
+  d.launcherIds = next;
+}
+
+/** 未配置路径的卡片：提示前往设置页补全（卡片本身已禁用勾选） */
+function onLauncherCardClick(l: LauncherInfo) {
+  if (launchCfgLocked.value || l.configured) return;
+  emit(
+    "toast",
+    `「${l.label}」尚未配置：${l.missingConfigKeys.join("、")}，请前往「设置 → 扩展插槽」补全`,
+    true,
+  );
+}
+
+/** 内置 Steam 勾选：与所有插件启动器互斥 */
+function onSteamToggle(checked: boolean) {
+  const d = activeDraft.value;
+  if (!d || launchCfgLocked.value) return;
+  if (checked) {
+    d.launchMode = "steam";
+    d.launcherIds = [];
+  } else if (d.launchMode === "steam") {
+    d.launchMode = "direct";
+  }
+}
+
+/** 恢复原生直启（清空启动方式与启动器组合） */
+function resetLaunchDirect() {
+  const d = activeDraft.value;
+  if (!d) return;
+  d.launchMode = "direct";
+  d.launcherIds = [];
+}
+
+function gotoVersionTab() {
+  activeMtab.value = "version";
+}
+
+/** 元数据 workno（Steam 元数据抓取时即 AppID） */
+const metadataWorkno = computed(() => (props.detail.metadata?.workno ?? "").trim());
+
+/** Steam AppID 留空时的继承提示 */
+const steamAppidHint = computed(() => {
+  const d = activeDraft.value;
+  if (!d || d.steamAppid.trim()) return "";
+  return metadataWorkno.value
+    ? `留空将自动继承元数据 AppID：${metadataWorkno.value}`
+    : "留空时需已有 Steam 元数据提供 AppID";
+});
+
+/** 链路预览节点 */
+interface ChainNode {
+  text: string;
+  kind: "env" | "hook" | "standalone" | "exe" | "plain";
+}
+
+/** 实时执行链路预览（env → hook → exe，与后端 `resolve_launcher_chain` 同口径） */
+const chainPreview = computed<{ nodes: ChainNode[]; meta: string }>(() => {
+  const d = activeDraft.value;
+  if (!d || !activeVersion.value) return { nodes: [], meta: "" };
+  const exeName = launchSelItem.value?.file_name ?? "游戏启动项";
+  if (launchCfgLocked.value) {
+    return { nodes: [{ text: "压缩包未就绪（已锁定）", kind: "plain" }], meta: "—" };
+  }
+  if (d.launchMode === "steam") {
+    const appid = d.steamAppid.trim();
+    return {
+      nodes: [{ text: `steam://rungameid/${appid || "<未填 AppID>"}`, kind: "standalone" }],
+      meta: "超时 120s · 按版本目录计时",
+    };
+  }
+  if (d.launchMode !== "plugins" || d.launcherIds.length === 0) {
+    return {
+      nodes: [{ text: `${exeName}（原生直启）`, kind: "exe" }],
+      meta: "超时 45s · 工作目录 exe_dir",
+    };
+  }
+  const infos = d.launcherIds
+    .map(launcherInfoOf)
+    .filter((x): x is LauncherInfo => Boolean(x));
+  if (infos.length === 0) {
+    return { nodes: [{ text: "启动器已失效", kind: "plain" }], meta: "请重新勾选启动器" };
+  }
+  const standalone = infos.find((l) => l.layer === "standalone");
+  if (standalone) {
+    return {
+      nodes: [{ text: `${standalone.label}（独立模式）`, kind: "standalone" }],
+      meta: `${standalone.monitorMode === "none" ? "不计时" : `超时 ${standalone.startTimeoutSecs}s`} · 工作目录 ${standalone.cwd}`,
+    };
+  }
+  const envs = infos.filter((l) => l.layer === "env");
+  const hooks = infos.filter((l) => l.layer === "hook");
+  const ordered = [...envs, ...hooks];
+  const nodes: ChainNode[] = ordered.map((l) => ({
+    text: l.label,
+    kind: l.layer === "env" ? "env" : "hook",
+  }));
+  nodes.push({ text: exeName, kind: "exe" });
+  const timeout = Math.max(45, ...ordered.map((l) => l.startTimeoutSecs || 45));
+  const hookToolDir = ordered.find((l) => l.layer === "hook" && l.cwd === "tool_dir");
+  const cwd = hookToolDir ? "tool_dir" : ordered[ordered.length - 1]?.cwd || "exe_dir";
+  return { nodes, meta: `自动排层 · 超时 ${timeout}s · 工作目录 ${cwd}` };
+});
+
+/** 启动器组合比对键（order 无关，仅勾选集合变化才算脏） */
+function launcherKey(list: string[] | null | undefined): string {
+  return [...(list ?? [])].filter(Boolean).sort().join("\u0001");
+}
 
 // ---------------------------------------------------------------------------
 // v0.4.0：统一语义词表（公开 5 大组 + R18 6 组；女性向 extra 彻底隐藏）
@@ -1322,7 +1514,7 @@ function langKey(list: string[] | null | undefined): string {
 }
 
 function resetFromDetail() {
-  activeMtab.value = "version";
+  activeMtab.value = props.initialTab ?? "version";
   detailSub.value = "detail";
   drafts.value = buildDrafts();
   newDraft.value = null;
@@ -1339,6 +1531,7 @@ function resetFromDetail() {
   void loadMarkdownDefault();
   initCollectionsFromProps();
   void loadCustomLanguages();
+  void loadLaunchers();
   void reloadStates();
   if (activeVersion.value) void loadAlter(activeVersion.value.id);
 }
@@ -1637,6 +1830,16 @@ async function saveAll() {
     }
   }
 
+  // v0.7.0 v2：启动方式草稿校验（插件启动方式必须至少勾选 1 个启动器）
+  for (const v of versions.value) {
+    const d = drafts.value[v.id];
+    if (!d) continue;
+    if (d.launchMode === "plugins" && d.launcherIds.length === 0) {
+      emit("toast", `${v.display_name}：插件启动方式需至少勾选 1 个启动器`, true);
+      return;
+    }
+  }
+
   saving.value = true;
   const collectionChangedNow = collectionDirty.value;
   const notesChangedNow = notesDirty.value;
@@ -1680,6 +1883,20 @@ async function saveAll() {
       }
       if (d.userPath.trim() !== (v.user_path ?? "")) {
         await api.setVersionUserPath(v.id, d.userPath.trim() || null);
+      }
+      // v0.7.0 v2：启动方式 / 启动器组合 / Steam AppID（仅变更时落库）
+      const launchModeNow = d.launchMode;
+      const launchModeChanged = launchModeNow !== (v.launch_mode ?? "direct");
+      const launcherChanged = launcherKey(d.launcherIds) !== launcherKey(v.launcher_ids);
+      const appidChanged =
+        launchModeNow === "steam" && (d.steamAppid.trim() || null) !== (v.steam_appid ?? null);
+      if (launchModeChanged || launcherChanged || appidChanged) {
+        await api.setVersionLaunchConfig(
+          v.id,
+          launchModeNow,
+          launchModeNow === "plugins" ? [...d.launcherIds] : [],
+          d.steamAppid.trim() || null,
+        );
       }
       const cur = v.executables.find((e) => e.is_selected)?.id ?? null;
       if (d.exeId !== null && d.exeId !== cur) {
@@ -1742,7 +1959,7 @@ async function requestClose() {
         <button class="earc-close" title="关闭" @click="requestClose">×</button>
       </div>
 
-      <!-- 顶层 4 个页签 -->
+      <!-- 顶层 5 个页签 -->
       <div class="earc-tabs">
         <button
           class="earc-mtab"
@@ -1771,6 +1988,13 @@ async function requestClose() {
           @click="activeMtab = 'media'"
         >
           封面与图集
+        </button>
+        <button
+          class="earc-mtab"
+          :class="{ active: activeMtab === 'plugins' }"
+          @click="activeMtab = 'plugins'"
+        >
+          插件配置
         </button>
         <span class="earc-mtab-hint">
           {{ detail.metadata ? `元数据来源：${detail.metadata.source}` : "尚未下载元数据（可手动填写）" }}
@@ -2646,7 +2870,7 @@ async function requestClose() {
         </template>
 
         <!-- ==================== 页签 4：封面与图集 ==================== -->
-        <template v-else>
+        <template v-else-if="activeMtab === 'media'">
           <label class="earc-label">主封面</label>
           <div class="earc-media-cover-box">
             <div class="earc-media-cover-preview" :class="{ 'is-empty': !coverSrc }">
@@ -2706,6 +2930,183 @@ async function requestClose() {
 
           <div class="earc-media-foot-note">
             注：PV 宣传视频与官方缩略图暂不在此手动编辑，仍由「下载元数据」维护。
+          </div>
+        </template>
+
+        <!-- ==================== 页签 5：插件配置（v0.7.0 v2） ==================== -->
+        <template v-else-if="activeMtab === 'plugins'">
+          <!-- 复用「版本管理」的当前版本选择器（同一个 activeKey 状态） -->
+          <div class="earc-ver-switch">
+            <span class="faint">当前版本：</span>
+            <select v-model="activeKey">
+              <option v-for="o in selectOptions" :key="o.key" :value="o.key">{{ o.label }}</option>
+              <option v-if="newDraft" value="new">新建版本（草稿 · 未保存）</option>
+            </select>
+          </div>
+
+          <div v-if="isDraftActive" class="earc-inline-note">
+            新建版本的草稿尚未保存，请先在「版本管理」保存版本，再回来配置启动方式。
+          </div>
+
+          <template v-else-if="activeVersion && activeDraft">
+            <!-- 当前启动项只读上下文条 -->
+            <div class="exe-ctx-strip">
+              <div class="exe-ctx-left">
+                <span>当前启动项：</span>
+                <span class="earc-type-tag">{{
+                  launchSelItem ? extOf(launchSelItem.file_name) : "未指定"
+                }}</span>
+                <span
+                  class="mono exe-ctx-name"
+                  :title="launchSelItem ? launchSelItem.relative_path : ''"
+                >
+                  {{ launchSelItem ? launchSelItem.file_name : "可在「版本管理」指定" }}
+                </span>
+              </div>
+              <button class="xs" @click="gotoVersionTab">前往版本管理修改</button>
+            </div>
+
+            <!-- 核心区块：启动方式与插件包装 -->
+            <div class="lm-card" :class="{ locked: launchCfgLocked }">
+              <div class="lm-sec-head">
+                <span class="lm-sec-title">
+                  启动方式与插件包装
+                  <span class="help-dot" tabindex="0"
+                    >?
+                    <span class="help-pop">
+                      • 不勾选任何项 = 原生直启
+                      {{ launchSelItem?.file_name ?? "游戏启动项" }}。<br />
+                      • 可多选外层环境（如 LE）与注入层（如 MTool），主程序会自动按
+                      <b>环境层（外）→ 注入层（内）→ 游戏本体</b>
+                      顺序串联，无需手动排序。<br />
+                      • 「通过 Steam 启动」与「独立模式」插件会与其他项互斥。
+                    </span>
+                  </span>
+                </span>
+                <button
+                  v-if="!launchCfgLocked && activeDraft.launchMode !== 'direct'"
+                  class="xs"
+                  @click="resetLaunchDirect"
+                >
+                  恢复原生直启
+                </button>
+              </div>
+
+              <div v-if="launchCfgLocked" class="lm-lock-note">
+                当前版本为压缩包型（未就绪），暂不可配置启动方式与插件包装。
+              </div>
+
+              <div class="lm-group-label">
+                <span>主程序内置</span>
+                <span>不勾选任何项时默认原生直启</span>
+              </div>
+
+              <label
+                class="lm-option standalone"
+                :class="{
+                  checked: activeDraft.launchMode === 'steam',
+                  disabled: launchCfgLocked,
+                }"
+              >
+                <input
+                  type="checkbox"
+                  :checked="activeDraft.launchMode === 'steam'"
+                  :disabled="launchCfgLocked"
+                  @change="onSteamToggle(($event.target as HTMLInputElement).checked)"
+                />
+                <div class="lm-opt-body">
+                  <div class="lm-opt-top">
+                    <span class="lm-opt-name">通过 Steam 启动</span>
+                    <span class="layer-badge standalone">独立协议 · 互斥</span>
+                  </div>
+                  <div class="lm-opt-desc">
+                    调用 <code>steam://rungameid/&lt;AppID&gt;</code>
+                    由 Steam 客户端拉起（解决 Steamworks DRM 闪退，启动等待放宽至 120s）。
+                  </div>
+                  <div
+                    v-if="activeDraft.launchMode === 'steam'"
+                    class="steam-subrow"
+                    @click.stop
+                  >
+                    <div class="steam-input-line">
+                      <span class="steam-input-label">Steam AppID：</span>
+                      <input
+                        v-model="activeDraft.steamAppid"
+                        class="mono"
+                        type="text"
+                        placeholder="如 123456"
+                        @click.stop
+                      />
+                      <span v-if="steamAppidHint" class="steam-meta-hint">{{ steamAppidHint }}</span>
+                    </div>
+                    <div v-if="!isSsdRepo" class="steam-hdd-warn">
+                      ⚠ 当前位于 HDD 仓库：Steam 客户端仅会从本机 Steam 库目录启动，不会运行缓存池里的副本。
+                    </div>
+                  </div>
+                </div>
+              </label>
+
+              <div class="lm-group-label">
+                <span>已启用启动器插件（可组合勾选）</span>
+                <span>来源：SakuPlugin/</span>
+              </div>
+
+              <div v-if="launchers.length" class="lm-grid">
+                <label
+                  v-for="l in launchers"
+                  :key="l.key"
+                  class="lm-option"
+                  :class="[
+                    l.layer,
+                    { checked: launcherChecked(l.key), disabled: launcherDisabled(l) },
+                  ]"
+                  :title="
+                    l.configured
+                      ? l.description
+                      : `缺少配置：${l.missingConfigKeys.join('、')}（前往「设置 → 扩展插槽」补全）`
+                  "
+                  @click="onLauncherCardClick(l)"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="launcherChecked(l.key)"
+                    :disabled="launcherDisabled(l)"
+                    @change="toggleLauncher(l)"
+                  />
+                  <div class="lm-opt-body">
+                    <div class="lm-opt-top">
+                      <span class="lm-opt-name">{{ l.label }}</span>
+                      <span class="layer-badge" :class="l.layer">{{ layerLabel(l.layer) }}</span>
+                      <span v-if="!l.configured" class="cfg-pill warn">未配置路径</span>
+                      <span v-else class="cfg-pill ok"><span class="dot-ok" />已就绪</span>
+                    </div>
+                    <div class="lm-opt-desc">{{ l.description || l.pluginName }}</div>
+                  </div>
+                </label>
+              </div>
+              <div v-else class="lm-empty">
+                <span>
+                  暂未检测到已启用的启动器插件，可在「设置 → 扩展插槽」安装 Locale Emulator /
+                  MTool 等插件。
+                </span>
+              </div>
+
+              <!-- 底部实时执行链路预览 -->
+              <div class="chain-preview">
+                <div class="chain-left">
+                  <span class="chain-label">执行链路：</span>
+                  <template v-for="(n, i) in chainPreview.nodes" :key="i">
+                    <span v-if="i > 0" class="chain-arrow">→</span>
+                    <span class="chain-node" :class="n.kind">{{ n.text }}</span>
+                  </template>
+                </div>
+                <div class="chain-meta">{{ chainPreview.meta }}</div>
+              </div>
+            </div>
+          </template>
+
+          <div v-else class="earc-empty-guide">
+            尚未识别到版本：先在「版本管理」新建或扫描版本，再回来配置启动方式。
           </div>
         </template>
       </div>

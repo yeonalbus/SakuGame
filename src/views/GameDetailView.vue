@@ -25,6 +25,7 @@ import type {
   CollectionRow,
   GameDetail,
   GameVersionRow,
+  LauncherInfo,
   PlayStateEvent,
   PlayStatus,
   TransferProgressEvent,
@@ -62,6 +63,8 @@ const busyVersion = ref(0);
 
 // 编辑档案弹窗（接管版本配置 / 新建 / 删除）
 const editOpen = ref(false);
+/** v0.7.0 v2：打开时停留的页签（「调整启动方式」直达插件配置） */
+const editTab = ref<"version" | "plugins">("version");
 
 // v0.6.0 v2：启动项专门小弹窗（已缓存但未配置启动项时取代编辑档案入口）
 const launchOpen = ref(false);
@@ -479,6 +482,49 @@ const launchExe = computed(() => selectedExe.value?.file_name ?? "");
 const launchExeInvalid = computed(() => Boolean(selectedExe.value?.invalid));
 
 // ---------------------------------------------------------------------------
+// v0.7.0 v2：当前版本的启动方式摘要（非原生直启时提示实际链路）
+// ---------------------------------------------------------------------------
+
+/** 已启用插件提供的启动器（用于把 `<plugin_id>:<launcher_id>` 还原成可读名称） */
+const launchers = ref<LauncherInfo[]>([]);
+
+async function loadLaunchers() {
+  try {
+    launchers.value = await api.listActiveLaunchers();
+  } catch {
+    launchers.value = [];
+  }
+}
+
+function launcherInfoOf(key: string): LauncherInfo | null {
+  return launchers.value.find((l) => l.key === key) ?? null;
+}
+
+/**
+ * 「启动游戏」按钮下方的启动方式摘要（克制一行）：空串 = 原生直启，无需提示。
+ * 例：「将通过：LE + MTool 启动」/「将通过：Steam 启动」/「将通过：仅打开 MTool 主页」。
+ */
+const launchModeSummary = computed(() => {
+  const v = currentVersion.value;
+  if (!v) return "";
+  const mode = v.launch_mode ?? "direct";
+  if (mode === "steam") return "将通过：Steam 启动";
+  if (mode !== "plugins") return "";
+  const ids = v.launcher_ids ?? [];
+  if (ids.length === 0) return "将通过：插件启动（尚未选择启动器）";
+  const infos = ids.map(launcherInfoOf).filter((x): x is LauncherInfo => Boolean(x));
+  if (infos.length === 0) return "将通过：插件启动（启动器已失效，请重新配置）";
+  // 独立模式（如仅打开 MTool 主页）单独成链，不与 env/hook 组合
+  const standalone = infos.find((l) => l.layer === "standalone");
+  if (standalone) return `将通过：${standalone.label}`;
+  // 与后端一致：env（外）→ hook（内）
+  const envs = infos.filter((l) => l.layer === "env");
+  const hooks = infos.filter((l) => l.layer === "hook");
+  const ordered = [...envs, ...hooks];
+  return `将通过：${ordered.map((l) => l.label).join(" + ")} 启动`;
+});
+
+// ---------------------------------------------------------------------------
 // v0.5.0：游玩状态与统计（次数 / 累计时长）
 // ---------------------------------------------------------------------------
 
@@ -568,6 +614,8 @@ async function load() {
     }
     syncSelectedVer();
     await loadStates();
+    // v0.7.0 v2：启动方式摘要需要启动器展示名（插件停用也不阻断详情页）
+    void loadLaunchers();
   } catch (e) {
     emit("toast", errorText(e), true);
   }
@@ -1014,6 +1062,13 @@ async function rescan() {
 }
 
 function openEditArchive() {
+  editTab.value = "version";
+  editOpen.value = true;
+}
+
+/** v0.7.0 v2：从启动方式摘要直达「编辑档案 → 插件配置」页签 */
+function openLaunchConfigTab() {
+  editTab.value = "plugins";
   editOpen.value = true;
 }
 
@@ -1531,6 +1586,14 @@ onUnmounted(() => {
               </button>
               <span class="faint">未识别到版本：在「编辑档案」里指定版本目录与启动项</span>
             </div>
+
+            <!-- v0.7.0 v2：当前启动方式摘要（非原生直启才显示，避免误以为原生直启） -->
+            <div v-if="currentVersion && launchModeSummary" class="launch-mode-summary">
+              <span class="lms-text">{{ launchModeSummary }}</span>
+              <button type="button" class="xs" title="前往「编辑档案 → 插件配置」调整" @click="openLaunchConfigTab">
+                调整
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -1639,6 +1702,7 @@ onUnmounted(() => {
     :open="true"
     :detail="detail"
     :collections="collections ?? []"
+    :initial-tab="editTab"
     @close="editOpen = false"
     @saved="onArchiveSaved"
     @refresh="onArchiveRefresh"
