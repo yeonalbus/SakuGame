@@ -27,6 +27,7 @@ use crate::models::{
     UnblockOutcome, VersionState, VideoAvailability, WritebackCandidates,
 };
 use crate::play_monitor;
+use crate::play_monitor::PlayMonitor;
 use crate::scanner::{self, ScanConfig, ScanControl};
 use crate::state::{ActiveScan, AppState, ScanSlot};
 use crate::store;
@@ -943,12 +944,17 @@ pub fn delete_manual_executable(
 
 #[tauri::command]
 pub fn delete_version(state: State<'_, AppState>, version_id: i64) -> AppResult<()> {
+    delete_version_impl(&state.db, &state.play, version_id)
+}
+
+/// 删版本主流程（纯 `Db` + `PlayMonitor` 入参，便于单测覆盖缓存联动与拦截）。
+fn delete_version_impl(db: &Db, play: &PlayMonitor, version_id: i64) -> AppResult<()> {
     // v0.7.0：运行中 / 有在途任务时直接拦截，避免删掉正在写盘的版本
     let blocked: &str = "当前游戏正在运行或存在搬运/回写任务，请先停止后再删除";
-    if state.play.busy(version_id) {
+    if play.busy(version_id) {
         return Err(AppError::InvalidInput(blocked.into()));
     }
-    let active: i64 = state.db.with(|conn| {
+    let active: i64 = db.with(|conn| {
         Ok(conn.query_row(
             "SELECT COUNT(*) FROM transfer_tasks WHERE version_id=?1
              AND status IN ('queued','running','paused','waiting_confirm')",
@@ -961,7 +967,7 @@ pub fn delete_version(state: State<'_, AppState>, version_id: i64) -> AppResult<
     }
 
     let mut cached_dirs: Vec<String> = Vec::new();
-    state.db.with_mut(|conn| {
+    db.with_mut(|conn| {
         let tx = conn.transaction()?;
         let row: Option<(i64, String)> = tx
             .query_row(
@@ -1026,19 +1032,24 @@ pub fn delete_version(state: State<'_, AppState>, version_id: i64) -> AppResult<
         Ok(())
     })?;
     // 缓存池未配置 / 目录已不存在时静默跳过；源文件与 SakuAlter 一律不动
-    cleanup_cached_dirs(&state.db, &cached_dirs)?;
+    cleanup_cached_dirs(db, &cached_dirs)?;
     Ok(())
 }
 
 #[tauri::command]
 pub fn delete_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
+    delete_game_impl(&state.db, &state.play, game_id)
+}
+
+/// 删档案主流程（纯 `Db` + `PlayMonitor` 入参，便于单测覆盖缓存联动与拦截）。
+fn delete_game_impl(db: &Db, play: &PlayMonitor, game_id: i64) -> AppResult<()> {
     // v0.7.0：档案下任一版本运行中 / 有在途任务时直接拦截
     let blocked: &str = "当前游戏正在运行或存在搬运/回写任务，请先停止后再删除";
-    let version_ids = state.db.with(|conn| game_version_ids(conn, game_id))?;
-    if version_ids.iter().any(|vid| state.play.busy(*vid)) {
+    let version_ids = db.with(|conn| game_version_ids(conn, game_id))?;
+    if version_ids.iter().any(|vid| play.busy(*vid)) {
         return Err(AppError::InvalidInput(blocked.into()));
     }
-    let active: i64 = state.db.with(|conn| {
+    let active: i64 = db.with(|conn| {
         Ok(conn.query_row(
             "SELECT COUNT(*) FROM transfer_tasks WHERE game_id=?1
              AND status IN ('queued','running','paused','waiting_confirm')",
@@ -1051,7 +1062,7 @@ pub fn delete_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
     }
 
     let mut cached_dirs: Vec<String> = Vec::new();
-    let meta_target: Option<(i64, Option<String>)> = state.db.with_mut(|conn| {
+    let meta_target: Option<(i64, Option<String>)> = db.with_mut(|conn| {
         let tx = conn.transaction()?;
         let row: Option<(i64, String, Option<String>)> = tx
             .query_row(
@@ -1088,7 +1099,7 @@ pub fn delete_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
         Ok(Some((repository_id, game_uuid)))
     })?;
     // 缓存池未配置 / 目录已不存在时静默跳过；源文件与 SakuAlter 一律不动
-    cleanup_cached_dirs(&state.db, &cached_dirs)?;
+    cleanup_cached_dirs(db, &cached_dirs)?;
     if let Some((repo_id, Some(guuid))) = meta_target {
         metadata::cleanup_game_meta(repo_id, &guuid);
         // v0.6.0 v2：随笔配图目录独立于在线元数据媒体，需单独清理
@@ -2530,12 +2541,40 @@ pub fn get_cache_usage(state: State<'_, AppState>) -> AppResult<CacheUsage> {
     cache::usage(&state.db)
 }
 
+/// 版本所属仓库的存储类型（`hdd` / `ssd`）
+fn version_storage_type(db: &Db, version_id: i64) -> AppResult<String> {
+    db.with(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT r.storage_type FROM game_versions v
+                 JOIN games g ON g.id = v.game_id
+                 JOIN repositories r ON r.id = g.repository_id
+                 WHERE v.id=?1",
+                params![version_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    })?
+    .ok_or(AppError::VersionNotFound(version_id))
+}
+
+/// SSD 仓库原地直玩：搬运 / 回写 / 移出缓存 / 预检一律拒绝（v0.7.0）。
+fn ensure_cache_ops_allowed(db: &Db, version_id: i64) -> AppResult<()> {
+    if version_storage_type(db, version_id)? == "ssd" {
+        return Err(AppError::InvalidInput(
+            "SSD 仓库直接原地启动，无需缓存池操作".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// 点搬运前的即时判（纯读，不预留）。v2.1：源路径由锚点定位。
 #[tauri::command]
 pub async fn preflight_transfer(
     state: State<'_, AppState>,
     version_id: i64,
 ) -> AppResult<TransferPreflight> {
+    ensure_cache_ops_allowed(&state.db, version_id)?;
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let version_root = anchor::resolve_version_root(&db, version_id)?;
@@ -2551,6 +2590,7 @@ pub async fn preflight_transfer(
 
 #[tauri::command]
 pub async fn start_transfer(state: State<'_, AppState>, version_id: i64) -> AppResult<i64> {
+    ensure_cache_ops_allowed(&state.db, version_id)?;
     let engine = state.transfer.clone();
     tauri::async_runtime::spawn_blocking(move || transfer::start_transfer(&engine, version_id))
         .await
@@ -2611,6 +2651,7 @@ pub async fn retry_transfer(state: State<'_, AppState>, task_id: i64) -> AppResu
 /// 本命令保留给无变更组需求的强制清理，前端不再默认调用。
 #[tauri::command]
 pub fn remove_cache(app: AppHandle, state: State<'_, AppState>, version_id: i64) -> AppResult<()> {
+    ensure_cache_ops_allowed(&state.db, version_id)?;
     cache::remove_cache(&state.db, version_id)?;
     let _ = app.emit("transfer://state", Option::<TransferTaskView>::None);
     Ok(())
@@ -2623,6 +2664,8 @@ pub fn remove_cache(app: AppHandle, state: State<'_, AppState>, version_id: i64)
 /// 启动回写流程：建 writeback 任务 → 调度器执行检测 → 停在 `waiting_confirm`
 #[tauri::command]
 pub fn start_writeback(state: State<'_, AppState>, version_id: i64) -> AppResult<i64> {
+    // v0.7.0：SSD 仓库没有缓存副本，移出缓存 / 回写均不适用
+    ensure_cache_ops_allowed(&state.db, version_id)?;
     // v0.5.0：游玩中（starting / playing）不允移出缓存，避免边玩边删缓存或触发回写
     state.play.ensure_cache_removable(version_id)?;
     transfer::start_writeback(&state.transfer, version_id)
@@ -2770,19 +2813,121 @@ pub fn get_version_states(
 }
 
 // ---------------------------------------------------------------------------
-// 启动（v2）
+// 启动（v2 / v0.7.0）
 // ---------------------------------------------------------------------------
 
-/// 启动当前版本的启动项。启动项可以是 `.exe` / `.bat` / `.cmd`（扫描或手动指定），
-/// 也可以是手动指定的非常规文件（由系统默认程序打开）。见下方按扩展名分派。
-#[tauri::command]
-pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
-    let db = &state.db;
-    let version_id = selected_version_id(db, game_id)?.ok_or(AppError::LaunchNoExecutable)?;
-    // v0.5.0：同一版本处于 starting / playing 时拦截重复启动
-    state.play.ensure_launchable(version_id)?;
+/// 启动解析所需的版本 + 仓库元信息（v0.7.0：按仓库 `storage_type` 分流 HDD / SSD）
+#[derive(Debug, Clone)]
+pub(crate) struct LaunchMeta {
+    pub game_type: String,
+    pub version_status: String,
+    pub version_rel: String,
+    pub repository_id: i64,
+    /// `hdd`（缓存池搬运后启动）或 `ssd`（仓库内原地直玩）
+    pub storage_type: String,
+    pub is_offline: bool,
+}
 
-    let exe_rel: Option<String> = db.with(|conn| {
+/// 启动目标：版本层根（游玩进程判活前缀）与启动项绝对路径
+#[derive(Debug, Clone)]
+pub(crate) struct LaunchTarget {
+    pub version_root: PathBuf,
+    pub exe_abs: PathBuf,
+}
+
+fn load_launch_meta(conn: &Connection, version_id: i64) -> AppResult<LaunchMeta> {
+    conn.query_row(
+        "SELECT v.game_type, v.status, v.relative_path, g.repository_id, r.storage_type, r.is_offline
+         FROM game_versions v
+         JOIN games g ON g.id = v.game_id
+         JOIN repositories r ON r.id = g.repository_id
+         WHERE v.id=?1",
+        params![version_id],
+        |r| {
+            Ok(LaunchMeta {
+                game_type: r.get(0)?,
+                version_status: r.get(1)?,
+                version_rel: r.get(2)?,
+                repository_id: r.get(3)?,
+                storage_type: r.get(4)?,
+                is_offline: r.get::<_, i64>(5)? != 0,
+            })
+        },
+    )
+    .optional()?
+    .ok_or(AppError::VersionNotFound(version_id))
+}
+
+/// 启动前置拦截：压缩包形态一律「未就绪」（HDD / SSD 同口径）
+fn ensure_launchable_meta(meta: &LaunchMeta) -> AppResult<()> {
+    if meta.game_type == "archive" {
+        return Err(AppError::ArchiveUnsupported);
+    }
+    Ok(())
+}
+
+/// 启动项相对路径 → 版本层根下的绝对路径（`exe_rel` 已含版本相对路径前缀时先剥掉）
+fn exe_abs_of(version_root: &Path, version_rel: &str, exe_rel: &str) -> PathBuf {
+    let prefix = format!("{}/", version_rel.trim_end_matches('/'));
+    let suffix = exe_rel.strip_prefix(&prefix).unwrap_or(exe_rel);
+    version_root.join(suffix.replace('/', "\\"))
+}
+
+/// HDD 分支：按缓存池内 `cache_entries(status='ok')` 的落点拼启动项路径。
+///
+/// 行为与 v0.7.0 之前完全一致（未缓存时报「请先搬运」）。
+pub(crate) fn resolve_hdd_launch_target(
+    conn: &Connection,
+    version_id: i64,
+    exe_rel: &str,
+    pool: &Path,
+) -> AppResult<LaunchTarget> {
+    let meta = load_launch_meta(conn, version_id)?;
+    ensure_launchable_meta(&meta)?;
+    let dest_rel: Option<String> = conn
+        .query_row(
+            "SELECT dest_rel FROM cache_entries WHERE version_id=?1 AND status='ok'",
+            params![version_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let dest_rel =
+        dest_rel.ok_or_else(|| AppError::LaunchFailed("该版本尚未缓存，请先搬运".into()))?;
+    let version_root = cache::join_rel(pool, &dest_rel);
+    let exe_abs = exe_abs_of(&version_root, &meta.version_rel, exe_rel);
+    Ok(LaunchTarget {
+        version_root,
+        exe_abs,
+    })
+}
+
+/// SSD 分支：直接在仓库内原地解析启动项路径。
+///
+/// **严禁**在本分支查询 `cache_entries` 或调用 `cache::pool_root()`——纯 SSD 用户可以完全不配缓存池。
+/// `repo_root = None` 表示仓库离线 / 不可达。
+pub(crate) fn resolve_ssd_launch_target(
+    conn: &Connection,
+    version_id: i64,
+    exe_rel: &str,
+    repo_root: Option<&Path>,
+) -> AppResult<LaunchTarget> {
+    let meta = load_launch_meta(conn, version_id)?;
+    ensure_launchable_meta(&meta)?;
+    let root = repo_root.ok_or_else(|| AppError::LaunchFailed("仓库未连接".into()))?;
+    if meta.version_status != "ok" {
+        return Err(AppError::LaunchFailed("版本目录已缺失".into()));
+    }
+    let version_root = join_rel(root, &meta.version_rel);
+    let exe_abs = exe_abs_of(&version_root, &meta.version_rel, exe_rel);
+    Ok(LaunchTarget {
+        version_root,
+        exe_abs,
+    })
+}
+
+/// 当前版本的选中启动项（相对仓库根）
+fn selected_executable(db: &Db, version_id: i64) -> AppResult<String> {
+    db.with(|conn| {
         Ok(conn
             .query_row(
                 "SELECT relative_path FROM game_version_executables
@@ -2791,66 +2936,92 @@ pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
                 |r| r.get(0),
             )
             .optional()?)
-    })?;
-    let exe_rel = exe_rel.ok_or(AppError::LaunchNoExecutable)?;
+    })?
+    .ok_or(AppError::LaunchNoExecutable)
+}
 
-    let mapped: Option<(String, String)> = db.with(|conn| {
-        Ok(conn
-            .query_row(
-                "SELECT v.relative_path, c.dest_rel FROM game_versions v
-                 JOIN cache_entries c ON c.version_id = v.id
-                 WHERE v.id=?1 AND c.status='ok'",
-                params![version_id],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-            )
-            .optional()?)
-    })?;
-    let (version_rel, dest_rel) =
-        mapped.ok_or_else(|| AppError::LaunchFailed("该版本尚未缓存，请先搬运".into()))?;
-
-    let pool = cache::pool_root(db)?;
-    let prefix = format!("{}/", version_rel.trim_end_matches('/'));
-    let suffix = exe_rel.strip_prefix(&prefix).unwrap_or(&exe_rel);
-    let exe_abs = cache::join_rel(&pool, &dest_rel).join(suffix.replace('/', "\\"));
-
-    let abs_str = exe_abs.to_string_lossy().to_string();
-    if abs_str.chars().count() > 260 {
-        return Err(AppError::LaunchFailed(
-            "启动项路径超过系统 260 字符限制，游戏可能无法启动".into(),
-        ));
-    }
-    if !exe_abs.exists() {
-        return Err(AppError::LaunchFailed(
-            "启动项文件不存在，缓存可能已被清理".into(),
-        ));
-    }
-
+/// 按扩展名分派启动方式：`.exe` 直接执行；`.bat` / `.cmd` 走 `cmd /C`；其余交给系统默认程序。
+fn spawn_launch_item(exe_abs: &Path, abs_str: &str) -> AppResult<()> {
     let ext = exe_abs
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    // v0.5.0：版本缓存目录 = 进程判活的前缀基准（小写 + 尾部 `\`，在监控器里规范化）
-    let version_root = cache::join_rel(&pool, &dest_rel);
-    let dir = exe_abs.parent().map(|p| p.to_path_buf()).unwrap_or(pool);
-
+    let dir = exe_abs
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
     // 0.3.0：按扩展名分派启动方式
     // - .exe            直接执行（工作目录 = 启动项所在目录）
     // - .bat / .cmd     走 cmd /C，照常弹控制台窗口（不隐藏）
     // - 其余（.lnk/.html/.jar/.swf…）交给系统默认程序，等同双击
     let spawned = match ext.as_str() {
-        "exe" => std::process::Command::new(&exe_abs)
+        "exe" => std::process::Command::new(exe_abs)
             .current_dir(&dir)
             .spawn(),
         "bat" | "cmd" => std::process::Command::new("cmd")
             .arg("/C")
-            .arg(&abs_str)
+            .arg(abs_str)
             .current_dir(&dir)
             .spawn(),
-        _ => std::process::Command::new("explorer").arg(&abs_str).spawn(),
+        _ => std::process::Command::new("explorer").arg(abs_str).spawn(),
     };
     spawned.map_err(|e| AppError::LaunchFailed(e.to_string()))?;
+    Ok(())
+}
+
+/// 启动当前版本的启动项。启动项可以是 `.exe` / `.bat` / `.cmd`（扫描或手动指定），
+/// 也可以是手动指定的非常规文件（由系统默认程序打开）。见 `spawn_launch_item` 的分派。
+///
+/// v0.7.0：按所属仓库 `storage_type` 分流——
+/// - `hdd`：从缓存池 `cache_entries(status='ok')` 落点启动（先搬运后游玩）；
+/// - `ssd`：直接在仓库内原地启动，全程不读缓存池配置。
+#[tauri::command]
+pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
+    let db = &state.db;
+    let version_id = selected_version_id(db, game_id)?.ok_or(AppError::LaunchNoExecutable)?;
+    // v0.5.0：同一版本处于 starting / playing 时拦截重复启动
+    state.play.ensure_launchable(version_id)?;
+
+    let exe_rel = selected_executable(db, version_id)?;
+    let meta = db.with(|conn| load_launch_meta(conn, version_id))?;
+    ensure_launchable_meta(&meta)?;
+
+    let is_ssd = meta.storage_type == "ssd";
+    let target = if is_ssd {
+        // 只读内存态 is_offline；离线时不再探测，直接报「仓库未连接」
+        let repo_root = if meta.is_offline {
+            None
+        } else {
+            match resolve_repository(db, meta.repository_id) {
+                Ok(root) => Some(PathBuf::from(root)),
+                Err(AppError::RepositoryUnreachable) => None,
+                Err(err) => return Err(err),
+            }
+        };
+        db.with(|conn| resolve_ssd_launch_target(conn, version_id, &exe_rel, repo_root.as_deref()))?
+    } else {
+        let pool = cache::pool_root(db)?;
+        db.with(|conn| resolve_hdd_launch_target(conn, version_id, &exe_rel, &pool))?
+    };
+
+    let abs_str = target.exe_abs.to_string_lossy().to_string();
+    if abs_str.chars().count() > 260 {
+        return Err(AppError::LaunchFailed(
+            "启动项路径超过系统 260 字符限制，游戏可能无法启动".into(),
+        ));
+    }
+    if !target.exe_abs.exists() {
+        return Err(AppError::LaunchFailed(if is_ssd {
+            "启动项文件不存在，请检查仓库内文件是否完整".into()
+        } else {
+            "启动项文件不存在，缓存可能已被清理".into()
+        }));
+    }
+
+    spawn_launch_item(&target.exe_abs, &abs_str)?;
     // 拉起成功 → 注册游玩会话（starting 态，前端按钮立刻变「启动中...」）
-    state.play.start(version_id, &version_root);
+    // SSD 用仓库内版本层根，HDD 用缓存池版本层根：两者都是进程判活的前缀基准
+    state.play.start(version_id, &target.version_root);
     Ok(())
 }
 
@@ -4076,6 +4247,489 @@ mod tests {
             Ok(c.query_row(&sql, params![game_id], map_game_row)?)
         })
         .expect("query game row")
+    }
+
+    // ---- v0.7.0 夹具：按仓库存储类型 / 缓存池目录搭建可测场景 ----
+
+    /// 共享 `Arc<Db>`（`PlayMonitor` 需要持有同一份库），返回 `(db, 临时目录)`
+    fn temp_db_shared(tag: &str) -> (Arc<Db>, PathBuf) {
+        let (db, dir) = temp_db(tag);
+        (Arc::new(db), dir)
+    }
+
+    /// 建一个仓库（可指定 `storage_type` 与盘符定位项），返回 `repository_id`
+    fn seed_repository(db: &Db, storage_type: &str, drive_path: &str) -> i64 {
+        db.with(|c| -> AppResult<i64> {
+            c.execute(
+                "INSERT INTO repositories(name, relative_root, created_at, storage_type, is_offline)
+                 VALUES('r', 'Game', 'now', ?1, 0)",
+                params![storage_type],
+            )?;
+            let repo_id = c.last_insert_rowid();
+            c.execute(
+                "INSERT INTO repository_locators(repository_id, kind, path_template)
+                 VALUES(?1, 'drive', ?2)",
+                params![repo_id, drive_path],
+            )?;
+            Ok(repo_id)
+        })
+        .expect("seed repository")
+    }
+
+    /// 在指定仓库下建「档案 + 版本 + 选中启动项」，返回 `(game_id, version_id)`
+    fn seed_game_in_repo(
+        db: &Db,
+        repo_id: i64,
+        game_rel: &str,
+        version_rel: &str,
+        game_type: &str,
+        version_status: &str,
+    ) -> (i64, i64) {
+        db.with(|c| -> AppResult<(i64, i64)> {
+            c.execute(
+                "INSERT INTO games(repository_id, relative_path, layout, display_name, created_at, updated_at)
+                 VALUES(?1, ?2, 'standard', '示例档案', 'now', 'now')",
+                params![repo_id, game_rel],
+            )?;
+            let game_id = c.last_insert_rowid();
+            let version_id = insert_version_row(c, game_id, version_rel, game_type, version_status)?;
+            c.execute(
+                "UPDATE games SET selected_version_id=?1 WHERE id=?2",
+                params![version_id, game_id],
+            )?;
+            c.execute(
+                "INSERT INTO game_version_executables(
+                    version_id, relative_path, file_name, size_bytes, is_selected, source, created_at)
+                 VALUES(?1, ?2, ?3, 0, 1, 'scan', 'now')",
+                params![version_id, format!("{version_rel}/game.exe"), "game.exe"],
+            )?;
+            Ok((game_id, version_id))
+        })
+        .expect("seed game in repo")
+    }
+
+    /// 往已有档案下再塞一个版本（返回 `version_id`）
+    fn seed_version(db: &Db, game_id: i64, version_rel: &str, version_status: &str) -> i64 {
+        db.with(|c| insert_version_row(c, game_id, version_rel, "folder", version_status))
+            .expect("seed version")
+    }
+
+    fn insert_version_row(
+        c: &Connection,
+        game_id: i64,
+        version_rel: &str,
+        game_type: &str,
+        version_status: &str,
+    ) -> AppResult<i64> {
+        c.execute(
+            "INSERT INTO game_versions(
+                game_id, relative_path, version_label, display_name, game_type, status,
+                created_at, updated_at)
+             VALUES(?1, ?2, 'v1', 'v1', ?3, ?4, 'now', 'now')",
+            params![game_id, version_rel, game_type, version_status],
+        )?;
+        Ok(c.last_insert_rowid())
+    }
+
+    /// 插一条活跃搬运任务（用于「在途任务」拦截口径）
+    fn insert_active_task(db: &Db, repo_id: i64, game_id: i64, version_id: i64, status: &str) {
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "INSERT INTO transfer_tasks(repository_id, game_id, version_id, repo_no, source_rel,
+                    dest_rel, total_bytes, total_files, concurrency, direction, stage, status,
+                    created_at, updated_at)
+                 VALUES(?1,?2,?3,'R01','GameA/v1','R01/GameA/v1',1,1,4,'pull',NULL,?4,'now','now')",
+                params![repo_id, game_id, version_id, status],
+            )?;
+            Ok(())
+        })
+        .expect("insert active task");
+    }
+
+    /// 在缓存池里造出该版本的目录与文件（模拟已缓存落盘）
+    fn write_pool_copy(pool: &Path, dest_rel: &str) {
+        let dir = cache::join_rel(pool, dest_rel);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("game.exe"), b"pool").unwrap();
+    }
+
+    // ---- v0.7.0：SSD 仓库原地启动（无缓存池） ----
+
+    #[test]
+    fn ssd_launch_target_resolves_without_cache_pool() {
+        let (db, dir) = temp_db("ssd_launch");
+        let repo_root = dir.join("repo");
+        let version_dir = repo_root.join("GameA").join("v1");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(version_dir.join("game.exe"), b"src").unwrap();
+
+        let repo_id = seed_repository(&db, "ssd", &repo_root.to_string_lossy());
+        let (_game_id, version_id) =
+            seed_game_in_repo(&db, repo_id, "GameA", "GameA/v1", "folder", "ok");
+
+        // 纯 SSD：库里完全没有缓存池配置，且相关读取不报错
+        assert!(cache::load_config(&db).unwrap().root.is_none());
+        assert!(matches!(
+            cache::pool_root(&db),
+            Err(AppError::CacheNotConfigured)
+        ));
+        assert!(cache::usage(&db).is_ok(), "无缓存池时容量读取不得报错");
+        assert!(
+            cache::reconcile(&db).is_ok(),
+            "无缓存池时启动对账不得报错"
+        );
+
+        let target = db
+            .with(|conn| {
+                resolve_ssd_launch_target(
+                    conn,
+                    version_id,
+                    "GameA/v1/game.exe",
+                    Some(repo_root.as_path()),
+                )
+            })
+            .expect("SSD 原地解析不得依赖缓存池");
+        assert_eq!(target.version_root, version_dir);
+        assert_eq!(target.exe_abs, version_dir.join("game.exe"));
+        assert!(target.exe_abs.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ssd_launch_rejects_offline_missing_and_archive() {
+        let (db, dir) = temp_db("ssd_guard");
+        let repo_root = dir.join("repo");
+        std::fs::create_dir_all(&repo_root).unwrap();
+        let repo_id = seed_repository(&db, "ssd", &repo_root.to_string_lossy());
+
+        let (_g1, vid_ok) = seed_game_in_repo(&db, repo_id, "GameA", "GameA/v1", "folder", "ok");
+        let (_g2, vid_missing) =
+            seed_game_in_repo(&db, repo_id, "GameB", "GameB/v1", "folder", "missing");
+        let (_g3, vid_archive) =
+            seed_game_in_repo(&db, repo_id, "GameC", "GameC/v1", "archive", "ok");
+
+        // 仓库离线 / 不可达 → 仓库未连接
+        let err = db
+            .with(|conn| resolve_ssd_launch_target(conn, vid_ok, "GameA/v1/game.exe", None))
+            .unwrap_err();
+        assert!(
+            matches!(err, AppError::LaunchFailed(ref m) if m == "仓库未连接"),
+            "离线应报「仓库未连接」，实际: {err}"
+        );
+
+        // 版本目录缺失 → 版本目录已缺失
+        let err = db
+            .with(|conn| {
+                resolve_ssd_launch_target(
+                    conn,
+                    vid_missing,
+                    "GameB/v1/game.exe",
+                    Some(repo_root.as_path()),
+                )
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, AppError::LaunchFailed(ref m) if m == "版本目录已缺失"),
+            "缺失版本应报「版本目录已缺失」，实际: {err}"
+        );
+
+        // 压缩包形态 → 未就绪
+        let err = db
+            .with(|conn| {
+                resolve_ssd_launch_target(
+                    conn,
+                    vid_archive,
+                    "GameC/v1/game.exe",
+                    Some(repo_root.as_path()),
+                )
+            })
+            .unwrap_err();
+        assert!(matches!(err, AppError::ArchiveUnsupported));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hdd_launch_target_requires_cached_entry() {
+        let (db, dir) = temp_db("hdd_launch");
+        let repo_root = dir.join("repo");
+        std::fs::create_dir_all(&repo_root).unwrap();
+        let pool = dir.join("pool");
+        std::fs::create_dir_all(&pool).unwrap();
+        let repo_id = seed_repository(&db, "hdd", &repo_root.to_string_lossy());
+        let (game_id, version_id) =
+            seed_game_in_repo(&db, repo_id, "GameA", "GameA/v1", "folder", "ok");
+
+        // 未缓存 → 保持既有「请先搬运」提示
+        let err = db
+            .with(|conn| resolve_hdd_launch_target(conn, version_id, "GameA/v1/game.exe", &pool))
+            .unwrap_err();
+        assert!(
+            matches!(err, AppError::LaunchFailed(ref m) if m == "该版本尚未缓存，请先搬运"),
+            "未缓存提示应保持原样，实际: {err}"
+        );
+
+        // 已缓存 → 从池内落点解析
+        let dest_rel = "R01/GameA/v1";
+        insert_cache(&db, repo_id, game_id, version_id, dest_rel, "ok");
+        write_pool_copy(&pool, dest_rel);
+        let target = db
+            .with(|conn| resolve_hdd_launch_target(conn, version_id, "GameA/v1/game.exe", &pool))
+            .unwrap();
+        assert_eq!(target.version_root, cache::join_rel(&pool, dest_rel));
+        assert_eq!(
+            target.exe_abs,
+            cache::join_rel(&pool, dest_rel).join("game.exe")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ssd_scan_archive_and_anchor_work_without_cache_pool() {
+        // v0.7.0 步骤 3：纯 SSD 无缓存池时，扫描 → 建档 → 锚点写入 → 列表读取全链路可用
+        let (db, dir) = temp_db("ssd_scan");
+        let repo_root = dir.join("repo");
+        let game_dir = repo_root.join("G001");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::write(game_dir.join("game.exe"), b"x").unwrap();
+
+        assert!(
+            cache::load_config(&db).unwrap().root.is_none(),
+            "本用例不得配置缓存池"
+        );
+        let repo_id = seed_repository(&db, "ssd", &repo_root.to_string_lossy());
+
+        let cfg = ScanConfig::default();
+        let ctl = ScanControl::new();
+        let report = scanner::scan_repository(&repo_root, &cfg, &ctl, 0, |_| {}).report;
+        assert_eq!(report.games.len(), 1);
+        store::apply_report(&db, repo_id, &report.games, true).expect("建档不得依赖缓存池");
+        let anchor_report =
+            anchor::sync_repository(&db, &repo_root, repo_id).expect("锚点同步不得依赖缓存池");
+        assert_eq!(anchor_report.failed, 0);
+
+        // 锚点目录已落盘（SakuAlter/.SakuAnchor.json）
+        assert!(
+            anchor::anchor_path(&game_dir).exists(),
+            "纯 SSD 扫描后应写入 .SakuAnchor.json"
+        );
+
+        // 档案列表读取（GAME_ROW_SQL 不涉及缓存池）且能读到仓库类型
+        let games: Vec<GameRow> = db
+            .with(|conn| {
+                let sql = format!("{GAME_ROW_SQL} WHERE g.status='ok'");
+                let mut stmt = conn.prepare(&sql)?;
+                let rows: Vec<GameRow> = stmt
+                    .query_map([], map_game_row)?
+                    .filter_map(|r| r.ok())
+                    .collect();
+                Ok(rows)
+            })
+            .unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].repo_storage_type, "ssd");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- v0.7.0：SSD 仓库的缓存池操作防御 ----
+
+    #[test]
+    fn cache_ops_rejected_for_ssd_repository() {
+        let (db, dir) = temp_db("ssd_cacheops");
+        let repo_ssd = seed_repository(&db, "ssd", r"Q:\not-exists\ssd");
+        let (_g1, ssd_vid) = seed_game_in_repo(&db, repo_ssd, "GameA", "GameA/v1", "folder", "ok");
+        let repo_hdd = seed_repository(&db, "hdd", r"Q:\not-exists\hdd");
+        let (_g2, hdd_vid) = seed_game_in_repo(&db, repo_hdd, "GameB", "GameB/v1", "folder", "ok");
+
+        // VersionMeta 同步读取仓库类型
+        assert_eq!(
+            cache::load_version_meta(&db, ssd_vid).unwrap().storage_type,
+            "ssd"
+        );
+        assert_eq!(
+            cache::load_version_meta(&db, hdd_vid).unwrap().storage_type,
+            "hdd"
+        );
+
+        assert!(
+            ensure_cache_ops_allowed(&db, hdd_vid).is_ok(),
+            "HDD 仓库照常允许"
+        );
+        let err = ensure_cache_ops_allowed(&db, ssd_vid).unwrap_err();
+        assert!(
+            matches!(err, AppError::InvalidInput(ref m) if m == "SSD 仓库直接原地启动，无需缓存池操作"),
+            "SSD 仓库应拒绝缓存池操作，实际: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- v0.7.0：仓库类型切换硬约束 ----
+
+    #[test]
+    fn storage_type_switch_blocked_by_cache_task_or_play() {
+        let (db, dir) = temp_db("switch_guard");
+        let repo_id = seed_repository(&db, "hdd", r"Q:\not-exists\repo");
+        let (game_id, version_id) =
+            seed_game_in_repo(&db, repo_id, "GameA", "GameA/v1", "folder", "ok");
+
+        // 干净仓库 → 允许切换
+        assert!(ensure_storage_type_switchable(&db, repo_id, |_| false).is_ok());
+
+        // 存在已缓存版本 → 拒绝
+        insert_cache(&db, repo_id, game_id, version_id, "R01/GameA/v1", "ok");
+        let err = ensure_storage_type_switchable(&db, repo_id, |_| false).unwrap_err();
+        assert!(
+            matches!(err, AppError::InvalidInput(ref m) if m.contains("已缓存版本")),
+            "已缓存版本应拒绝切换，实际: {err}"
+        );
+        db.with(|c| {
+            c.execute("DELETE FROM cache_entries", [])?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 存在在途任务 → 拒绝
+        insert_active_task(&db, repo_id, game_id, version_id, "queued");
+        let err = ensure_storage_type_switchable(&db, repo_id, |_| false).unwrap_err();
+        assert!(
+            matches!(err, AppError::InvalidInput(ref m) if m.contains("进行中的任务")),
+            "在途任务应拒绝切换，实际: {err}"
+        );
+        db.with(|c| {
+            c.execute("DELETE FROM transfer_tasks", [])?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 运行中游戏 → 拒绝（回调注入判活）
+        let err =
+            ensure_storage_type_switchable(&db, repo_id, |vid| vid == version_id).unwrap_err();
+        assert!(
+            matches!(err, AppError::InvalidInput(ref m) if m.contains("运行中的游戏")),
+            "运行中游戏应拒绝切换，实际: {err}"
+        );
+        assert!(ensure_storage_type_switchable(&db, repo_id, |_| false).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- v0.7.0：删档 / 删版本的缓存联动与拦截 ----
+
+    #[test]
+    fn delete_version_cleans_pool_copy_and_keeps_source() {
+        let (db, dir) = temp_db_shared("del_version_cache");
+        let play = PlayMonitor::new(Arc::clone(&db));
+        let repo_root = dir.join("repo");
+        let source_dir = repo_root.join("GameA").join("v1");
+        std::fs::create_dir_all(source_dir.join("SakuAlter")).unwrap();
+        std::fs::write(source_dir.join("game.exe"), b"src").unwrap();
+        std::fs::write(source_dir.join("SakuAlter").join("anchor.json"), b"{}").unwrap();
+
+        let repo_id = seed_repository(&db, "hdd", &repo_root.to_string_lossy());
+        let (game_id, version_id) =
+            seed_game_in_repo(&db, repo_id, "GameA", "GameA/v1", "folder", "ok");
+
+        let pool = dir.join("pool");
+        std::fs::create_dir_all(&pool).unwrap();
+        db.set_setting("cache_pool_root", &pool.to_string_lossy())
+            .unwrap();
+        let dest_rel = "R01/GameA/v1";
+        insert_cache(&db, repo_id, game_id, version_id, dest_rel, "ok");
+        write_pool_copy(&pool, dest_rel);
+
+        delete_version_impl(&db, &play, version_id).expect("删版本应成功");
+
+        assert!(
+            !cache::join_rel(&pool, dest_rel).exists(),
+            "缓存池内副本应被联动清理"
+        );
+        assert!(source_dir.join("game.exe").exists(), "源文件不得被删除");
+        assert!(
+            source_dir.join("SakuAlter").join("anchor.json").exists(),
+            "SakuAlter 不得被删除"
+        );
+        let left: i64 = db
+            .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM game_versions", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(left, 0, "版本行应被删除");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_game_cleans_all_pool_copies_and_keeps_sources() {
+        let (db, dir) = temp_db_shared("del_game_cache");
+        let play = PlayMonitor::new(Arc::clone(&db));
+        let repo_root = dir.join("repo");
+        let v1_dir = repo_root.join("GameA").join("v1");
+        let v2_dir = repo_root.join("GameA").join("v2");
+        for d in [&v1_dir, &v2_dir] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("game.exe"), b"src").unwrap();
+        }
+
+        let repo_id = seed_repository(&db, "hdd", &repo_root.to_string_lossy());
+        let (game_id, version1) =
+            seed_game_in_repo(&db, repo_id, "GameA", "GameA/v1", "folder", "ok");
+        let version2 = seed_version(&db, game_id, "GameA/v2", "ok");
+
+        let pool = dir.join("pool");
+        std::fs::create_dir_all(&pool).unwrap();
+        db.set_setting("cache_pool_root", &pool.to_string_lossy())
+            .unwrap();
+        insert_cache(&db, repo_id, game_id, version1, "R01/GameA/v1", "ok");
+        insert_cache(&db, repo_id, game_id, version2, "R01/GameA/v2", "ok");
+        write_pool_copy(&pool, "R01/GameA/v1");
+        write_pool_copy(&pool, "R01/GameA/v2");
+
+        delete_game_impl(&db, &play, game_id).expect("删档案应成功");
+
+        assert!(!cache::join_rel(&pool, "R01/GameA/v1").exists());
+        assert!(!cache::join_rel(&pool, "R01/GameA/v2").exists());
+        assert!(v1_dir.join("game.exe").exists(), "源文件不得被删除");
+        assert!(v2_dir.join("game.exe").exists(), "源文件不得被删除");
+        let left: i64 = db
+            .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM games", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(left, 0, "档案行应被删除");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_blocked_while_playing_or_task_active() {
+        let (db, dir) = temp_db_shared("del_block");
+        let play = PlayMonitor::new(Arc::clone(&db));
+        let repo_root = dir.join("repo");
+        std::fs::create_dir_all(&repo_root).unwrap();
+        let repo_id = seed_repository(&db, "hdd", &repo_root.to_string_lossy());
+        let (game_id, playing_vid) =
+            seed_game_in_repo(&db, repo_id, "GameA", "GameA/v1", "folder", "ok");
+        let task_vid = seed_version(&db, game_id, "GameA/v2", "ok");
+
+        // 运行中 → 删版本 / 删档案都拒绝
+        play.start(playing_vid, &repo_root);
+        let err = delete_version_impl(&db, &play, playing_vid).unwrap_err();
+        assert!(
+            matches!(err, AppError::InvalidInput(ref m) if m.contains("正在运行")),
+            "运行中应拒绝删版本，实际: {err}"
+        );
+        let err = delete_game_impl(&db, &play, game_id).unwrap_err();
+        assert!(
+            matches!(err, AppError::InvalidInput(ref m) if m.contains("正在运行")),
+            "运行中应拒绝删档案，实际: {err}"
+        );
+
+        // 在途任务 → 删版本拒绝（另起一个未在玩版本的 queued 任务）
+        insert_active_task(&db, repo_id, game_id, task_vid, "queued");
+        let err = delete_version_impl(&db, &play, task_vid).unwrap_err();
+        assert!(
+            matches!(err, AppError::InvalidInput(ref m) if m.contains("正在运行")),
+            "在途任务应拒绝删版本，实际: {err}"
+        );
+
+        // 数据未被删除
+        let versions: i64 = db
+            .with(|c| Ok(c.query_row("SELECT COUNT(*) FROM game_versions", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(versions, 2, "被拦截时不得删除任何版本");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ---- parse_release_year ----

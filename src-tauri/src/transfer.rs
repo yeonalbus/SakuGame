@@ -96,6 +96,12 @@ pub fn start_transfer(engine: &TransferEngine, version_id: i64) -> AppResult<i64
     let db = &engine.db;
     let meta = cache::load_version_meta(db, version_id)?;
 
+    // v0.7.0：SSD 仓库原地直玩，严禁走缓存池搬运（commands 层已拦，这里兜底）
+    if meta.storage_type == "ssd" {
+        return Err(AppError::InvalidInput(
+            "SSD 仓库直接原地启动，无需缓存池操作".into(),
+        ));
+    }
     if meta.version_status != "ok" {
         return Err(AppError::InvalidInput("该版本已缺失，请重新扫描".into()));
     }
@@ -972,6 +978,12 @@ pub fn list_tasks(db: &Db) -> AppResult<Vec<TransferTaskView>> {
 pub fn start_writeback(engine: &TransferEngine, version_id: i64) -> AppResult<i64> {
     let db = &engine.db;
     let meta = cache::load_version_meta(db, version_id)?;
+    // v0.7.0：SSD 仓库没有缓存副本可回写（commands 层已拦，这里兜底）
+    if meta.storage_type == "ssd" {
+        return Err(AppError::InvalidInput(
+            "SSD 仓库直接原地启动，无需缓存池操作".into(),
+        ));
+    }
     if meta.game_type == "archive" {
         return Err(AppError::ArchiveUnsupported);
     }
@@ -1273,6 +1285,31 @@ mod tests {
 
         assert_eq!(task_status(&engine, task_id), "error");
         assert!(pool.join("R01/G001/Ver1").exists(), "已有目标目录不得被删");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// v0.7.0：SSD 仓库直接拒绝搬运 / 回写（commands 层已拦，这里是兜底）
+    #[test]
+    fn ssd_repository_rejected_by_transfer_entrypoints() {
+        let (base, _pool, engine, _task_id) = setup("ssd_guard");
+        engine
+            .db
+            .with(|conn| {
+                conn.execute("UPDATE repositories SET storage_type='ssd' WHERE id=1", [])?;
+                Ok(())
+            })
+            .unwrap();
+
+        let err = start_transfer(&engine, 1).unwrap_err();
+        assert!(
+            matches!(err, AppError::InvalidInput(ref m) if m == "SSD 仓库直接原地启动，无需缓存池操作"),
+            "搬运入口应拒绝 SSD 仓库，实际: {err}"
+        );
+        let err = start_writeback(&engine, 1).unwrap_err();
+        assert!(
+            matches!(err, AppError::InvalidInput(ref m) if m == "SSD 仓库直接原地启动，无需缓存池操作"),
+            "回写入口应拒绝 SSD 仓库，实际: {err}"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }

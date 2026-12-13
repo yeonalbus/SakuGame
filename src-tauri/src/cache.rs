@@ -203,6 +203,8 @@ pub struct VersionMeta {
     pub version_label: String,
     /// 缓存池槽位号（repositories.cache_slot）
     pub repo_slot: i64,
+    /// v0.7.0：所属仓库存储类型（`hdd` / `ssd`）；`ssd` 一律拒绝缓存池操作
+    pub storage_type: String,
 }
 
 pub fn load_version_meta(db: &Db, version_id: i64) -> AppResult<VersionMeta> {
@@ -210,7 +212,7 @@ pub fn load_version_meta(db: &Db, version_id: i64) -> AppResult<VersionMeta> {
         conn.query_row(
             "SELECT g.id, g.repository_id, g.relative_path, v.relative_path, v.game_type,
                     g.layout, v.status, g.display_name, v.version_label,
-                    COALESCE(r.cache_slot, r.id)
+                    COALESCE(r.cache_slot, r.id), r.storage_type
              FROM game_versions v
              JOIN games g ON g.id = v.game_id
              JOIN repositories r ON r.id = g.repository_id
@@ -228,6 +230,7 @@ pub fn load_version_meta(db: &Db, version_id: i64) -> AppResult<VersionMeta> {
                     game_name: r.get(7)?,
                     version_label: r.get(8)?,
                     repo_slot: r.get(9)?,
+                    storage_type: r.get(10)?,
                 })
             },
         )
@@ -610,6 +613,7 @@ mod tests {
             game_name: "game".into(),
             version_label: "St234567".into(),
             repo_slot: 7,
+            storage_type: "hdd".into(),
         };
         assert_eq!(dest_rel(&meta), "R07/St234567/SakuCompact");
     }
@@ -627,7 +631,48 @@ mod tests {
             game_name: "G123456".into(),
             version_label: "GV1".into(),
             repo_slot: 3,
+            storage_type: "hdd".into(),
         };
         assert_eq!(dest_rel(&meta), "R03/G123456/GV1");
+    }
+
+    // ---- v0.7.0：仓库路径 ↔ 缓存池路径双向重叠校验 ----
+
+    #[test]
+    fn paths_overlap_same_and_case_insensitive() {
+        assert!(paths_overlap(Path::new(r"D:\Cache"), Path::new(r"D:\Cache")));
+        // Windows 下忽略大小写；非 Windows 走大小写敏感分支，避免测试假绿
+        assert_eq!(
+            paths_overlap(Path::new(r"d:\cache"), Path::new(r"D:\CACHE")),
+            cfg!(windows)
+        );
+    }
+
+    #[test]
+    fn paths_overlap_strips_extended_prefix_and_trailing_slash() {
+        assert!(paths_overlap(Path::new(r"\\?\D:\Cache\Pool"), Path::new(r"D:\Cache\Pool")));
+        assert!(paths_overlap(Path::new(r"D:\Cache\Pool\"), Path::new(r"D:\Cache\Pool")));
+        assert!(paths_overlap(Path::new("D:/Cache/Pool"), Path::new(r"D:\Cache\Pool")));
+        // UNC 扩展前缀
+        assert!(paths_overlap(
+            Path::new(r"\\?\UNC\srv\share\pool"),
+            Path::new(r"\\srv\share\pool")
+        ));
+    }
+
+    #[test]
+    fn paths_overlap_parent_and_child_both_ways() {
+        assert!(paths_overlap(Path::new(r"D:\Cache"), Path::new(r"D:\Cache\Pool")));
+        assert!(paths_overlap(Path::new(r"D:\Cache\Pool"), Path::new(r"D:\Cache")));
+        assert!(paths_overlap(Path::new(r"D:\Cache\a\b"), Path::new(r"D:\Cache")));
+        assert!(!paths_overlap(Path::new(r"D:\Cache"), Path::new(r"D:\Cache2")));
+    }
+
+    #[test]
+    fn paths_overlap_similar_prefix_is_not_parent() {
+        // 前缀字符串相似但不是父子目录
+        assert!(!paths_overlap(Path::new(r"D:\Game"), Path::new(r"D:\Games")));
+        assert!(!paths_overlap(Path::new(r"D:\Games"), Path::new(r"D:\Game")));
+        assert!(!paths_overlap(Path::new(r"D:\Game"), Path::new(r"D:\Game2\Pool")));
     }
 }
