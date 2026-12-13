@@ -54,6 +54,7 @@ impl Db {
         ensure_v10_columns(&conn)?;
         ensure_v12_columns(&conn)?;
         ensure_v13_columns(&conn)?;
+        ensure_v14_columns(&conn)?;
         if !table_has_column(&conn, "games", "missing_resolved")? {
             conn.execute(
                 "ALTER TABLE games ADD COLUMN missing_resolved INTEGER NOT NULL DEFAULT 0",
@@ -156,7 +157,8 @@ impl Db {
 /// v12（v0.5.0）：collections 追加 pinned（置顶）与 cover_path（自定义封面）。
 /// v13（v0.6.0 v2）：game_versions 追加 languages_json（版本语言多选）；
 ///     games 追加 user_notes_json（「我的随笔」分段手写内容）；settings 初始化 custom_languages。
-pub const SCHEMA_VERSION: i32 = 13;
+/// v14（v0.7.0）：repositories 追加 storage_type（'hdd'/'ssd'，默认 'hdd'）。
+pub const SCHEMA_VERSION: i32 = 14;
 
 /// 仓库根级目录排除名单默认值（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）
 pub const DEFAULT_ROOT_EXCLUDED_DIRS: &str = r##"["#recycle","@eaDir","#snapshot","$RECYCLE.BIN","System Volume Information","lost+found",".Trash*",".DS_Store"]"##;
@@ -184,7 +186,8 @@ CREATE TABLE IF NOT EXISTS repositories (
     created_at       TEXT    NOT NULL,
     last_scan_at     TEXT,
     is_offline       INTEGER NOT NULL DEFAULT 0,
-    cache_slot       INTEGER
+    cache_slot       INTEGER,
+    storage_type     TEXT    NOT NULL DEFAULT 'hdd' CHECK (storage_type IN ('hdd','ssd'))
 );
 
 -- 仓库定位项（D16：盘符 / IP / 主机名三定位项并存，按可达性探测）
@@ -617,6 +620,20 @@ fn ensure_v13_columns(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// v13 → v14 补列：`repositories.storage_type`（仓库存储类型，`hdd` / `ssd`，默认 `hdd`）。
+///
+/// 走列探测 + ALTER，新库老库共用一条幂等路径；老库升级后所有仓库默认按 `hdd` 处理，
+/// 与升级前行为一致（SQLite 的 ALTER 无法补 CHECK，取值校验由命令层兜住）。
+fn ensure_v14_columns(conn: &Connection) -> AppResult<()> {
+    if !table_has_column(conn, "repositories", "storage_type")? {
+        conn.execute(
+            "ALTER TABLE repositories ADD COLUMN storage_type TEXT NOT NULL DEFAULT 'hdd'",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 /// 给缺 UUID 的历史行补 UUID v4（v2.1 首次启动时一次性完成）
 fn backfill_v21_uuids(conn: &Connection) -> AppResult<()> {
     for (table, column) in [("games", "game_uuid"), ("game_versions", "version_uuid")] {
@@ -724,7 +741,7 @@ mod tests {
         let (db, dir) = temp_db("meta");
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("13")
+            Some("14")
         );
         db.with(|c| {
             assert!(table_has_column(c, "games", "missing_resolved")?);
@@ -795,7 +812,7 @@ mod tests {
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("13")
+            Some("14")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -875,7 +892,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("13")
+            Some("14")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -956,7 +973,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("13")
+            Some("14")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1181,11 +1198,11 @@ mod tests {
         })
         .unwrap();
 
-        // 二次打开：幂等，不重复建表，schema_version = 12
+        // 二次打开：幂等，不重复建表，schema_version 为当前版本
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("13")
+            Some("14")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1246,7 +1263,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("13")
+            Some("14")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1349,7 +1366,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("13")
+            Some("14")
         );
 
         // 二次打开：幂等，不重复迁移、不丢数据
@@ -1367,6 +1384,97 @@ mod tests {
         })
         .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v13 旧库（repositories 无 storage_type）
+    /// → v14 迁移：补列、历史行默认 `'hdd'`、业务字段零丢失、二次打开幂等；
+    /// 新库建表带 `CHECK (storage_type IN ('hdd','ssd'))`。
+    #[test]
+    fn migrate_v13_adds_repository_storage_type() {
+        let dir = std::env::temp_dir().join(format!("sakugame_db_v14_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v13.db");
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+                 CREATE TABLE repositories(id INTEGER PRIMARY KEY, name TEXT, share_name TEXT,
+                    relative_root TEXT, active_locator TEXT, created_at TEXT, last_scan_at TEXT,
+                    is_offline INTEGER NOT NULL DEFAULT 0, cache_slot INTEGER);
+                 INSERT INTO repositories(id,name,share_name,relative_root,created_at,cache_slot)
+                    VALUES(1,'旧仓库','资源盘','Game','x',3);",
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        db.with(|c| {
+            assert!(table_has_column(c, "repositories", "storage_type")?);
+            let (name, share, type_): (String, Option<String>, String) = c.query_row(
+                "SELECT name, share_name, storage_type FROM repositories WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(name, "旧仓库", "业务字段不得丢失");
+            assert_eq!(share.as_deref(), Some("资源盘"));
+            assert_eq!(type_, "hdd", "老库升级后默认按 hdd 处理");
+            let n: i64 = c.query_row("SELECT COUNT(*) FROM repositories", [], |r| r.get(0))?;
+            assert_eq!(n, 1, "既有行不得丢失");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            db.get_setting("schema_version").unwrap().as_deref(),
+            Some("14")
+        );
+
+        // 二次打开：列已存在，不重复 ALTER；已写入的类型原样保留
+        db.with(|c| {
+            c.execute(
+                "UPDATE repositories SET storage_type='ssd' WHERE id=1",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let db2 = Db::open(&path).unwrap();
+        db2.with(|c| {
+            let type_: String =
+                c.query_row("SELECT storage_type FROM repositories WHERE id=1", [], |r| {
+                    r.get(0)
+                })?;
+            assert_eq!(type_, "ssd");
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 新库：建表带 CHECK，非法取值被数据库拦下
+        let (fresh, fresh_dir) = temp_db("v14_check");
+        fresh
+            .with(|c| {
+                let bad = c.execute(
+                    "INSERT INTO repositories(name, relative_root, created_at, storage_type)
+                     VALUES('R','Game','x','raid')",
+                    [],
+                );
+                assert!(bad.is_err(), "storage_type 仅允许 hdd / ssd");
+                c.execute(
+                    "INSERT INTO repositories(name, relative_root, created_at, storage_type)
+                     VALUES('R','Game','x','ssd')",
+                    [],
+                )?;
+                let type_: String =
+                    c.query_row("SELECT storage_type FROM repositories WHERE name='R'", [], |r| {
+                        r.get(0)
+                    })?;
+                assert_eq!(type_, "ssd");
+                Ok(())
+            })
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&fresh_dir);
     }
 
     /// v1 旧库（games 无 layout 列）→ 清空重建

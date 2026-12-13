@@ -10,6 +10,7 @@ import type {
   CacheConfig,
   CacheUsage,
   CollectionRow,
+  DeleteCachePreview,
   ExeCandidate,
   GameDetail,
   GameMetadataPatch,
@@ -180,6 +181,12 @@ export const api = {
   launchGame: (gameId: number) => invoke<void>("launch_game", { gameId }),
   getRepositoryDeletePreview: (repositoryId: number) =>
     invoke<RepositoryDeletePreview>("get_repository_delete_preview", { repositoryId }),
+  /** v0.7.0：删档前的缓存联动预览（运行中 / 在途任务 / 待清理缓存） */
+  getGameDeletePreview: (gameId: number) =>
+    invoke<DeleteCachePreview>("get_game_delete_preview", { gameId }),
+  /** v0.7.0：删版本前的缓存联动预览 */
+  getVersionDeletePreview: (versionId: number) =>
+    invoke<DeleteCachePreview>("get_version_delete_preview", { versionId }),
 
   // ---- 在线元数据 & 网络（v0.3.0）----
   getNetworkConfig: () => invoke<NetworkConfig>("get_network_config"),

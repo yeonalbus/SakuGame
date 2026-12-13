@@ -472,6 +472,52 @@ pub fn join_rel(root: &Path, rel: &str) -> PathBuf {
     p
 }
 
+/// 比较用路径分量表：去 Windows 扩展长度前缀（`\\?\` / `\\?\UNC\`）、
+/// 统一分隔符为 `\`、去末尾斜杠、Windows 下忽略大小写，最后按 `\` 切分。
+///
+/// 按**分量**而不是字符串前缀比较，才能避免 `D:\Game` 被误判为 `D:\Games` 的父目录。
+fn path_components(path: &Path) -> Vec<String> {
+    let mut text = path.to_string_lossy().replace('/', "\\");
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        // `\\?\C:\x` → `C:\x`；`\\?\UNC\server\share` → `\\server\share`
+        text = match rest.strip_prefix("UNC\\") {
+            Some(unc) => format!(r"\\{unc}"),
+            None => rest.to_string(),
+        };
+    }
+    let trimmed = text.trim_end_matches('\\');
+    let text = if cfg!(windows) {
+        trimmed.to_lowercase()
+    } else {
+        trimmed.to_string()
+    };
+    text.split('\\')
+        .filter(|seg| !seg.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// 两个路径是否相同或互为父子目录（v0.7.0：仓库路径 ↔ 缓存池路径的双向冲突校验）。
+///
+/// 覆盖 `\\?\` 扩展前缀、`/` 与 `\` 混用、末尾斜杠、Windows 大小写差异；
+/// `D:\Game` 与 `D:\Games` 这类前缀相似但并非父子目录的路径返回 `false`。
+pub fn paths_overlap(a: &Path, b: &Path) -> bool {
+    let ca = path_components(a);
+    let cb = path_components(b);
+    if ca.is_empty() || cb.is_empty() {
+        return false;
+    }
+    let (shorter, longer) = if ca.len() <= cb.len() {
+        (&ca, &cb)
+    } else {
+        (&cb, &ca)
+    };
+    longer
+        .iter()
+        .zip(shorter.iter())
+        .all(|(outer, inner)| outer == inner)
+}
+
 /// 递归统计（字节, 文件数）。跳过失败项会掩盖问题，此处直接报错，由调用方决定提示。
 pub fn sum_tree(root: &Path) -> AppResult<(i64, i64)> {
     let mut bytes = 0i64;

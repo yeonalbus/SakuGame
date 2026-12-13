@@ -19,12 +19,12 @@ use crate::metadata;
 use crate::plugins;
 use crate::models::{
     AlterRef, AlterSummary, AppPathsInfo, BlocklistRow, CacheConfig, CacheUsage, CollectionRow,
-    ExecutableRow, ExeCandidate, GameDetail, GameMetadataPatch, GameRow, GameVersionRow, LocatorKind,
-    MetaImageKind, MetadataConflictChoice, MetadataCreators, MetadataDetailSection,
-    MetadataFetchOutcome, MetadataSearchItem, MissingGameRow, NetworkConfig, NewRepository,
-    RepositoryDeletePreview, RepositoryLocator, RepositoryRow, ScanPhase, ScanProgress, ScanScope,
-    ScanSummary, SearchHint, TransferPreflight, TransferTaskView, UnblockOutcome, VersionState,
-    VideoAvailability, WritebackCandidates,
+    DeleteCachePreview, ExecutableRow, ExeCandidate, GameDetail, GameMetadataPatch, GameRow,
+    GameVersionRow, LocatorKind, MetaImageKind, MetadataConflictChoice, MetadataCreators,
+    MetadataDetailSection, MetadataFetchOutcome, MetadataSearchItem, MissingGameRow, NetworkConfig,
+    NewRepository, RepositoryDeletePreview, RepositoryLocator, RepositoryRow, ScanPhase,
+    ScanProgress, ScanScope, ScanSummary, SearchHint, TransferPreflight, TransferTaskView,
+    UnblockOutcome, VersionState, VideoAvailability, WritebackCandidates,
 };
 use crate::play_monitor;
 use crate::scanner::{self, ScanConfig, ScanControl};
@@ -40,7 +40,8 @@ use crate::transfer;
 pub fn list_repositories(state: State<'_, AppState>) -> AppResult<Vec<RepositoryRow>> {
     state.db.with(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT id, name, share_name, relative_root, active_locator, last_scan_at, is_offline
+            "SELECT id, name, share_name, relative_root, active_locator, last_scan_at, is_offline,
+                    storage_type
              FROM repositories ORDER BY id",
         )?;
         let rows = stmt
@@ -53,6 +54,8 @@ pub fn list_repositories(state: State<'_, AppState>) -> AppResult<Vec<Repository
                     active_locator: r.get(4)?,
                     last_scan_at: r.get(5)?,
                     is_offline: r.get::<_, i64>(6)? != 0,
+                    // v0.7.0：索引 7 = 仓库存储类型（旧库由 v14 迁移补齐，默认 hdd）
+                    storage_type: r.get(7)?,
                     locators: Vec::new(),
                     resolved_path: None,
                     missing_count: 0,
@@ -114,15 +117,25 @@ pub fn check_repository(state: State<'_, AppState>, repository_id: i64) -> AppRe
 pub fn add_repository(state: State<'_, AppState>, payload: NewRepository) -> AppResult<i64> {
     validate_new_repository(&payload)?;
     let name = repository_display_name(&payload);
+    // v0.7.0：仓库路径与缓存池路径不得相同或互为父子目录（未配置缓存池时跳过）
+    ensure_paths_disjoint_with_pool(&state.db, &locator_templates(&payload))?;
     // 分配缓存池槽位号（最小可用号，删库后空号复用）
     let slot = cache::alloc_slot(&state.db)?;
 
     state.db.with_mut(|conn| {
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO repositories(name, share_name, relative_root, created_at, is_offline, cache_slot)
-             VALUES(?1, ?2, ?3, ?4, 0, ?5)",
-            params![name, payload.share_name, payload.relative_root, Db::now(), slot],
+            "INSERT INTO repositories(
+                name, share_name, relative_root, storage_type, created_at, is_offline, cache_slot)
+             VALUES(?1, ?2, ?3, ?4, ?5, 0, ?6)",
+            params![
+                name,
+                payload.share_name,
+                payload.relative_root,
+                payload.storage_type,
+                Db::now(),
+                slot
+            ],
         )?;
         let id = tx.last_insert_rowid();
         for loc in &payload.locators {
@@ -147,14 +160,32 @@ pub fn update_repository(
         return Err(AppError::ScanInProgress);
     }
     validate_new_repository(&payload)?;
+    // v0.7.0：仓库路径与缓存池路径不得相同或互为父子目录（未配置缓存池时跳过）
+    ensure_paths_disjoint_with_pool(&state.db, &locator_templates(&payload))?;
+    // v0.7.0：切换仓库存储类型前，硬拦截「已缓存 / 在途任务 / 运行中游戏」
+    let old_storage_type: String = state.db.with(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT storage_type FROM repositories WHERE id=?1",
+                params![repository_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(AppError::RepositoryNotFound(repository_id))?)
+    })?;
+    if old_storage_type != payload.storage_type {
+        ensure_storage_type_switchable(&state.db, repository_id, |vid| state.play.busy(vid))?;
+    }
     state.db.with_mut(|conn| {
         let tx = conn.transaction()?;
         let affected = tx.execute(
-            "UPDATE repositories SET name=?1, share_name=?2, relative_root=?3 WHERE id=?4",
+            "UPDATE repositories SET name=?1, share_name=?2, relative_root=?3, storage_type=?4
+             WHERE id=?5",
             params![
                 repository_display_name(&payload),
                 payload.share_name,
                 payload.relative_root,
+                payload.storage_type,
                 repository_id
             ],
         )?;
@@ -198,20 +229,33 @@ pub fn delete_repository(state: State<'_, AppState>, repository_id: i64) -> AppR
             "该仓库还有搬运任务，请先取消任务再删除".into(),
         ));
     }
+    // v0.7.0：仓库下有正在运行的游戏时拒绝删除（进程还在写盘，删元数据等于丢档）
+    let version_ids = db.with(|conn| repo_version_ids(conn, repository_id))?;
+    if version_ids.iter().any(|vid| state.play.busy(*vid)) {
+        return Err(AppError::InvalidInput(
+            "该仓库还有正在运行的游戏，请先停止游戏再删除".into(),
+        ));
+    }
     // v2：连带清理该仓库在缓存池中的目录（R{槽位号}）
-    let slot: Option<i64> = db.with(|conn| {
+    // v0.7.0：仅 HDD 仓库清理缓存池；SSD 仓库原地直玩，不碰缓存池，也不因未配置缓存池报错
+    let repo: Option<(i64, String)> = db.with(|conn| {
         Ok(conn
             .query_row(
-                "SELECT COALESCE(cache_slot, id) FROM repositories WHERE id=?1",
+                "SELECT COALESCE(cache_slot, id), storage_type FROM repositories WHERE id=?1",
                 params![repository_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
     })?;
-    if let (Some(slot), Ok(pool)) = (slot, cache::pool_root(db)) {
-        let dir = cache::repo_dir(&pool, slot);
-        if dir.exists() {
-            std::fs::remove_dir_all(scanner::extend_path(&dir))?;
+    let Some((slot, storage_type)) = repo else {
+        return Err(AppError::RepositoryNotFound(repository_id));
+    };
+    if storage_type != "ssd" {
+        if let Ok(pool) = cache::pool_root(db) {
+            let dir = cache::repo_dir(&pool, slot);
+            if dir.exists() {
+                std::fs::remove_dir_all(scanner::extend_path(&dir))?;
+            }
         }
     }
     // v0.3.0：同步销毁该档案库下的 SakuMeta/<repo_id>/
@@ -238,7 +282,8 @@ pub fn delete_repository(state: State<'_, AppState>, repository_id: i64) -> AppR
 ///
 /// 索引对照见 `map_game_row`：`0..=12` 档案自身 → `13` tags_json / `14` rating / `15` cover_local →
 /// `16` has_cached_version → `17..=24` 元数据搜索字段 → `25` archive_time_secs →
-/// `26` series_name（v0.6.0，所属系列名搜索字段）→ `27` meta_fetched（v0.6.0 v3，元数据获取状态）。
+/// `26` series_name（v0.6.0，所属系列名搜索字段）→ `27` meta_fetched（v0.6.0 v3，元数据获取状态）→
+/// `28` repo_storage_type（v0.7.0，所属仓库类型 hdd / ssd）。
 const GAME_ROW_SQL: &str = "SELECT g.id, g.repository_id, g.relative_path, g.layout, g.display_name,
         g.game_code, g.cover_path, g.size_bytes, g.status, g.selected_version_id, g.updated_at,
         (SELECT COUNT(*) FROM game_versions v WHERE v.game_id = g.id AND v.status = 'ok'),
@@ -262,9 +307,11 @@ const GAME_ROW_SQL: &str = "SELECT g.id, g.repository_id, g.relative_path, g.lay
         (SELECT MAX(v.anchor_created_at) FROM game_versions v
          WHERE v.game_id = g.id AND v.status = 'ok'),
         gm.series_name,
-        CASE WHEN gm.game_id IS NOT NULL AND gm.source <> 'manual' THEN 1 ELSE 0 END AS meta_fetched
+        CASE WHEN gm.game_id IS NOT NULL AND gm.source <> 'manual' THEN 1 ELSE 0 END AS meta_fetched,
+        r.storage_type
    FROM games g
-   LEFT JOIN game_metadata gm ON gm.game_id = g.id";
+   LEFT JOIN game_metadata gm ON gm.game_id = g.id
+   JOIN repositories r ON r.id = g.repository_id";
 
 #[tauri::command]
 pub fn list_games(
@@ -896,6 +943,24 @@ pub fn delete_manual_executable(
 
 #[tauri::command]
 pub fn delete_version(state: State<'_, AppState>, version_id: i64) -> AppResult<()> {
+    // v0.7.0：运行中 / 有在途任务时直接拦截，避免删掉正在写盘的版本
+    let blocked: &str = "当前游戏正在运行或存在搬运/回写任务，请先停止后再删除";
+    if state.play.busy(version_id) {
+        return Err(AppError::InvalidInput(blocked.into()));
+    }
+    let active: i64 = state.db.with(|conn| {
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM transfer_tasks WHERE version_id=?1
+             AND status IN ('queued','running','paused','waiting_confirm')",
+            params![version_id],
+            |r| r.get(0),
+        )?)
+    })?;
+    if active > 0 {
+        return Err(AppError::InvalidInput(blocked.into()));
+    }
+
+    let mut cached_dirs: Vec<String> = Vec::new();
     state.db.with_mut(|conn| {
         let tx = conn.transaction()?;
         let row: Option<(i64, String)> = tx
@@ -914,6 +979,14 @@ pub fn delete_version(state: State<'_, AppState>, version_id: i64) -> AppResult<
             params![game_id],
             |r| r.get(0),
         )?;
+
+        // v0.7.0：先记下该版本在缓存池内的落点，事务提交后联动清理池内副本
+        cached_dirs = {
+            let mut stmt =
+                tx.prepare("SELECT dest_rel FROM cache_entries WHERE version_id=?1")?;
+            let it = stmt.query_map(params![version_id], |r| r.get::<_, String>(0))?;
+            it.filter_map(|r| r.ok()).collect()
+        };
 
         let now = Db::now();
         tx.execute(
@@ -951,11 +1024,33 @@ pub fn delete_version(state: State<'_, AppState>, version_id: i64) -> AppResult<
         }
         tx.commit()?;
         Ok(())
-    })
+    })?;
+    // 缓存池未配置 / 目录已不存在时静默跳过；源文件与 SakuAlter 一律不动
+    cleanup_cached_dirs(&state.db, &cached_dirs)?;
+    Ok(())
 }
 
 #[tauri::command]
 pub fn delete_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
+    // v0.7.0：档案下任一版本运行中 / 有在途任务时直接拦截
+    let blocked: &str = "当前游戏正在运行或存在搬运/回写任务，请先停止后再删除";
+    let version_ids = state.db.with(|conn| game_version_ids(conn, game_id))?;
+    if version_ids.iter().any(|vid| state.play.busy(*vid)) {
+        return Err(AppError::InvalidInput(blocked.into()));
+    }
+    let active: i64 = state.db.with(|conn| {
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM transfer_tasks WHERE game_id=?1
+             AND status IN ('queued','running','paused','waiting_confirm')",
+            params![game_id],
+            |r| r.get(0),
+        )?)
+    })?;
+    if active > 0 {
+        return Err(AppError::InvalidInput(blocked.into()));
+    }
+
+    let mut cached_dirs: Vec<String> = Vec::new();
     let meta_target: Option<(i64, Option<String>)> = state.db.with_mut(|conn| {
         let tx = conn.transaction()?;
         let row: Option<(i64, String, Option<String>)> = tx
@@ -967,6 +1062,17 @@ pub fn delete_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
             .optional()?;
         let Some((repository_id, game_rel, game_uuid)) = row else {
             return Err(AppError::GameNotFound(game_id));
+        };
+
+        // v0.7.0：先记下该档案所有版本的缓存池落点，事务提交后联动清理
+        cached_dirs = {
+            let mut stmt = tx.prepare(
+                "SELECT ce.dest_rel FROM cache_entries ce
+                 JOIN game_versions v ON v.id = ce.version_id
+                 WHERE v.game_id=?1",
+            )?;
+            let it = stmt.query_map(params![game_id], |r| r.get::<_, String>(0))?;
+            it.filter_map(|r| r.ok()).collect()
         };
 
         let now = Db::now();
@@ -981,6 +1087,8 @@ pub fn delete_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
         tx.commit()?;
         Ok(Some((repository_id, game_uuid)))
     })?;
+    // 缓存池未配置 / 目录已不存在时静默跳过；源文件与 SakuAlter 一律不动
+    cleanup_cached_dirs(&state.db, &cached_dirs)?;
     if let Some((repo_id, Some(guuid))) = meta_target {
         metadata::cleanup_game_meta(repo_id, &guuid);
         // v0.6.0 v2：随笔配图目录独立于在线元数据媒体，需单独清理
@@ -1814,6 +1922,8 @@ fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRow> {
         meta_fetched: r.get::<_, i64>(27)? != 0,
         // v0.6.0 v3：语言汇总不来自 SQL，由调用方（list_games / get_game）填充
         version_languages: Vec::new(),
+        // 索引 28：v0.7.0 所属仓库存储类型（hdd / ssd）
+        repo_storage_type: r.get(28)?,
     })
 }
 
@@ -2037,7 +2147,8 @@ fn load_executables(conn: &Connection, version_id: i64) -> AppResult<Vec<Executa
 
 fn load_repository(conn: &Connection, id: i64) -> AppResult<RepositoryRow> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, share_name, relative_root, active_locator, last_scan_at, is_offline
+        "SELECT id, name, share_name, relative_root, active_locator, last_scan_at, is_offline,
+                storage_type
          FROM repositories WHERE id=?1",
     )?;
     let mut row = stmt
@@ -2050,6 +2161,8 @@ fn load_repository(conn: &Connection, id: i64) -> AppResult<RepositoryRow> {
                 active_locator: r.get(4)?,
                 last_scan_at: r.get(5)?,
                 is_offline: r.get::<_, i64>(6)? != 0,
+                // v0.7.0：索引 7 = 仓库存储类型
+                storage_type: r.get(7)?,
                 locators: Vec::new(),
                 resolved_path: None,
                 missing_count: 0,
@@ -2255,6 +2368,126 @@ fn validate_new_repository(payload: &NewRepository) -> AppResult<()> {
     if payload.relative_root.trim().is_empty() {
         return Err(AppError::InvalidInput("相对根路径不能为空".into()));
     }
+    // v0.7.0：仓库存储类型只允许 hdd / ssd
+    if !matches!(payload.storage_type.as_str(), "hdd" | "ssd") {
+        return Err(AppError::InvalidInput(
+            "仓库类型仅支持 hdd 或 ssd".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// 取出 payload 里所有定位项路径（供路径冲突校验与落库复用）
+fn locator_templates(payload: &NewRepository) -> Vec<String> {
+    payload
+        .locators
+        .iter()
+        .map(|l| l.path_template.clone())
+        .collect()
+}
+
+/// 缓存池/仓库路径冲突的统一中文报错（双向校验共用）
+fn path_conflict_error() -> AppError {
+    AppError::InvalidInput("仓库路径与缓存池路径不能相同或互为父子目录".into())
+}
+
+/// 校验一批仓库定位项路径与当前已配置的缓存池路径是否重叠（v0.7.0）。
+///
+/// 缓存池未配置时直接跳过——纯 SSD 用户不配缓存池也能正常建库。
+fn ensure_paths_disjoint_with_pool(db: &Db, templates: &[String]) -> AppResult<()> {
+    let Some(pool) = cache::load_config(db)?.root else {
+        return Ok(());
+    };
+    let pool_path = Path::new(&pool);
+    for template in templates {
+        if cache::paths_overlap(pool_path, Path::new(template)) {
+            return Err(path_conflict_error());
+        }
+    }
+    Ok(())
+}
+
+/// 校验新缓存池路径与数据库中所有仓库定位项路径是否重叠（v0.7.0，反方向）。
+fn ensure_pool_disjoint_with_repositories(db: &Db, pool: &str) -> AppResult<()> {
+    let templates: Vec<String> = db.with(|conn| {
+        let mut stmt = conn.prepare("SELECT path_template FROM repository_locators")?;
+        let it = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(it.filter_map(|r| r.ok()).collect())
+    })?;
+    let pool_path = Path::new(pool);
+    if templates
+        .iter()
+        .any(|t| cache::paths_overlap(pool_path, Path::new(t)))
+    {
+        return Err(path_conflict_error());
+    }
+    Ok(())
+}
+
+/// 某仓库下所有版本 id（游玩会话按 version_id 记账）
+fn repo_version_ids(conn: &Connection, repository_id: i64) -> AppResult<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT v.id FROM game_versions v JOIN games g ON g.id = v.game_id
+         WHERE g.repository_id=?1",
+    )?;
+    let it = stmt.query_map(params![repository_id], |r| r.get::<_, i64>(0))?;
+    Ok(it.filter_map(|r| r.ok()).collect())
+}
+
+/// 某档案下所有版本 id
+fn game_version_ids(conn: &Connection, game_id: i64) -> AppResult<Vec<i64>> {
+    let mut stmt = conn.prepare("SELECT id FROM game_versions WHERE game_id=?1")?;
+    let it = stmt.query_map(params![game_id], |r| r.get::<_, i64>(0))?;
+    Ok(it.filter_map(|r| r.ok()).collect())
+}
+
+/// 切换仓库存储类型前的硬约束（v0.7.0）：已缓存 / 在途任务 / 运行中游戏三者任一命中即拒绝。
+///
+/// 游玩会话在 `PlayMonitor` 内存态里，故用回调注入判活逻辑，保持库侧查询可单测。
+fn ensure_storage_type_switchable(
+    db: &Db,
+    repository_id: i64,
+    is_playing: impl Fn(i64) -> bool,
+) -> AppResult<()> {
+    const BLOCKED: &str =
+        "该仓库存在已缓存版本、进行中的任务或运行中的游戏，请先移出缓存或停止游戏后再切换类型";
+    let (cached, active) = db.with(|conn| {
+        let cached: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM cache_entries WHERE repository_id=?1 AND status='ok'",
+            params![repository_id],
+            |r| r.get(0),
+        )?;
+        let active: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM transfer_tasks WHERE repository_id=?1
+             AND status IN ('queued','running','paused','waiting_confirm')",
+            params![repository_id],
+            |r| r.get(0),
+        )?;
+        Ok((cached, active))
+    })?;
+    if cached > 0 || active > 0 {
+        return Err(AppError::InvalidInput(BLOCKED.into()));
+    }
+    let version_ids = db.with(|conn| repo_version_ids(conn, repository_id))?;
+    if version_ids.iter().any(|vid| is_playing(*vid)) {
+        return Err(AppError::InvalidInput(BLOCKED.into()));
+    }
+    Ok(())
+}
+
+/// 删除缓存池内的版本副本（v0.7.0：删档 / 删版本联动清理）。
+///
+/// 缓存池未配置或目录已不存在时静默跳过，不报错；**绝不触碰仓库源文件与 SakuAlter**。
+fn cleanup_cached_dirs(db: &Db, dest_rels: &[String]) -> AppResult<()> {
+    let Ok(pool) = cache::pool_root(db) else {
+        return Ok(());
+    };
+    for rel in dest_rels {
+        let dir = cache::join_rel(&pool, rel);
+        if dir.exists() {
+            std::fs::remove_dir_all(scanner::extend_path(&dir))?;
+        }
+    }
     Ok(())
 }
 
@@ -2285,6 +2518,10 @@ pub fn set_cache_config(
     root: Option<String>,
     quota_bytes: i64,
 ) -> AppResult<()> {
+    // v0.7.0：新缓存池路径不得与任何仓库路径相同或互为父子目录（双向校验的另一半）
+    if let Some(pool) = root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        ensure_pool_disjoint_with_repositories(&state.db, pool)?;
+    }
     cache::save_config(&state.db, root.as_deref(), quota_bytes)
 }
 
@@ -2655,11 +2892,106 @@ pub fn get_repository_delete_preview(
             params![repository_id],
             |r| r.get(0),
         )?;
+        let storage_type: String = conn.query_row(
+            "SELECT storage_type FROM repositories WHERE id=?1",
+            params![repository_id],
+            |r| r.get(0),
+        )?;
         Ok(RepositoryDeletePreview {
             cache_count,
             cache_bytes,
             active_task_count: active,
+            storage_type,
         })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 删档 / 删版本缓存预览（v0.7.0）
+// ---------------------------------------------------------------------------
+
+/// 档案删除预览：受影响版本的缓存条目数 / 占用字节 / 活跃任务 / 是否运行中。
+#[tauri::command]
+pub fn get_game_delete_preview(
+    state: State<'_, AppState>,
+    game_id: i64,
+) -> AppResult<DeleteCachePreview> {
+    let db = &state.db;
+    let exists: bool = db.with(|conn| {
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM games WHERE id=?1",
+            params![game_id],
+            |r| r.get::<_, i64>(0),
+        )? > 0)
+    })?;
+    if !exists {
+        return Err(AppError::GameNotFound(game_id));
+    }
+    let (cached_version_count, cached_bytes) = db.with(|conn| {
+        Ok(conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(ce.size_bytes),0) FROM cache_entries ce
+             JOIN game_versions v ON v.id = ce.version_id
+             WHERE v.game_id=?1 AND ce.status='ok'",
+            params![game_id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )?)
+    })?;
+    let active_task_count: i64 = db.with(|conn| {
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM transfer_tasks WHERE game_id=?1
+             AND status IN ('queued','running','paused','waiting_confirm')",
+            params![game_id],
+            |r| r.get(0),
+        )?)
+    })?;
+    let version_ids = db.with(|conn| game_version_ids(conn, game_id))?;
+    let is_playing = version_ids.iter().any(|vid| state.play.busy(*vid));
+    Ok(DeleteCachePreview {
+        cached_version_count,
+        cached_bytes,
+        active_task_count,
+        is_playing,
+    })
+}
+
+/// 版本删除预览：该版本的缓存条目数 / 占用字节 / 活跃任务 / 是否运行中。
+#[tauri::command]
+pub fn get_version_delete_preview(
+    state: State<'_, AppState>,
+    version_id: i64,
+) -> AppResult<DeleteCachePreview> {
+    let db = &state.db;
+    let exists: bool = db.with(|conn| {
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM game_versions WHERE id=?1",
+            params![version_id],
+            |r| r.get::<_, i64>(0),
+        )? > 0)
+    })?;
+    if !exists {
+        return Err(AppError::VersionNotFound(version_id));
+    }
+    let (cached_version_count, cached_bytes) = db.with(|conn| {
+        Ok(conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(size_bytes),0) FROM cache_entries
+             WHERE version_id=?1 AND status='ok'",
+            params![version_id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )?)
+    })?;
+    let active_task_count: i64 = db.with(|conn| {
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM transfer_tasks WHERE version_id=?1
+             AND status IN ('queued','running','paused','waiting_confirm')",
+            params![version_id],
+            |r| r.get(0),
+        )?)
+    })?;
+    Ok(DeleteCachePreview {
+        cached_version_count,
+        cached_bytes,
+        active_task_count,
+        is_playing: state.play.busy(version_id),
     })
 }
 

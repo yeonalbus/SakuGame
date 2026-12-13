@@ -8,6 +8,8 @@ export type VersionSource = "scan" | "manual";
 export type ScanScope = "full" | "single";
 export type LocatorKind = "drive" | "ip" | "host";
 export type ScanPhase = "idle" | "scanning" | "paused" | "finishing";
+/** v0.7.0：仓库存储类型 —— hdd 走缓存池搬运后启动；ssd 原地直玩 */
+export type StorageType = "hdd" | "ssd";
 
 export interface RepositoryLocator {
   kind: LocatorKind | string;
@@ -22,6 +24,8 @@ export interface RepositoryRow {
   relative_root: string;
   active_locator: string | null;
   is_offline: boolean;
+  /** v0.7.0：仓库存储类型（老库默认 hdd） */
+  storage_type: StorageType;
   last_scan_at: string | null;
   locators: RepositoryLocator[];
   resolved_path: string | null;
@@ -49,6 +53,8 @@ export interface NewRepository {
   share_name?: string | null;
   relative_root: string;
   locators: NewLocator[];
+  /** v0.7.0：仓库存储类型；后端缺省按 hdd 处理，老调用方不传也安全 */
+  storage_type?: StorageType;
 }
 
 /** 档案行（= 游戏标识层，1 游戏 1 行） */
@@ -99,6 +105,8 @@ export interface GameRow {
   meta_fetched: boolean;
   /** v0.6.0 v3：游戏级有效版本语言汇总（仅 `status='ok'` 版本，按语言词表顺序） */
   version_languages: string[];
+  /** v0.7.0：所属仓库的存储类型（hdd = 缓存池搬运；ssd = 本机原地直玩） */
+  repo_storage_type: StorageType;
 }
 
 /** 版本内的可执行文件 */
@@ -310,6 +318,20 @@ export interface RepositoryDeletePreview {
   cache_count: number;
   cache_bytes: number;
   active_task_count: number;
+  /** v0.7.0：仓库存储类型（ssd 仓库不清理缓存池目录，提示文案需区别对待） */
+  storage_type: StorageType;
+}
+
+/** v0.7.0：删档 / 删版本前的缓存联动预览 */
+export interface DeleteCachePreview {
+  /** 受影响版本中已完成缓存的条数 */
+  cached_version_count: number;
+  /** 受影响缓存条目占用的字节数 */
+  cached_bytes: number;
+  /** 受影响版本上处于活跃状态的搬运 / 回写任务数 */
+  active_task_count: number;
+  /** 目标游戏（或版本）当前是否处于 starting / playing */
+  is_playing: boolean;
 }
 
 // ---- v2.1：变更组 / 锚点 / 回写 ----

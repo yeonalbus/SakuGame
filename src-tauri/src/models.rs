@@ -281,6 +281,9 @@ pub struct RepositoryRow {
     pub relative_root: String,
     pub active_locator: Option<String>,
     pub is_offline: bool,
+    /// v0.7.0：仓库存储类型（`hdd` 走缓存池搬运后启动，`ssd` 原地直玩）
+    #[serde(default = "default_storage_type")]
+    pub storage_type: String,
     pub last_scan_at: Option<String>,
     pub locators: Vec<RepositoryLocator>,
     /// 当前可达的绝对路径（探测后填充；不可达为 None）
@@ -315,6 +318,14 @@ pub struct NewRepository {
     pub relative_root: String,
     /// 定位项：至少一个 drive
     pub locators: Vec<NewLocator>,
+    /// v0.7.0：仓库存储类型，`hdd`（默认，走缓存池）或 `ssd`（原地直玩）
+    #[serde(default = "default_storage_type")]
+    pub storage_type: String,
+}
+
+/// 仓库存储类型缺省值（老前端 / 老调用方不传时按 HDD 处理）
+pub fn default_storage_type() -> String {
+    "hdd".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -405,6 +416,11 @@ pub struct GameRow {
     /// 不来自 `GAME_ROW_SQL`：由 `list_games`（批量）与 `get_game`（单游戏）在 Rust 侧填充。
     #[serde(default)]
     pub version_languages: Vec<String>,
+    /// v0.7.0：所属仓库的存储类型（`hdd` / `ssd`），由 `GAME_ROW_SQL` 尾部索引 28 派生。
+    ///
+    /// 供详情页 / 主页区分「本地 SSD 原地直玩」与「HDD 缓存池」两套逻辑。
+    #[serde(default = "default_storage_type")]
+    pub repo_storage_type: String,
 }
 
 /// 收藏夹行（v11；一个游戏可同时属于多个收藏夹）
@@ -675,6 +691,25 @@ pub struct RepositoryDeletePreview {
     pub cache_count: i64,
     pub cache_bytes: i64,
     pub active_task_count: i64,
+    /// v0.7.0：仓库存储类型（`ssd` 仓库不清理缓存池目录，前端据此调整提示）
+    #[serde(default = "default_storage_type")]
+    pub storage_type: String,
+}
+
+/// 删除档案 / 删除版本前的缓存联动预览（v0.7.0）
+///
+/// 前端据此判断是否拦截（运行中 / 在途任务）并在确认弹窗里醒目提示
+/// 「会联动清理缓存池内的文件」，避免玩家误删打完补丁的缓存副本。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteCachePreview {
+    /// 受影响版本中已完成缓存（`cache_entries.status = 'ok'`）的条数
+    pub cached_version_count: i64,
+    /// 受影响缓存条目占用的字节数
+    pub cached_bytes: i64,
+    /// 受影响版本上处于活跃状态的搬运 / 回写任务数
+    pub active_task_count: i64,
+    /// 目标游戏（或版本）当前是否处于 `starting` / `playing`
+    pub is_playing: bool,
 }
 
 /// 单个版本的缓存/搬运运行时状态（详情页按钮态机用）
