@@ -2098,7 +2098,8 @@ fn load_versions(conn: &Connection, game_id: i64) -> AppResult<Vec<GameVersionRo
     let mut stmt = conn.prepare(
         "SELECT id, game_id, relative_path, version_label, display_name, note, game_type,
                 size_bytes, source, status, updated_at, user_path,
-                play_count, play_duration_secs, languages_json
+                play_count, play_duration_secs, languages_json,
+                launch_mode, launcher_ids_json, steam_appid
          FROM game_versions WHERE game_id=?1 AND status='ok'
          ORDER BY version_label COLLATE NOCASE ASC",
     )?;
@@ -2120,6 +2121,10 @@ fn load_versions(conn: &Connection, game_id: i64) -> AppResult<Vec<GameVersionRo
                 play_count: r.get(12)?,
                 play_duration_secs: r.get(13)?,
                 languages: parse_json_string_list(r.get(14)?),
+                // v0.7.0 v2：版本级启动配置（索引 15 / 16 / 17；旧库由 v15 迁移补列）
+                launch_mode: r.get(15)?,
+                launcher_ids: parse_json_string_list(r.get(16)?),
+                steam_appid: r.get(17)?,
                 executables: Vec::new(),
             })
         })?
@@ -3548,6 +3553,126 @@ pub fn get_active_providers() -> AppResult<Vec<plugins::ProviderDto>> {
 #[tauri::command]
 pub fn get_plugin_logs(id: String) -> AppResult<Option<String>> {
     Ok(plugins::last_log(&id))
+}
+
+// ---------------------------------------------------------------------------
+// v0.7.0 v2：启动器插件（协议 §2 / §5）
+// ---------------------------------------------------------------------------
+
+/// 已启用插件提供的启动器清单（含 `required_config` 就绪状态与缺失键）。
+#[tauri::command]
+pub fn list_active_launchers(state: State<'_, AppState>) -> AppResult<Vec<plugins::LauncherInfo>> {
+    plugins::list_active_launchers(&state.db)
+}
+
+/// 保存版本级启动配置（协议 §5.4）：`launch_mode` ∈ `direct` / `steam` / `plugins`。
+///
+/// - `direct`：清空启动器组合（原生直启），`steam_appid` 保持原值不动；
+/// - `steam`：清空启动器组合，`steam_appid` trim 后为空即存 `NULL`（启动时回退元数据 `workno`）；
+/// - `plugins`：启动器组合不可为空，按「`standalone` 不可与任何其他项共存、`hook` 最多 1 个」
+///   校验后去重（保留用户顺序）落库为 JSON 数组。
+#[tauri::command]
+pub fn set_version_launch_config(
+    state: State<'_, AppState>,
+    version_id: i64,
+    launch_mode: String,
+    launcher_ids: Vec<String>,
+    steam_appid: Option<String>,
+) -> AppResult<()> {
+    let mode = launch_mode.trim().to_lowercase();
+    if !matches!(mode.as_str(), "direct" | "steam" | "plugins") {
+        return Err(AppError::InvalidInput(format!(
+            "未知的启动方式：{launch_mode}（可选 direct / steam / plugins）"
+        )));
+    }
+
+    // 启动器组合规范化：丢弃空串、按首次出现去重（保留勾选顺序）；非 plugins 模式一律清空
+    let mut keys: Vec<String> = Vec::new();
+    if mode == "plugins" {
+        for raw in &launcher_ids {
+            let key = raw.trim();
+            if key.is_empty() || keys.iter().any(|existing| existing == key) {
+                continue;
+            }
+            keys.push(key.to_string());
+        }
+    }
+
+    let appid = steam_appid
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_string());
+
+    if mode == "plugins" {
+        if keys.is_empty() {
+            return Err(AppError::InvalidInput(
+                "插件启动方式至少需要选择一个启动器".into(),
+            ));
+        }
+        let launchers = plugins::list_active_launchers(&state.db)?;
+        let mut hook_count = 0usize;
+        let mut standalone_count = 0usize;
+        for key in &keys {
+            let Some(info) = launchers.iter().find(|l| &l.key == key) else {
+                return Err(AppError::InvalidInput(format!(
+                    "启动器不存在或所属插件未启用：{key}"
+                )));
+            };
+            match info.layer.as_str() {
+                "standalone" => standalone_count += 1,
+                "hook" => hook_count += 1,
+                _ => {}
+            }
+        }
+        if standalone_count > 0 && keys.len() > 1 {
+            return Err(AppError::InvalidInput(
+                "独立模式启动器不可与其他启动器组合，请只保留 1 项".into(),
+            ));
+        }
+        if hook_count > 1 {
+            return Err(AppError::InvalidInput(
+                "注入层（hook）启动器同一版本最多勾选 1 个".into(),
+            ));
+        }
+    }
+
+    let launcher_json = serde_json::to_string(&keys).unwrap_or_else(|_| "[]".to_string());
+    state.db.with(|conn| {
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM game_versions WHERE id=?1",
+            params![version_id],
+            |r| r.get(0),
+        )?;
+        if exists == 0 {
+            return Err(AppError::VersionNotFound(version_id));
+        }
+        match mode.as_str() {
+            "direct" => {
+                conn.execute(
+                    "UPDATE game_versions SET launch_mode='direct', launcher_ids_json=NULL
+                     WHERE id=?1",
+                    params![version_id],
+                )?;
+            }
+            "steam" => {
+                conn.execute(
+                    "UPDATE game_versions SET launch_mode='steam', launcher_ids_json=NULL,
+                        steam_appid=?2
+                     WHERE id=?1",
+                    params![version_id, appid],
+                )?;
+            }
+            _ => {
+                conn.execute(
+                    "UPDATE game_versions SET launch_mode='plugins', launcher_ids_json=?2
+                     WHERE id=?1",
+                    params![version_id, launcher_json],
+                )?;
+            }
+        }
+        Ok(())
+    })
 }
 
 // ---------------------------------------------------------------------------

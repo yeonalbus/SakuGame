@@ -133,6 +133,9 @@ pub fn run() {
             commands::get_active_catalog,
             commands::get_active_providers,
             commands::get_plugin_logs,
+            // v0.7.0 v2：启动器插件（协议 §2 / §5）
+            commands::list_active_launchers,
+            commands::set_version_launch_config,
             commands::list_collections,
             commands::create_collection,
             commands::rename_collection,

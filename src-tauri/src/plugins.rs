@@ -80,19 +80,35 @@ pub struct PluginCapabilities {
     pub catalog: Option<CatalogCapability>,
     #[serde(default)]
     pub providers: Vec<ProviderDef>,
+    /// v0.7.0 v2：声明式启动包装器（协议 §2.1）
+    #[serde(default)]
+    pub launchers: Vec<LauncherDef>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PluginSettingDef {
     pub key: String,
     pub label: String,
-    /// `text` | `password` | `boolean`
+    /// `text` | `password` | `boolean` | `file` | `select`（协议 §4）
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(default)]
     pub default: Value,
     #[serde(default)]
     pub placeholder: String,
+    /// `type == "file"`：文件选择过滤扩展名（如 `["exe"]`）
+    #[serde(default)]
+    pub file_filters: Vec<String>,
+    /// `type == "select"`：静态下拉选项
+    #[serde(default)]
+    pub options: Vec<PluginSettingOption>,
+}
+
+/// `type == "select"` 的单个下拉选项（协议 §4）
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PluginSettingOption {
+    pub value: String,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -112,6 +128,137 @@ pub struct PluginManifest {
 
 fn default_schema_version() -> u32 {
     SCHEMA_VERSION
+}
+
+// ---------------------------------------------------------------------------
+// v0.7.0 v2 启动器插件（协议 §2）
+// ---------------------------------------------------------------------------
+
+/// 合法启动器分层（`env` 外 → `hook` 内 → `standalone` 独立互斥）。
+pub const LAUNCHER_LAYERS: [&str; 3] = ["env", "hook", "standalone"];
+/// 合法工作目录策略（协议 §2.3）。
+pub const LAUNCHER_CWDS: [&str; 3] = ["exe_dir", "tool_dir", "version_dir"];
+/// 合法游玩监控模式（协议 §2.4）。
+pub const LAUNCHER_MONITOR_MODES: [&str; 2] = ["version_dir", "none"];
+
+/// `capabilities.launchers` 数组元素（协议 §2.1）：声明式启动包装器。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct LauncherDef {
+    /// 插件内唯一 ID（主程序内部组合键为 `<plugin_id>:<launcher_id>`）
+    pub id: String,
+    /// 前端展示名称
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    /// `env` | `hook` | `standalone`（默认 `hook`）
+    #[serde(default = "default_launcher_layer")]
+    pub layer: String,
+    /// 外部工具可执行文件路径模板（如 `"{{config.le_proc_path}}"`）
+    pub executable: String,
+    /// 参数列表：字面量模板或条件参数对象
+    #[serde(default)]
+    pub args: Vec<LauncherArgItem>,
+    /// `exe_dir` | `tool_dir` | `version_dir`（默认 `exe_dir`）
+    #[serde(default = "default_launcher_cwd")]
+    pub cwd: String,
+    /// 允许的游戏启动项扩展名白名单（小写、不含点）；空数组表示不限制
+    #[serde(default)]
+    pub supported_exts: Vec<String>,
+    #[serde(default = "default_true")]
+    pub require_game_exe: bool,
+    /// 启动前必须非空的 `settings_schema` key 列表
+    #[serde(default)]
+    pub required_config: Vec<String>,
+    #[serde(default)]
+    pub monitor: LauncherMonitorConfig,
+}
+
+/// 启动器参数项：字面量模板串，或「配置项非空时才追加」的条件参数组（协议 §2.2）。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum LauncherArgItem {
+    Literal(String),
+    Conditional {
+        /// 形如 `config.<key>`
+        when_set: String,
+        /// 条件满足时按序求值追加的模板串
+        values: Vec<String>,
+    },
+}
+
+/// 游玩监控配置（协议 §2.4）。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct LauncherMonitorConfig {
+    /// `version_dir`（按版本目录前缀计活计时）/ `none`（不计时）
+    #[serde(default = "default_monitor_mode")]
+    pub mode: String,
+    /// 覆盖 `starting` 超时秒数（缺省 45）
+    #[serde(default = "default_start_timeout_secs")]
+    pub start_timeout_secs: i64,
+}
+
+impl Default for LauncherMonitorConfig {
+    fn default() -> Self {
+        LauncherMonitorConfig {
+            mode: default_monitor_mode(),
+            start_timeout_secs: default_start_timeout_secs(),
+        }
+    }
+}
+
+fn default_launcher_layer() -> String {
+    "hook".to_string()
+}
+
+fn default_launcher_cwd() -> String {
+    "exe_dir".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_monitor_mode() -> String {
+    "version_dir".to_string()
+}
+
+fn default_start_timeout_secs() -> i64 {
+    45
+}
+
+/// 启动器声明合法性预检：返回拦截原因（`None` = 通过）。
+fn launcher_skip_reason(def: &LauncherDef) -> Option<String> {
+    if def.id.trim().is_empty() {
+        return Some("缺少 id".into());
+    }
+    if def.label.trim().is_empty() {
+        return Some(format!("{} 缺少 label", def.id));
+    }
+    if def.executable.trim().is_empty() {
+        return Some(format!("{} 缺少 executable", def.id));
+    }
+    if !LAUNCHER_LAYERS.contains(&def.layer.as_str()) {
+        return Some(format!(
+            "{} 的 layer={} 不受支持（env / hook / standalone）",
+            def.id, def.layer
+        ));
+    }
+    if !LAUNCHER_CWDS.contains(&def.cwd.as_str()) {
+        return Some(format!(
+            "{} 的 cwd={} 不受支持（exe_dir / tool_dir / version_dir）",
+            def.id, def.cwd
+        ));
+    }
+    if !LAUNCHER_MONITOR_MODES.contains(&def.monitor.mode.as_str()) {
+        return Some(format!(
+            "{} 的 monitor.mode={} 不受支持（version_dir / none）",
+            def.id, def.monitor.mode
+        ));
+    }
+    if def.monitor.start_timeout_secs <= 0 {
+        return Some(format!("{} 的 monitor.start_timeout_secs 必须为正整数", def.id));
+    }
+    None
 }
 
 /// 插件 `catalog_tags.json` 的单条词条（规格 §3.2）。
@@ -152,10 +299,19 @@ struct ActiveProvider {
     provider: ProviderDef,
 }
 
+#[derive(Debug, Clone)]
+struct ActiveLauncher {
+    plugin_id: String,
+    plugin_name: String,
+    launcher: LauncherDef,
+}
+
 #[derive(Debug, Clone, Default)]
 struct Registry {
     plugins: Vec<ActivePlugin>,
     providers: Vec<ActiveProvider>,
+    /// v0.7.0 v2：已启用插件声明的启动器（启停插件时随扫描重建）
+    launchers: Vec<ActiveLauncher>,
 }
 
 fn registry() -> &'static RwLock<Registry> {
@@ -228,6 +384,8 @@ pub struct PluginInfo {
     pub error: Option<String>,
     pub catalog: Option<CatalogInfo>,
     pub providers: Vec<ProviderInfo>,
+    /// v0.7.0 v2：插件声明的启动器（卡片「启动器 ×N」徽章用）
+    pub launchers: Vec<LauncherDef>,
     pub settings_schema: Vec<PluginSettingDef>,
     /// 插件私有配置（`plugin_config_<id>`，未设置时为空对象；前端以 `settings_schema.default` 兜底）
     pub config: Value,
@@ -255,6 +413,31 @@ pub struct ProviderInfo {
 pub struct SubSourceInfo {
     pub id: String,
     pub badge: String,
+}
+
+/// 已启用插件提供的启动器（「编辑档案 → 插件配置」渲染用，协议 §2.1 / §5）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherInfo {
+    /// `<plugin_id>:<launcher_id>`
+    pub key: String,
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub launcher_id: String,
+    pub label: String,
+    pub description: String,
+    /// `env` | `hook` | `standalone`
+    pub layer: String,
+    /// `exe_dir` | `tool_dir` | `version_dir`
+    pub cwd: String,
+    pub supported_exts: Vec<String>,
+    pub require_game_exe: bool,
+    /// `version_dir` | `none`
+    pub monitor_mode: String,
+    pub start_timeout_secs: i64,
+    /// `required_config` 是否已全部配置非空
+    pub configured: bool,
+    pub missing_config_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -438,8 +621,39 @@ pub(crate) fn scan_root(db: &Db, root: &Path) -> AppResult<Vec<PluginInfo>> {
             })
         })
         .collect::<Vec<_>>();
+    // 注册表：仅启用插件的启动器（非法分层 / 工作目录 / 监控模式与重复 id 跳过并留日志）
+    let launchers = plugins
+        .iter()
+        .filter(|p| p.enabled)
+        .flat_map(|p| {
+            let mut seen: HashSet<String> = HashSet::new();
+            p.manifest
+                .capabilities
+                .launchers
+                .iter()
+                .filter_map(move |def| {
+                    if let Some(reason) = launcher_skip_reason(def) {
+                        record_log(&p.id, format!("跳过启动器：{reason}"));
+                        return None;
+                    }
+                    if !seen.insert(def.id.clone()) {
+                        record_log(&p.id, format!("跳过启动器：{} id 重复", def.id));
+                        return None;
+                    }
+                    Some(ActiveLauncher {
+                        plugin_id: p.id.clone(),
+                        plugin_name: p.name.clone(),
+                        launcher: def.clone(),
+                    })
+                })
+        })
+        .collect::<Vec<_>>();
     if let Ok(mut guard) = registry().write() {
-        *guard = Registry { plugins, providers };
+        *guard = Registry {
+            plugins,
+            providers,
+            launchers,
+        };
     }
 
     infos.sort_by(|a, b| a.id.cmp(&b.id));
@@ -501,6 +715,7 @@ fn plugin_info(
                     .collect(),
             })
             .collect(),
+        launchers: plugin.manifest.capabilities.launchers.clone(),
         settings_schema: plugin.manifest.settings_schema.clone(),
         config,
     }
@@ -517,6 +732,7 @@ fn error_info(id: &str, dir: &Path, message: String) -> PluginInfo {
         error: Some(message),
         catalog: None,
         providers: Vec::new(),
+        launchers: Vec::new(),
         settings_schema: Vec::new(),
         config: json!({}),
     }
@@ -648,6 +864,55 @@ pub fn active_providers() -> Vec<ProviderDto> {
         });
     }
     out
+}
+
+/// 已启用插件提供的启动器清单（含配置就绪状态），供「编辑档案 → 插件配置」渲染与保存校验。
+///
+/// `configured = false` 表示该启动器 `required_config` 中有键未配置（`trim()` 后为空），
+/// 前端应禁用勾选并提示前往「设置 → 扩展插槽」补全。
+pub fn list_active_launchers(db: &Db) -> AppResult<Vec<LauncherInfo>> {
+    let reg = snapshot_registry();
+    let mut out: Vec<LauncherInfo> = Vec::with_capacity(reg.launchers.len());
+    for active in &reg.launchers {
+        let Some(plugin) = reg.plugins.iter().find(|p| p.id == active.plugin_id) else {
+            continue;
+        };
+        let config = build_config(db, &plugin.manifest)?;
+        let mut missing_config_keys: Vec<String> = Vec::new();
+        for key in &active.launcher.required_config {
+            if config_setting(&config, key).trim().is_empty() {
+                missing_config_keys.push(key.clone());
+            }
+        }
+        out.push(LauncherInfo {
+            key: format!("{}:{}", active.plugin_id, active.launcher.id),
+            plugin_id: active.plugin_id.clone(),
+            plugin_name: active.plugin_name.clone(),
+            launcher_id: active.launcher.id.clone(),
+            label: active.launcher.label.clone(),
+            description: active.launcher.description.clone(),
+            layer: active.launcher.layer.clone(),
+            cwd: active.launcher.cwd.clone(),
+            supported_exts: active.launcher.supported_exts.clone(),
+            require_game_exe: active.launcher.require_game_exe,
+            monitor_mode: active.launcher.monitor.mode.clone(),
+            start_timeout_secs: active.launcher.monitor.start_timeout_secs,
+            configured: missing_config_keys.is_empty(),
+            missing_config_keys,
+        });
+    }
+    out.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(out)
+}
+
+/// 读取插件配置项并按字符串返回（协议 §3：`boolean` → `"true"` / `"false"`；缺失 → 空串）。
+pub(crate) fn config_setting(config: &Value, key: &str) -> String {
+    match config.get(key) {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Bool(b)) => if *b { "true" } else { "false" }.to_string(),
+        Some(other) => other.to_string(),
+    }
 }
 
 /// 激活词表 DTO（分组 + 词条），供前端「设置 - 扩展插槽」与编辑弹窗使用。
@@ -1307,6 +1572,10 @@ pub fn match_provider_patterns(input: &str) -> AppResult<Option<SearchHint>> {
 mod tests {
     use super::*;
 
+    /// 进程级互斥锁：`cargo test` 默认多线程并行，插件扫描会改写全局激活词表 / 动态映射 / 注册表，
+    /// 不加锁时并发用例会互相关闭对方刚建立的全局状态（偶发失败）。所有用例入口首行加锁。
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// 测试结束恢复全局激活词表 / 注册表 / 动态映射（panic 时同样执行）。
     struct RestoreGlobal;
 
@@ -1388,6 +1657,111 @@ mod tests {
   "ext_dl": { "raw_tag_1": { "raw": "原始词", "targets": ["326"] } }
 }"#;
 
+    const LAUNCHER_MANIFEST: &str = r#"{
+  "schema_version": 1,
+  "id": "test-launcher-pack",
+  "name": "测试启动器包",
+  "version": "0.1.0",
+  "description": "启动器单测",
+  "capabilities": {
+    "launchers": [
+      {
+        "id": "le_run",
+        "label": "用 LE 启动",
+        "layer": "env",
+        "executable": "{{config.le_proc_path}}",
+        "args": [
+          { "when_set": "config.profile_guid", "values": ["-runas", "{{config.profile_guid}}"] },
+          "{{target_exe}}",
+          "{{target_args}}"
+        ],
+        "cwd": "exe_dir",
+        "supported_exts": ["exe"],
+        "required_config": ["le_proc_path"]
+      },
+      {
+        "id": "manual",
+        "label": "仅打开工具主页",
+        "layer": "standalone",
+        "executable": "{{config.tool_path}}",
+        "args": [],
+        "cwd": "tool_dir",
+        "require_game_exe": false,
+        "required_config": ["tool_path"],
+        "monitor": { "mode": "none" }
+      },
+      { "id": "bad_layer", "label": "非法分层", "layer": "outer", "executable": "x.exe" }
+    ]
+  },
+  "settings_schema": [
+    { "key": "le_proc_path", "label": "LEProc", "type": "file", "default": "", "file_filters": ["exe"] },
+    { "key": "profile_guid", "label": "GUID", "type": "text", "default": "" },
+    { "key": "tool_path", "label": "工具", "type": "file", "default": "", "file_filters": ["exe"] }
+  ]
+}"#;
+
+    /// v0.7.0 v2：`capabilities.launchers` 解析、默认值填充、非法分层拦截与配置就绪判定
+    #[test]
+    fn launchers_parsed_with_defaults_and_config_state() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = RestoreGlobal;
+        let root = temp_dir("launchers");
+        let db = temp_db(&root);
+        write_plugin(
+            &root,
+            "test-launcher-pack",
+            &[("plugin.json", LAUNCHER_MANIFEST)],
+        );
+        let infos = scan_root(&db, &root).unwrap();
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].launchers.len(), 3, "PluginInfo 应暴露声明的启动器");
+        assert_eq!(
+            infos[0].settings_schema[0].file_filters,
+            vec!["exe".to_string()],
+            "file 设置项的 file_filters 应解析"
+        );
+
+        let log = last_log("test-launcher-pack").unwrap_or_default();
+        assert!(log.contains("layer=outer"), "非法分层应记录拦截原因：{log}");
+
+        let list = list_active_launchers(&db).unwrap();
+        assert_eq!(list.len(), 2, "非法分层启动器不得进入注册表");
+        let le = list
+            .iter()
+            .find(|l| l.key == "test-launcher-pack:le_run")
+            .expect("env 启动器应可查询");
+        assert_eq!(le.layer, "env");
+        assert_eq!(le.cwd, "exe_dir");
+        assert_eq!(le.supported_exts, vec!["exe".to_string()]);
+        assert!(le.require_game_exe, "require_game_exe 缺省 true");
+        assert_eq!(le.monitor_mode, "version_dir", "monitor.mode 缺省 version_dir");
+        assert_eq!(le.start_timeout_secs, 45, "start_timeout_secs 缺省 45");
+        assert!(!le.configured, "required_config 未配置时应标记未就绪");
+        assert_eq!(le.missing_config_keys, vec!["le_proc_path".to_string()]);
+
+        let manual = list
+            .iter()
+            .find(|l| l.key == "test-launcher-pack:manual")
+            .expect("standalone 启动器应可查询");
+        assert_eq!(manual.layer, "standalone");
+        assert_eq!(manual.monitor_mode, "none");
+        assert!(!manual.require_game_exe);
+
+        // 补齐插件配置后该启动器变为就绪
+        db.set_setting(
+            "plugin_config_test-launcher-pack",
+            r#"{"le_proc_path":"D:/LE/LEProc.exe"}"#,
+        )
+        .unwrap();
+        let list = list_active_launchers(&db).unwrap();
+        let le = list
+            .iter()
+            .find(|l| l.key == "test-launcher-pack:le_run")
+            .unwrap();
+        assert!(le.configured);
+        assert!(le.missing_config_keys.is_empty());
+    }
+
     const MAIN_PY: &str = r#"import json
 import sys
 
@@ -1430,6 +1804,7 @@ else:
 
     #[test]
     fn scans_merges_and_reports_conflicts() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = RestoreGlobal;
         let root = temp_dir("scan");
         let db = temp_db(&root);
@@ -1469,6 +1844,7 @@ else:
 
     #[test]
     fn disabled_plugin_absent_from_providers() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = RestoreGlobal;
         let root = temp_dir("disabled");
         let db = temp_db(&root);
@@ -1486,6 +1862,7 @@ else:
 
     #[test]
     fn cli_search_and_fetch() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = RestoreGlobal;
         let root = temp_dir("cli");
         let db = temp_db(&root);
@@ -1538,6 +1915,7 @@ else:
 
     #[test]
     fn cli_timeout_kills_process() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = temp_dir("timeout");
         let db = temp_db(&root);
         let Some(python) = python_or_skip(&db) else {
@@ -1558,6 +1936,7 @@ else:
 
     #[test]
     fn parses_last_json_line() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let value = parse_last_json("日志\n{\"ok\": true}\n").unwrap();
         assert_eq!(value["ok"], true);
         assert!(parse_last_json("没有 JSON").is_err());

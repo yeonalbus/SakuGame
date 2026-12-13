@@ -484,6 +484,12 @@ pub struct GameVersionRow {
     /// v0.6.0 v2：版本语言（多选；默认 6 项 + 用户自定义词表，存 `languages_json`）
     #[serde(default)]
     pub languages: Vec<String>,
+    /// v0.7.0 v2：版本启动方式（`direct` 原生直启 / `steam` 内置 Steam / `plugins` 插件启动器链）
+    pub launch_mode: String,
+    /// v0.7.0 v2：插件启动器组合（`"<plugin_id>:<launcher_id>"` 列表，存 `launcher_ids_json`）
+    pub launcher_ids: Vec<String>,
+    /// v0.7.0 v2：Steam AppID（`launch_mode == "steam"` 时使用；None 表示回退元数据 workno）
+    pub steam_appid: Option<String>,
     pub executables: Vec<ExecutableRow>,
     pub updated_at: String,
 }

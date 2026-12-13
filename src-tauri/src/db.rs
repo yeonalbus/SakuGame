@@ -55,6 +55,7 @@ impl Db {
         ensure_v12_columns(&conn)?;
         ensure_v13_columns(&conn)?;
         ensure_v14_columns(&conn)?;
+        ensure_v15_columns(&conn)?;
         if !table_has_column(&conn, "games", "missing_resolved")? {
             conn.execute(
                 "ALTER TABLE games ADD COLUMN missing_resolved INTEGER NOT NULL DEFAULT 0",
@@ -158,7 +159,8 @@ impl Db {
 /// v13（v0.6.0 v2）：game_versions 追加 languages_json（版本语言多选）；
 ///     games 追加 user_notes_json（「我的随笔」分段手写内容）；settings 初始化 custom_languages。
 /// v14（v0.7.0）：repositories 追加 storage_type（'hdd'/'ssd'，默认 'hdd'）。
-pub const SCHEMA_VERSION: i32 = 14;
+/// v15（v0.7.0 v2）：game_versions 追加 launch_mode / launcher_ids_json / steam_appid。
+pub const SCHEMA_VERSION: i32 = 15;
 
 /// 仓库根级目录排除名单默认值（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）
 pub const DEFAULT_ROOT_EXCLUDED_DIRS: &str = r##"["#recycle","@eaDir","#snapshot","$RECYCLE.BIN","System Volume Information","lost+found",".Trash*",".DS_Store"]"##;
@@ -235,6 +237,9 @@ CREATE TABLE IF NOT EXISTS game_versions (
     updated_at    TEXT    NOT NULL,
     anchor_created_at INTEGER,
     languages_json TEXT   NOT NULL DEFAULT '[]',
+    launch_mode   TEXT    NOT NULL DEFAULT 'direct',
+    launcher_ids_json TEXT,
+    steam_appid   TEXT,
     UNIQUE (game_id, relative_path)
 );
 
@@ -634,6 +639,29 @@ fn ensure_v14_columns(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// v14 → v15 补列：`game_versions.launch_mode`（版本启动方式，`direct` / `steam` / `plugins`）/
+/// `launcher_ids_json`（插件启动器组合，`"<plugin_id>:<launcher_id>"` JSON 数组）/ `steam_appid`。
+///
+/// 走列探测 + ALTER，新库老库共用一条幂等路径；老库升级后既有版本一律按原生直启处理，
+/// `launcher_ids_json` / `steam_appid` 留 NULL（SQLite 的 ALTER 无法补 CHECK，取值校验由命令层兜住）。
+fn ensure_v15_columns(conn: &Connection) -> AppResult<()> {
+    if !table_has_column(conn, "game_versions", "launch_mode")? {
+        conn.execute(
+            "ALTER TABLE game_versions ADD COLUMN launch_mode TEXT NOT NULL DEFAULT 'direct'",
+            [],
+        )?;
+    }
+    for column in ["launcher_ids_json", "steam_appid"] {
+        if !table_has_column(conn, "game_versions", column)? {
+            conn.execute(
+                &format!("ALTER TABLE game_versions ADD COLUMN {column} TEXT"),
+                [],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// 给缺 UUID 的历史行补 UUID v4（v2.1 首次启动时一次性完成）
 fn backfill_v21_uuids(conn: &Connection) -> AppResult<()> {
     for (table, column) in [("games", "game_uuid"), ("game_versions", "version_uuid")] {
@@ -741,7 +769,7 @@ mod tests {
         let (db, dir) = temp_db("meta");
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("14")
+            Some("15")
         );
         db.with(|c| {
             assert!(table_has_column(c, "games", "missing_resolved")?);
@@ -812,7 +840,7 @@ mod tests {
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("14")
+            Some("15")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -892,7 +920,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("14")
+            Some("15")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -973,7 +1001,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("14")
+            Some("15")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1202,7 +1230,7 @@ mod tests {
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("14")
+            Some("15")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1263,7 +1291,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("14")
+            Some("15")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1366,7 +1394,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("14")
+            Some("15")
         );
 
         // 二次打开：幂等，不重复迁移、不丢数据
@@ -1427,7 +1455,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("14")
+            Some("15")
         );
 
         // 二次打开：列已存在，不重复 ALTER；已写入的类型原样保留
@@ -1475,6 +1503,104 @@ mod tests {
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(&fresh_dir);
+    }
+
+    /// v14 旧库（game_versions 无 launch_mode / launcher_ids_json / steam_appid）
+    /// → v15 迁移：补三列、历史行默认原生直启、业务字段零丢失、二次打开幂等
+    #[test]
+    fn migrate_v14_adds_launch_config_columns() {
+        let dir = std::env::temp_dir().join(format!("sakugame_db_v15_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v14.db");
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+                 CREATE TABLE repositories(id INTEGER PRIMARY KEY, name TEXT, share_name TEXT,
+                    relative_root TEXT, active_locator TEXT, created_at TEXT, last_scan_at TEXT,
+                    is_offline INTEGER NOT NULL DEFAULT 0, cache_slot INTEGER,
+                    storage_type TEXT NOT NULL DEFAULT 'hdd');
+                 CREATE TABLE games(id INTEGER PRIMARY KEY, repository_id INTEGER,
+                    relative_path TEXT, layout TEXT, display_name TEXT, game_code TEXT,
+                    cover_path TEXT, size_bytes INTEGER, selected_version_id INTEGER,
+                    status TEXT, created_at TEXT, updated_at TEXT,
+                    missing_resolved INTEGER NOT NULL DEFAULT 0,
+                    user_notes_json TEXT NOT NULL DEFAULT '[]');
+                 CREATE TABLE game_versions(
+                    id INTEGER PRIMARY KEY, game_id INTEGER, relative_path TEXT,
+                    version_label TEXT, display_name TEXT, note TEXT, game_type TEXT,
+                    size_bytes INTEGER, source TEXT, status TEXT, created_at TEXT,
+                    updated_at TEXT, version_uuid TEXT, last_known_path TEXT,
+                    anchor_hash TEXT, user_path TEXT, play_count INTEGER NOT NULL DEFAULT 0,
+                    play_duration_secs INTEGER NOT NULL DEFAULT 0, anchor_created_at INTEGER,
+                    languages_json TEXT NOT NULL DEFAULT '[]');
+                 INSERT INTO repositories(id,name,relative_root,created_at) VALUES(1,'R','','x');
+                 INSERT INTO games(id,repository_id,relative_path,layout,display_name,size_bytes,
+                    status,created_at,updated_at) VALUES(1,1,'G','standard','G',0,'ok','x','x');
+                 INSERT INTO game_versions(id,game_id,relative_path,version_label,display_name,
+                    game_type,size_bytes,source,status,created_at,updated_at,languages_json)
+                    VALUES(1,1,'G/Ver','Ver1.0','Ver1.0','folder',0,'scan','ok','x','x',
+                    '[\"简体中文\"]');",
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        db.with(|c| {
+            for col in ["launch_mode", "launcher_ids_json", "steam_appid"] {
+                assert!(table_has_column(c, "game_versions", col)?, "缺列 {col}");
+            }
+            let (label, languages, mode, ids, appid): (
+                String,
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+            ) = c.query_row(
+                "SELECT version_label, languages_json, launch_mode, launcher_ids_json, steam_appid
+                 FROM game_versions WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+            assert_eq!(label, "Ver1.0", "业务字段不得丢失");
+            assert_eq!(languages, "[\"简体中文\"]");
+            assert_eq!(mode, "direct", "老库升级后既有版本一律原生直启");
+            assert_eq!(ids, None);
+            assert_eq!(appid, None);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            db.get_setting("schema_version").unwrap().as_deref(),
+            Some("15")
+        );
+
+        // 二次打开：列已存在，不重复 ALTER；已写入的启动配置原样保留
+        db.with(|c| {
+            c.execute(
+                "UPDATE game_versions SET launch_mode='plugins',
+                    launcher_ids_json='[\"locale-emulator:le_run\"]', steam_appid='123456'
+                 WHERE id=1",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let db2 = Db::open(&path).unwrap();
+        db2.with(|c| {
+            let (mode, ids): (String, String) = c.query_row(
+                "SELECT launch_mode, launcher_ids_json FROM game_versions WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(mode, "plugins");
+            assert_eq!(ids, "[\"locale-emulator:le_run\"]");
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// v1 旧库（games 无 layout 列）→ 清空重建

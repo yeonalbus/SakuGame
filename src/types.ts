@@ -121,6 +121,9 @@ export interface ExecutableRow {
   invalid: boolean;
 }
 
+/** v0.7.0 v2：版本启动方式（direct 原生直启 / steam 内置 Steam / plugins 插件启动器链） */
+export type LaunchMode = "direct" | "steam" | "plugins";
+
 /** 版本行 */
 export interface GameVersionRow {
   id: number;
@@ -141,6 +144,12 @@ export interface GameVersionRow {
   play_duration_secs: number;
   /** v0.6.0 v2：版本语言（多选；默认 6 项 + 自定义词表，存 languages_json） */
   languages: string[];
+  /** v0.7.0 v2：版本启动方式（存 launch_mode，旧库默认 direct） */
+  launch_mode: LaunchMode;
+  /** v0.7.0 v2：插件启动器组合（`<plugin_id>:<launcher_id>` 列表，存 launcher_ids_json） */
+  launcher_ids: string[];
+  /** v0.7.0 v2：Steam AppID（null = 回退元数据 workno） */
+  steam_appid: string | null;
   executables: ExecutableRow[];
   updated_at: string;
 }
@@ -619,13 +628,79 @@ export interface PluginCatalogInfo {
   mappings: number;
 }
 
+/** `type === "select"` 的单个下拉选项（协议 §4） */
+export interface PluginSettingOption {
+  value: string;
+  label: string;
+}
+
 export interface PluginSettingDef {
   key: string;
   label: string;
-  /** text | password | boolean */
+  /** text | password | boolean | file | select */
   type: string;
   default: unknown;
   placeholder?: string;
+  /** `type === "file"`：文件选择过滤扩展名（如 `["exe"]`） */
+  file_filters?: string[];
+  /** `type === "select"`：静态下拉选项 */
+  options?: PluginSettingOption[];
+}
+
+/** 启动器参数项：字面量模板串，或「配置项非空时才追加」的条件参数组（协议 §2.2） */
+export type PluginLauncherArg =
+  | string
+  | {
+      /** 形如 `config.<key>` */
+      when_set: string;
+      values: string[];
+    };
+
+/** 启动器游玩监控配置（协议 §2.4） */
+export interface PluginLauncherMonitor {
+  /** version_dir | none */
+  mode: string;
+  start_timeout_secs: number;
+}
+
+/** 插件清单声明的启动器（协议 §2.1，字段名沿用 plugin.json 的 snake_case） */
+export interface PluginLauncherDef {
+  id: string;
+  label: string;
+  description?: string;
+  /** env | hook | standalone */
+  layer: string;
+  executable: string;
+  args?: PluginLauncherArg[];
+  /** exe_dir | tool_dir | version_dir */
+  cwd?: string;
+  supported_exts?: string[];
+  require_game_exe?: boolean;
+  required_config?: string[];
+  monitor?: PluginLauncherMonitor;
+}
+
+/** v0.7.0 v2：已启用插件提供的启动器（后端 `LauncherInfo`，camelCase） */
+export interface LauncherInfo {
+  /** `<plugin_id>:<launcher_id>` */
+  key: string;
+  pluginId: string;
+  pluginName: string;
+  launcherId: string;
+  label: string;
+  description: string;
+  /** env | hook | standalone */
+  layer: string;
+  /** exe_dir | tool_dir | version_dir */
+  cwd: string;
+  supportedExts: string[];
+  requireGameExe: boolean;
+  /** version_dir | none */
+  monitorMode: string;
+  startTimeoutSecs: number;
+  /** requiredConfig 是否已全部配置非空 */
+  configured: boolean;
+  missingConfigKeys: string[];
 }
 
 export interface PluginInfo {
@@ -638,6 +713,8 @@ export interface PluginInfo {
   error: string | null;
   catalog: PluginCatalogInfo | null;
   providers: PluginProviderInfo[];
+  /** v0.7.0 v2：插件声明的启动器（卡片「启动器 ×N」徽章用） */
+  launchers: PluginLauncherDef[];
   settingsSchema: PluginSettingDef[];
   config: Record<string, unknown>;
 }

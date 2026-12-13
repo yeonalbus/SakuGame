@@ -15,6 +15,8 @@ import type {
   GameDetail,
   GameMetadataPatch,
   GameRow,
+  LauncherInfo,
+  LaunchMode,
   MetadataConflictChoice,
   MetadataDetailSection,
   MetadataFetchOutcome,
@@ -242,6 +244,26 @@ export const api = {
   getActiveCatalog: () => invoke<ActiveCatalog>("get_active_catalog"),
   getActiveProviders: () => invoke<ActiveProvider[]>("get_active_providers"),
   getPluginLogs: (id: string) => invoke<string | null>("get_plugin_logs", { id }),
+
+  // ---- v0.7.0 v2：启动器插件（协议 §2 / §5）----
+  /** 已启用插件提供的启动器清单（含 `configured` / `missingConfigKeys` 就绪状态） */
+  listActiveLaunchers: () => invoke<LauncherInfo[]>("list_active_launchers"),
+  /**
+   * 保存版本级启动配置：`direct` / `steam` / `plugins`。
+   * `plugins` 模式要求 `launcherIds` 非空，且遵守 standalone 全互斥、hook 最多 1 个。
+   */
+  setVersionLaunchConfig: (
+    versionId: number,
+    launchMode: LaunchMode,
+    launcherIds: string[],
+    steamAppId: string | null,
+  ) =>
+    invoke<void>("set_version_launch_config", {
+      versionId,
+      launchMode,
+      launcherIds,
+      steamAppid: steamAppId,
+    }),
 
   // ---- v0.5.0：应用路径 / 文件管理器直达 ----
   getAppPaths: () => invoke<AppPathsInfo>("get_app_paths"),
