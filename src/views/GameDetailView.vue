@@ -500,6 +500,38 @@ function launcherInfoOf(key: string): LauncherInfo | null {
   return launchers.value.find((l) => l.key === key) ?? null;
 }
 
+/** v0.7.0：启动区右侧迷你 Tab（概览 / 启动配置） */
+const launchTab = ref<"overview" | "config">("overview");
+watch(
+  () => props.gameId,
+  () => {
+    launchTab.value = "overview";
+  },
+);
+
+/** 左侧启动按钮旁的轻量启动方式徽标（原生直启时不展示） */
+const launchModeBadge = computed(() => {
+  const v = currentVersion.value;
+  if (!v) return "";
+  const mode = v.launch_mode ?? "direct";
+  if (mode === "steam") return "via Steam";
+  if (mode !== "plugins") return "";
+  const ids = v.launcher_ids ?? [];
+  if (ids.length === 0) return "via 插件";
+  const infos = ids.map(launcherInfoOf).filter((x): x is LauncherInfo => Boolean(x));
+  if (infos.length === 0) return "via 插件";
+  const standalone = infos.find((l) => l.layer === "standalone");
+  if (standalone) return `via ${standalone.label}`;
+  const envs = infos.filter((l) => l.layer === "env");
+  const hooks = infos.filter((l) => l.layer === "hook");
+  return `via ${[...envs, ...hooks].map((l) => l.label).join(" + ")}`;
+});
+
+/** 「启动配置」Tab 是否需要红点提示（未配置或启动项已失效） */
+const launchConfigNeedsAttn = computed(() =>
+  Boolean(currentVersion.value && (!launchExe.value || launchExeInvalid.value)),
+);
+
 /**
  * 「启动游戏」按钮下方的启动方式摘要（克制一行）：空串 = 原生直启，无需提示。
  * 例：「将通过：LE + MTool 启动」/「将通过：Steam 启动」/「将通过：仅打开 MTool 主页」。
@@ -1096,26 +1128,9 @@ async function fitLaunchSubRow() {
   await nextTick();
   const row = launchSubRowEl.value;
   const group = launchLangGroupEl.value;
-  if (!row) return;
-  const exeWrap = row.querySelector<HTMLElement>(".launch-exe-wrap");
-  if (!exeWrap) return;
+  if (!row || !group) return;
 
-  const rowWidth = row.clientWidth - 4; // 扣除左右内边距
-  if (rowWidth <= 0) return;
-
-  // 无语言：整行交给启动项
-  if (!group) {
-    exeWrap.style.maxWidth = `${rowWidth}px`;
-    return;
-  }
-
-  // 给右侧启动项分配上限（≤44% 且至少 115px），左侧语言在剩余空间内排布
-  const exeCap = Math.max(115, Math.floor(rowWidth * 0.44));
-  exeWrap.style.maxWidth = `${exeCap}px`;
-
-  const exeActual = Math.min(exeWrap.scrollWidth, exeCap);
-  const langAvailable = Math.max(80, rowWidth - exeActual - 12);
-
+  const langAvailable = Math.max(60, group.clientWidth);
   const pills = Array.from(
     group.querySelectorAll<HTMLElement>(".lang-pill:not(.is-more)"),
   );
@@ -1124,11 +1139,8 @@ async function fitLaunchSubRow() {
     p.style.display = "";
   });
 
-  const labelEl = group.querySelector<HTMLElement>(".launch-lang-label");
-  const labelW = labelEl ? labelEl.offsetWidth + 6 : 0;
   const gap = 5;
-
-  let total = labelW;
+  let total = 0;
   const widths = pills.map((p, idx) => {
     const w = p.offsetWidth;
     total += w + (idx > 0 ? gap : 0);
@@ -1137,8 +1149,8 @@ async function fitLaunchSubRow() {
   if (total <= langAvailable) return;
 
   const reserve = 40; // 预留 +N 胶囊及间距
-  const limit = Math.max(labelW, langAvailable - reserve);
-  let used = labelW;
+  const limit = Math.max(0, langAvailable - reserve);
+  let used = 0;
   let visible = 0;
   for (let i = 0; i < pills.length; i++) {
     const next = widths[i] + (i > 0 ? gap : 0);
@@ -1441,142 +1453,206 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- 区域 3：启动操作区（双层卡片） -->
+        <!-- 区域 3：启动操作区（左固定启动台 ｜ 右迷你 Tab 面板） -->
         <div class="gdet-zone-3">
           <div class="launch-card-box">
-            <div class="launch-card-top">
-              <div class="ver-select-wrap">
-                <button
-                  type="button"
-                  class="ver-select-btn"
-                  :disabled="versions.length === 0"
-                  @click.stop="verMenuOpen = !verMenuOpen"
-                >
-                  <span class="ver-select-left">
-                    <span v-if="currentVersion" class="vdot" :class="positionOf(currentVersion)" />
-                    <span class="ver-name-text">
-                      {{ currentVersion?.display_name ?? "未识别到版本" }}
-                    </span>
-                  </span>
-                  <span class="ver-caret">▾</span>
-                </button>
-                <div class="ver-menu" :class="{ open: verMenuOpen }">
+            <div v-if="currentVersion" class="launch-card-split">
+              <!-- 左栏：版本切换 + 主操作按钮 -->
+              <div class="launch-col-left">
+                <div class="ver-select-wrap">
                   <button
-                    v-for="v in versions"
-                    :key="v.id"
                     type="button"
-                    class="ver-opt"
-                    :class="{ active: v.id === currentVersion?.id }"
-                    @click.stop="selectVersion(v.id)"
+                    class="ver-select-btn"
+                    :disabled="versions.length === 0"
+                    @click.stop="verMenuOpen = !verMenuOpen"
                   >
                     <span class="ver-select-left">
-                      <span class="vdot" :class="positionOf(v)" />
-                      <span class="ver-name-text">{{ v.display_name }}</span>
+                      <span class="vdot" :class="positionOf(currentVersion)" />
+                      <span class="ver-name-text">
+                        {{ currentVersion.display_name }}
+                      </span>
                     </span>
-                    <span class="ver-opt-right">
-                      <span class="ver-size">{{ formatBytes(v.size_bytes) }}</span>
-                      <span class="vbadge-mini" :class="positionOf(v)">{{ badgeText(v) }}</span>
-                    </span>
+                    <span class="ver-caret">▾</span>
                   </button>
-                  <div v-if="versions.length === 0" class="ver-menu-empty faint">未识别到版本</div>
+                  <div class="ver-menu" :class="{ open: verMenuOpen }">
+                    <button
+                      v-for="v in versions"
+                      :key="v.id"
+                      type="button"
+                      class="ver-opt"
+                      :class="{ active: v.id === currentVersion.id }"
+                      @click.stop="selectVersion(v.id)"
+                    >
+                      <span class="ver-select-left">
+                        <span class="vdot" :class="positionOf(v)" />
+                        <span class="ver-name-text">{{ v.display_name }}</span>
+                      </span>
+                      <span class="ver-opt-right">
+                        <span class="ver-size">{{ formatBytes(v.size_bytes) }}</span>
+                        <span class="vbadge-mini" :class="positionOf(v)">{{ badgeText(v) }}</span>
+                      </span>
+                    </button>
+                    <div v-if="versions.length === 0" class="ver-menu-empty faint">未识别到版本</div>
+                  </div>
+                </div>
+
+                <div class="launch-actions-row">
+                  <button
+                    type="button"
+                    class="launch-main-btn"
+                    :class="primaryClass(currentVersion)"
+                    :disabled="primaryDisabled(currentVersion)"
+                    :title="launchHint(currentVersion)"
+                    @click="onPrimary(currentVersion)"
+                  >
+                    {{ primaryLabel(currentVersion) }}
+                  </button>
+                  <button
+                    v-if="currentTask?.status === 'running' && !lockedStage(currentVersion)"
+                    type="button"
+                    :disabled="busyVersion === currentVersion.id"
+                    @click="onPause(currentVersion)"
+                  >
+                    暂停
+                  </button>
+                  <button
+                    v-if="currentTask && currentTask.status !== 'done'"
+                    type="button"
+                    class="danger"
+                    :disabled="busyVersion === currentVersion.id"
+                    @click="onCancel(currentVersion)"
+                  >
+                    取消
+                  </button>
+                  <!-- v0.7.0：本机 SSD 没有缓存池副本，不展示「移出缓存」 -->
+                  <button
+                    v-if="currentCached && !currentTask && !isSsdRepo"
+                    type="button"
+                    title="检测变更组并回写后移除缓存"
+                    :disabled="currentPlay.busy"
+                    @click="removeCacheOf(currentVersion)"
+                  >
+                    移出缓存
+                  </button>
+                  <button
+                    v-if="launchModeBadge"
+                    type="button"
+                    class="launch-mode-pill"
+                    :title="`${launchModeSummary}（点击查看启动配置）`"
+                    @click="launchTab = 'config'"
+                  >
+                    {{ launchModeBadge }}
+                  </button>
                 </div>
               </div>
 
-              <div v-if="currentVersion" class="launch-top-status">
-                <span class="vbadge-mini" :class="positionOf(currentVersion)">
-                  {{ badgeText(currentVersion) }}
-                </span>
-                <span>{{ formatBytes(currentVersion.size_bytes) }}</span>
-              </div>
-            </div>
+              <!-- 右栏：迷你 Tab 面板 -->
+              <div class="launch-col-right">
+                <div class="launch-right-head">
+                  <div class="launch-tabs">
+                    <button
+                      type="button"
+                      class="launch-tab"
+                      :class="{ active: launchTab === 'overview' }"
+                      @click="launchTab = 'overview'"
+                    >
+                      概览
+                    </button>
+                    <button
+                      type="button"
+                      class="launch-tab"
+                      :class="{ active: launchTab === 'config' }"
+                      @click="launchTab = 'config'"
+                    >
+                      启动配置<span v-if="launchConfigNeedsAttn" class="launch-tab-dot" />
+                    </button>
+                  </div>
+                  <div class="launch-top-status">
+                    <span class="vbadge-mini" :class="positionOf(currentVersion)">
+                      {{ badgeText(currentVersion) }}
+                    </span>
+                    <span>{{ formatBytes(currentVersion.size_bytes) }}</span>
+                  </div>
+                </div>
 
-            <!-- 第 2 行（v0.6.0 v2 方案 A）：左侧语言胶囊 + 右侧启动项，无外框轻量信息行 -->
-            <div v-if="currentVersion" ref="launchSubRowEl" class="launch-card-subrow">
-              <div
-                v-if="(currentVersion.languages?.length ?? 0) > 0"
-                ref="launchLangGroupEl"
-                class="launch-lang-group"
-              >
-                <span class="launch-lang-label">语言:</span>
-                <span
-                  v-for="l in currentVersion.languages"
-                  :key="l"
-                  class="lang-pill"
-                  :title="l"
-                >
-                  {{ l }}
-                </span>
-                <span v-if="hiddenLangCount > 0" class="lang-pill is-more">
-                  +{{ hiddenLangCount }}
-                </span>
-              </div>
-              <div class="launch-exe-wrap">
-                <span
-                  v-if="launchExe && !launchExeInvalid"
-                  class="launch-exe-chip mono"
-                  :title="launchExe"
-                >
-                  启动项: {{ launchExe }}
-                </span>
-                <span v-else-if="launchExeInvalid" class="warn-text">启动项已失效</span>
-                <span v-else class="warn-text">未配置启动项</span>
-              </div>
-            </div>
+                <div class="launch-right-body">
+                  <template v-if="launchTab === 'overview'">
+                    <div ref="launchSubRowEl" class="launch-info-row">
+                      <span class="launch-field-label">语言</span>
+                      <div
+                        v-if="(currentVersion.languages?.length ?? 0) > 0"
+                        ref="launchLangGroupEl"
+                        class="launch-lang-group"
+                      >
+                        <span
+                          v-for="l in currentVersion.languages"
+                          :key="l"
+                          class="lang-pill"
+                          :title="l"
+                        >
+                          {{ l }}
+                        </span>
+                        <span v-if="hiddenLangCount > 0" class="lang-pill is-more">
+                          +{{ hiddenLangCount }}
+                        </span>
+                      </div>
+                      <span v-else class="launch-field-empty">未标注</span>
+                    </div>
 
-            <div v-if="currentVersion" class="launch-card-bottom">
-              <button
-                type="button"
-                class="launch-main-btn"
-                :class="primaryClass(currentVersion)"
-                :disabled="primaryDisabled(currentVersion)"
-                :title="launchHint(currentVersion)"
-                @click="onPrimary(currentVersion)"
-              >
-                {{ primaryLabel(currentVersion) }}
-              </button>
-              <button
-                v-if="currentTask?.status === 'running' && !lockedStage(currentVersion)"
-                type="button"
-                :disabled="busyVersion === currentVersion.id"
-                @click="onPause(currentVersion)"
-              >
-                暂停
-              </button>
-              <button
-                v-if="currentTask && currentTask.status !== 'done'"
-                type="button"
-                class="danger"
-                :disabled="busyVersion === currentVersion.id"
-                @click="onCancel(currentVersion)"
-              >
-                取消
-              </button>
-              <!-- v0.7.0：本机 SSD 没有缓存池副本，不展示「移出缓存」 -->
-              <button
-                v-if="currentCached && !currentTask && !isSsdRepo"
-                type="button"
-                title="检测变更组并回写后移除缓存"
-                :disabled="currentPlay.busy"
-                @click="removeCacheOf(currentVersion)"
-              >
-                移出缓存
-              </button>
+                    <div class="launch-info-row is-between">
+                      <div v-if="currentProgress" class="transfer-bar-row">
+                        <div class="vbar"><i :style="{ width: currentProgress.pct + '%' }" /></div>
+                        <span class="mono">
+                          {{ formatBytes(currentProgress.written) }} / {{ formatBytes(currentProgress.total) }}
+                        </span>
+                      </div>
+                      <template v-else>
+                        <span v-if="launchExeInvalid" class="warn-text">启动项已失效</span>
+                        <div class="launch-play-stats" :class="{ 'is-right': launchExeInvalid }">
+                          <template v-if="currentPlayEmpty">
+                            <span>游玩次数：未启动过</span>
+                          </template>
+                          <template v-else>
+                            <span>游玩次数：{{ currentPlay.count }}</span>
+                            <span>游玩时长：{{ formatPlayDuration(currentPlay.secs) }}</span>
+                          </template>
+                        </div>
+                      </template>
+                    </div>
+                  </template>
 
-              <div v-if="currentProgress" class="transfer-bar-row">
-                <div class="vbar"><i :style="{ width: currentProgress.pct + '%' }" /></div>
-                <span class="mono">
-                  {{ formatBytes(currentProgress.written) }} / {{ formatBytes(currentProgress.total) }}
-                </span>
-              </div>
-              <!-- v0.5.0：游玩次数 / 累计时长（与搬运进度条严格互斥，未缓存也照常显示历史） -->
-              <div v-else class="launch-play-stats">
-                <template v-if="currentPlayEmpty">
-                  <span>游玩次数：未启动过</span>
-                </template>
-                <template v-else>
-                  <span>游玩次数：{{ currentPlay.count }}</span>
-                  <span>游玩时长：{{ formatPlayDuration(currentPlay.secs) }}</span>
-                </template>
+                  <template v-else>
+                    <div class="launch-info-row">
+                      <span class="launch-field-label">启动项</span>
+                      <span
+                        v-if="launchExe && !launchExeInvalid"
+                        class="launch-exe-chip mono"
+                        :title="launchExe"
+                      >
+                        {{ launchExe }}
+                      </span>
+                      <span v-else-if="launchExeInvalid" class="warn-text">启动项已失效</span>
+                      <span v-else class="warn-text">未配置启动项</span>
+                    </div>
+
+                    <div class="launch-info-row is-between">
+                      <div class="launch-mode-inline">
+                        <span class="launch-field-label">方式</span>
+                        <span class="lms-text" :title="launchModeSummary || '原生直接启动'">
+                          {{ launchModeSummary ? launchModeSummary.replace(/^将通过：/, "") : "原生直接启动" }}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        class="xs"
+                        title="前往「编辑档案 → 插件配置」调整"
+                        @click="openLaunchConfigTab"
+                      >
+                        调整
+                      </button>
+                    </div>
+                  </template>
+                </div>
               </div>
             </div>
 
@@ -1585,14 +1661,6 @@ onUnmounted(() => {
                 ＋ 新建版本
               </button>
               <span class="faint">未识别到版本：在「编辑档案」里指定版本目录与启动项</span>
-            </div>
-
-            <!-- v0.7.0 v2：当前启动方式摘要（非原生直启才显示，避免误以为原生直启） -->
-            <div v-if="currentVersion && launchModeSummary" class="launch-mode-summary">
-              <span class="lms-text">{{ launchModeSummary }}</span>
-              <button type="button" class="xs" title="前往「编辑档案 → 插件配置」调整" @click="openLaunchConfigTab">
-                调整
-              </button>
             </div>
           </div>
         </div>
