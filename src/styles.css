@@ -3843,6 +3843,11 @@ button.gdet-tag-pill:hover {
   min-width: 0;
 }
 
+/* v0.7.0：本机 SSD 仓库没有用户路径（注入 / 回写）配置，启动项独占整行 */
+.earc-grid2.earc-grid-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 @media (max-width: 720px) {
   .earc-grid2 {
     grid-template-columns: 1fr;

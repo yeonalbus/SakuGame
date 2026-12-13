@@ -431,6 +431,43 @@ const currentProgress = computed(() => {
   return v ? progressOf(v) : null;
 });
 
+// ---------------------------------------------------------------------------
+// v0.7.0：仓库类型（本机 SSD 原地直玩 / HDD 缓存池）
+// ---------------------------------------------------------------------------
+
+/** 所属仓库为 SSD：不走缓存池，直接原地启动 */
+const isSsdRepo = computed(() => detail.value?.repo_storage_type === "ssd");
+/** 所属仓库当前是否离线（取最近一次探测结果，不主动触发探测） */
+const repoOffline = ref(false);
+
+async function loadRepoState() {
+  const repoId = detail.value?.repository_id;
+  if (repoId === undefined) return;
+  try {
+    const list = await api.listRepositories();
+    repoOffline.value = Boolean(list.find((r) => r.id === repoId)?.is_offline);
+  } catch {
+    // 仓库状态读取失败不阻断详情页，仅影响离线提示
+    repoOffline.value = false;
+  }
+}
+
+/** SSD 仓库的启动拦截原因（archive 另有独立「未就绪」口径） */
+function ssdBlockReason(v: GameVersionRow): string | null {
+  if (!isSsdRepo.value) return null;
+  if (repoOffline.value) return "仓库未连接";
+  if (v.status === "missing") return "版本目录已缺失";
+  return null;
+}
+
+/** 主按钮悬停提示（仅 SSD 的拦截态给出明确原因） */
+function launchHint(v: GameVersionRow): string {
+  const reason = ssdBlockReason(v);
+  if (reason === "仓库未连接") return "仓库未连接：请检查该仓库的盘符 / IP / 主机名是否可达";
+  if (reason === "版本目录已缺失") return "版本目录已缺失：请重扫该档案或检查仓库内目录";
+  return "";
+}
+
 /** 当前选中的启动项（即便已失效也返回，用于区分「未配置」与「已失效」） */
 const selectedExe = computed(() => {
   const v = currentVersion.value;
@@ -509,6 +546,9 @@ async function load() {
   try {
     const d = await api.getGame(props.gameId);
     detail.value = d;
+    // 先复位离线态，避免切档案时沿用上一个仓库的判定
+    repoOffline.value = false;
+    void loadRepoState();
     activeMediaIdx.value = 0;
     videoPlaying.value = false;
     if (d.metadata && d.metadata.videos.length > 0) {
@@ -574,6 +614,8 @@ function taskOf(v: GameVersionRow) {
 function positionOf(v: GameVersionRow): Position {
   const task = taskOf(v);
   if (task && task.status !== "done" && task.status !== "cancelled") return "busy";
+  // v0.7.0：SSD 仓库原地直玩——没有缓存池副本，但运行时同样算「本机就绪」
+  if (isSsdRepo.value) return "ssd";
   if (versionStates.value[v.id]?.cached) return "ssd";
   return "hdd";
 }
@@ -613,6 +655,8 @@ function busyTextOf(v: GameVersionRow): string {
 /** 下拉选项 / 卡片右侧徽章文案 */
 function badgeText(v: GameVersionRow): string {
   if (v.game_type === "archive") return "压缩包";
+  // v0.7.0：SSD 仓库原地直玩；HDD 已缓存才是「缓存池 SSD」
+  if (isSsdRepo.value) return "本机 SSD";
   const pos = positionOf(v);
   if (pos === "busy") return busyTextOf(v);
   return pos === "ssd" ? "缓存池 SSD" : "仓库 HDD";
@@ -696,10 +740,16 @@ function selectVersion(id: number) {
 }
 
 function primaryLabel(v: GameVersionRow): string {
-  if (v.game_type === "archive") return "未就绪";
   const ps = playStatusOf(v);
   if (ps === "starting") return "启动中...";
   if (ps === "playing") return "游玩中";
+  if (v.game_type === "archive") return "未就绪";
+  // v0.7.0：SSD 仓库原地直玩——无搬运/缓存态，直接给启动或拦截原因
+  if (isSsdRepo.value) {
+    const reason = ssdBlockReason(v);
+    if (reason) return reason;
+    return hasLaunchItem(v) ? "▶ 启动游戏" : "配置启动项";
+  }
   const task = taskOf(v);
   if (task) {
     switch (task.status) {
@@ -724,6 +774,9 @@ function primaryLabel(v: GameVersionRow): string {
 
 function primaryClass(v: GameVersionRow): string {
   if (v.game_type === "archive") return "primary";
+  if (isSsdRepo.value) {
+    return !ssdBlockReason(v) && hasLaunchItem(v) ? "launch-ok" : "primary";
+  }
   if (taskOf(v)) return "primary";
   return versionStates.value[v.id]?.cached && hasLaunchItem(v) ? "launch-ok" : "primary";
 }
@@ -733,6 +786,8 @@ function primaryDisabled(v: GameVersionRow): boolean {
   // 启动中 / 游玩中：锁定主按钮（等 play://state 事件解锁）
   if (playBusyOf(v)) return true;
   if (busyVersion.value === v.id) return true;
+  // v0.7.0：SSD 仓库离线 / 版本目录缺失时置灰，避免点下去才失败
+  if (isSsdRepo.value) return ssdBlockReason(v) !== null;
   const task = taskOf(v);
   if (!task) return false;
   // 执行中 / 排队中一律禁用主按钮（暂停、取消由旁边次级按钮承担）
@@ -743,6 +798,27 @@ function primaryDisabled(v: GameVersionRow): boolean {
 
 async function onPrimary(v: GameVersionRow) {
   if (primaryDisabled(v)) return;
+  // v0.7.0：SSD 仓库不走搬运动作——未配置启动项先配置，已配置直接原地启动
+  if (isSsdRepo.value) {
+    if (!hasLaunchItem(v)) {
+      launchVersion.value = v;
+      launchOpen.value = true;
+      return;
+    }
+    busyVersion.value = v.id;
+    try {
+      if (detail.value && detail.value.selected_version_id !== v.id) {
+        await enqueueSelectedVersion(detail.value.id, v.id);
+      }
+      await api.launchGame(props.gameId);
+      await loadStates();
+    } catch (e) {
+      emit("toast", errorText(e), true);
+    } finally {
+      busyVersion.value = 0;
+    }
+    return;
+  }
   const task = taskOf(v);
   if (task) {
     if (task.status === "waiting_confirm") {
@@ -890,9 +966,27 @@ function openDialog(taskId: number) {
 
 async function removeGame() {
   if (!detail.value) return;
+  // v0.7.0：先取缓存联动预览——运行中 / 在途任务直接拦截，池内有副本则醒目预警
+  let cacheWarn = "";
+  try {
+    const pv = await api.getGameDeletePreview(detail.value.id);
+    if (pv.is_playing || pv.active_task_count > 0) {
+      emit("toast", "当前游戏正在运行或存在搬运/回写任务，请先停止后再删除", true);
+      return;
+    }
+    if (pv.cached_version_count > 0) {
+      cacheWarn =
+        `\n\n⚠ 会联动清理掉缓存池中的文件（共 ${pv.cached_version_count} 个版本，` +
+        `约 ${formatBytes(pv.cached_bytes)}），可能会导致存档、补丁缺失。`;
+    }
+  } catch (e) {
+    emit("toast", errorText(e), true);
+    return;
+  }
   const ok = await askConfirm(
     "删除档案",
-    `将删除档案「${detail.value.display_name}」并加入黑名单。\n\n这会丢弃已填写的名称、编号、封面，以及其下所有版本的配置；重新扫描不会恢复（取消拉黑也不会）。`,
+    `将删除档案「${detail.value.display_name}」并加入黑名单。\n\n这会丢弃已填写的名称、编号、封面，以及其下所有版本的配置；重新扫描不会恢复（取消拉黑也不会）。` +
+      cacheWarn,
     { confirmText: "删除档案", danger: true },
   );
   if (!ok) return;
@@ -1380,6 +1474,7 @@ onUnmounted(() => {
                 class="launch-main-btn"
                 :class="primaryClass(currentVersion)"
                 :disabled="primaryDisabled(currentVersion)"
+                :title="launchHint(currentVersion)"
                 @click="onPrimary(currentVersion)"
               >
                 {{ primaryLabel(currentVersion) }}
@@ -1401,8 +1496,9 @@ onUnmounted(() => {
               >
                 取消
               </button>
+              <!-- v0.7.0：本机 SSD 没有缓存池副本，不展示「移出缓存」 -->
               <button
-                v-if="currentCached && !currentTask"
+                v-if="currentCached && !currentTask && !isSsdRepo"
                 type="button"
                 title="检测变更组并回写后移除缓存"
                 :disabled="currentPlay.busy"

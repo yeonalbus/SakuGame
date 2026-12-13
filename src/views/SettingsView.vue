@@ -15,6 +15,7 @@ import type {
   PluginPythonStatus,
   RepositoryRow,
   ScanProgress,
+  StorageType,
 } from "../types";
 
 const emit = defineEmits<{ toast: [text: string, error?: boolean]; changed: [] }>();
@@ -228,7 +229,15 @@ const lastWarnings = ref<{
   anchor_failed: number;
 } | null>(null);
 
-const form = reactive({ drive: "", ip: "", host: "" });
+const form = reactive({
+  drive: "",
+  ip: "",
+  host: "",
+  /** v0.7.0：仓库类型（hdd 走缓存池搬运后启动；ssd 原地直玩） */
+  storageType: "hdd" as StorageType,
+});
+/** 正在编辑的仓库 id（null = 新建） */
+const editingRepoId = ref<number | null>(null);
 const unlisteners: UnlistenFn[] = [];
 
 // ---- v2：缓存池 ----
@@ -437,7 +446,28 @@ function lastSegment(path: string): string {
   return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
 }
 
-async function addRepo() {
+/** v0.7.0：从现有仓库回填表单（编辑流程） */
+function startEdit(repo: RepositoryRow) {
+  const locatorOf = (kind: string) =>
+    repo.locators.find((l) => l.kind === kind)?.path_template ?? "";
+  form.drive = locatorOf("drive");
+  form.ip = locatorOf("ip");
+  form.host = locatorOf("host");
+  form.storageType = repo.storage_type;
+  editingRepoId.value = repo.id;
+  showForm.value = true;
+}
+
+function resetRepoForm() {
+  form.drive = "";
+  form.ip = "";
+  form.host = "";
+  form.storageType = "hdd";
+  editingRepoId.value = null;
+  showForm.value = false;
+}
+
+async function submitRepo() {
   const drive = form.drive.trim();
   if (!drive) {
     emit("toast", "盘符路径为必填项", true);
@@ -450,13 +480,35 @@ async function addRepo() {
   const payload: NewRepository = {
     relative_root: lastSegment(drive),
     locators,
+    storage_type: form.storageType,
   };
+  const editingId = editingRepoId.value;
+  if (editingId !== null) {
+    // v0.7.0：切换仓库类型会改变整个存储管理逻辑，提交前二次确认
+    const before = repos.value.find((r) => r.id === editingId);
+    if (before && before.storage_type !== form.storageType) {
+      const ok = await askConfirm(
+        "更改仓库类型",
+        "更改仓库类型将切换存储管理逻辑，请确认后继续。",
+        { confirmText: "确认更改" },
+      );
+      if (!ok) return;
+    }
+    try {
+      await api.updateRepository(editingId, payload);
+      resetRepoForm();
+      await loadRepos();
+      emit("changed");
+      emit("toast", "仓库已更新");
+    } catch (e) {
+      // 被后端硬约束拦截（已缓存 / 在途任务 / 运行中游戏）时原样展示原因
+      emit("toast", errorText(e), true);
+    }
+    return;
+  }
   try {
     await api.addRepository(payload);
-    form.drive = "";
-    form.ip = "";
-    form.host = "";
-    showForm.value = false;
+    resetRepoForm();
     await loadRepos();
     // v0.5.0：通知 App.vue 重拉仓库 + 全库档案（侧栏与主页同步刷新）
     emit("changed");
@@ -474,6 +526,9 @@ async function removeRepo(repo: RepositoryRow) {
     if (pv.active_task_count > 0) {
       emit("toast", "该仓库还有搬运任务，请先取消任务再删除", true);
       blocked = true;
+    } else if (pv.storage_type === "ssd") {
+      // v0.7.0：本机 SSD 原地直玩，不涉及缓存池副本，提示只说明删元数据
+      extra = "\n\n该仓库为本机 SSD（原地直玩）：仅移除库内档案与元数据，不删除磁盘上的游戏源文件。";
     } else if (pv.cache_count > 0) {
       extra =
         `\n\n该仓库有 ${pv.cache_count} 个游戏在缓存池中（占用 ${formatBytes(pv.cache_bytes)}），` +
@@ -909,10 +964,24 @@ onUnmounted(() => {
                 }}
               </button>
               <span class="muted" style="margin-left: 8px">{{ r.name }}</span>
+              <!-- v0.7.0：仓库类型标识 -->
+              <span
+                class="tag"
+                :class="r.storage_type === 'ssd' ? 'ok' : ''"
+                style="margin-left: 6px"
+                :title="
+                  r.storage_type === 'ssd'
+                    ? '本机 SSD：原地直玩，不占用缓存池'
+                    : 'HDD：先搬运到缓存池再启动'
+                "
+              >
+                {{ r.storage_type === "ssd" ? "本机 SSD" : "HDD" }}
+              </span>
             </div>
             <div style="display: flex; gap: 6px">
               <button :disabled="scanning || busy" @click="scan(r)">扫描</button>
               <button @click="checkRepo(r)">检测</button>
+              <button :disabled="scanning || busy" @click="startEdit(r)">编辑</button>
               <button class="danger" :disabled="scanning" @click="removeRepo(r)">删除</button>
             </div>
           </div>
@@ -946,6 +1015,9 @@ onUnmounted(() => {
         </button>
 
         <div v-if="showForm" class="repo-item" style="margin-top: 12px">
+          <div v-if="editingRepoId !== null" class="faint" style="margin-bottom: 8px">
+            正在编辑已有仓库：#{{ editingRepoId }}（修改后点「保存修改」）
+          </div>
           <div class="field">
             <label>盘符路径 *</label>
             <input v-model="form.drive" placeholder="例如 Z:\Game" />
@@ -958,10 +1030,40 @@ onUnmounted(() => {
             <label>主机名路径</label>
             <input v-model="form.host" placeholder="可选，例如 \\nas\资源盘\Game" />
           </div>
-          <div class="faint" style="margin: 4px 0 12px">
-            盘符为必填；检测与扫描时按 盘符 → IP → 主机名 的可达性依次尝试。
+          <!-- v0.7.0：仓库类型 -->
+          <div class="field">
+            <label>仓库类型</label>
+            <div
+              class="unit-toggle"
+              title="HDD：先搬运到缓存池再启动，保护仓库本体；SSD：原地直玩，不占用缓存池。建库后可改，但需先清空该仓库缓存并停止游戏。"
+            >
+              <button
+                type="button"
+                :class="{ active: form.storageType === 'hdd' }"
+                @click="form.storageType = 'hdd'"
+              >
+                HDD（默认）
+              </button>
+              <button
+                type="button"
+                :class="{ active: form.storageType === 'ssd' }"
+                @click="form.storageType = 'ssd'"
+              >
+                SSD
+              </button>
+            </div>
           </div>
-          <button class="primary" @click="addRepo">确认添加</button>
+          <div class="faint" style="margin: 4px 0 12px">
+            盘符为必填；检测与扫描时按 盘符 → IP → 主机名 的可达性依次尝试。<br />
+            HDD：先搬运到缓存池再启动，保护仓库本体；SSD：原地直玩，不占用缓存池。
+            建库后可改类型，但需先清空该仓库缓存并停止游戏。
+          </div>
+          <div style="display: flex; gap: 8px">
+            <button class="primary" @click="submitRepo">
+              {{ editingRepoId !== null ? "保存修改" : "确认添加" }}
+            </button>
+            <button v-if="editingRepoId !== null" @click="resetRepoForm">取消编辑</button>
+          </div>
         </div>
       </div>
     </div>

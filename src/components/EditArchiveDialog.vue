@@ -166,6 +166,9 @@ const metaHeavySnapshot = ref("");
 
 const versions = computed(() => props.detail.versions);
 
+/** v0.7.0：所属仓库为 SSD（原地直玩）——缓存池相关配置与文案全部隐藏 */
+const isSsdRepo = computed(() => props.detail.repo_storage_type === "ssd");
+
 const activeVersion = computed<GameVersionRow | null>(() => {
   if (!activeKey.value.startsWith("v:")) return null;
   const id = Number(activeKey.value.slice(2));
@@ -997,6 +1000,8 @@ function taskOf(v: GameVersionRow) {
 function positionLabel(v: GameVersionRow): string {
   const task = taskOf(v);
   if (task) return task.direction === "writeback" ? "回写中" : "搬运中";
+  // v0.7.0：SSD 仓库原地直玩，不参与缓存池搬运
+  if (isSsdRepo.value) return "本机 SSD";
   return states.value[v.id]?.cached ? "缓存池 SSD" : "仓库 HDD";
 }
 
@@ -1459,9 +1464,27 @@ async function deleteActiveVersion() {
   }
   const v = activeVersion.value;
   if (!v) return;
+  // v0.7.0：先取缓存联动预览——运行中 / 在途任务直接拦截，池内有副本则醒目预警
+  let cacheWarn = "";
+  try {
+    const pv = await api.getVersionDeletePreview(v.id);
+    if (pv.is_playing || pv.active_task_count > 0) {
+      emit("toast", "当前游戏正在运行或存在搬运/回写任务，请先停止后再删除", true);
+      return;
+    }
+    if (pv.cached_version_count > 0) {
+      cacheWarn =
+        `\n\n⚠ 会联动清理掉缓存池中的文件（共 ${pv.cached_version_count} 个版本，` +
+        `约 ${formatBytes(pv.cached_bytes)}），可能会导致存档、补丁缺失。`;
+    }
+  } catch (e) {
+    emit("toast", errorText(e), true);
+    return;
+  }
   const ok = await askConfirm(
     "删除版本",
-    `将删除版本「${v.display_name}」并加入黑名单。\n\n这会丢弃该版本的启动项配置与备注，且重新扫描不会恢复（取消拉黑也不会）。`,
+    `将删除版本「${v.display_name}」并加入黑名单。\n\n这会丢弃该版本的启动项配置与备注，且重新扫描不会恢复（取消拉黑也不会）。` +
+      cacheWarn,
     { confirmText: "删除", danger: true },
   );
   if (!ok) return;
@@ -1847,7 +1870,7 @@ async function requestClose() {
             </div>
 
             <!-- 第 3 行：启动项 | 用户路径 -->
-            <div class="earc-grid2">
+            <div class="earc-grid2" :class="{ 'earc-grid-single': isSsdRepo }">
             <div class="earc-launch-sec">
               <div class="earc-launch-head">
                 <span class="earc-launch-title">
@@ -2007,8 +2030,8 @@ async function requestClose() {
               </div>
             </div>
 
-            <!-- 用户路径 -->
-            <div>
+            <!-- 用户路径（v0.7.0：本机 SSD 无搬运 / 回写，隐藏该配置） -->
+            <div v-if="!isSsdRepo">
               <div class="earc-label-row">
                 <span class="earc-label">
                   用户路径（存档 / 配置文件目录，用于跨版本注入与回写）
@@ -2056,9 +2079,9 @@ async function requestClose() {
                     <button
                       type="button"
                       class="tag earc-path-link"
-                      :class="isCached(activeVersion) ? 'ok' : 'off'"
+                      :class="isCached(activeVersion) || isSsdRepo ? 'ok' : 'off'"
                       :title="
-                        isCached(activeVersion)
+                        isCached(activeVersion) && !isSsdRepo
                           ? '点击在文件管理器中打开缓存池目录'
                           : '点击在文件管理器中打开仓库目录'
                       "
@@ -2086,13 +2109,16 @@ async function requestClose() {
                   </span>
                 </div>
                 <div class="earc-meta-cell">
-                  <span class="k">锚点 / 基线</span>
+                  <span class="k">锚点{{ isSsdRepo ? "" : " / 基线" }}</span>
                   <span class="v">
-                    {{ anchorStateText(activeAlter) }} ·
-                    {{ activeAlter?.baseline_ready ? "已建立" : "未建立" }}
+                    {{ anchorStateText(activeAlter) }}
+                    <template v-if="!isSsdRepo">
+                      · {{ activeAlter?.baseline_ready ? "已建立" : "未建立" }}
+                    </template>
                   </span>
                 </div>
-                <div class="earc-meta-cell">
+                <!-- v0.7.0：变更组是缓存池搬运 / 回写的产物，本机 SSD 不展示 -->
+                <div v-if="!isSsdRepo" class="earc-meta-cell">
                   <span class="k">变更组</span>
                   <span class="v mono">
                     BG {{ activeAlter?.bg_count ?? 0 }} · UD {{ activeAlter?.ud_count ?? 0 }} ·
