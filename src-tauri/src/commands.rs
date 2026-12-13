@@ -18,9 +18,9 @@ use crate::locator;
 use crate::metadata;
 use crate::plugins;
 use crate::models::{
-    AlterRef, AlterSummary, AppPathsInfo, BlocklistRow, CacheConfig, CacheUsage, CollectionRow,
-    DeleteCachePreview, ExecutableRow, ExeCandidate, GameDetail, GameMetadataPatch, GameRow,
-    GameVersionRow, LocatorKind, MetaImageKind, MetadataConflictChoice, MetadataCreators,
+    AlterRef, AlterSummary, AppPathsInfo, AppUpdateInfo, BlocklistRow, CacheConfig, CacheUsage,
+    CollectionRow, DeleteCachePreview, ExecutableRow, ExeCandidate, GameDetail, GameMetadataPatch,
+    GameRow, GameVersionRow, LocatorKind, MetaImageKind, MetadataConflictChoice, MetadataCreators,
     MetadataDetailSection, MetadataFetchOutcome, MetadataSearchItem, MissingGameRow, NetworkConfig,
     NewRepository, RepositoryDeletePreview, RepositoryLocator, RepositoryRow, ScanPhase,
     ScanProgress, ScanScope, ScanSummary, SearchHint, TransferPreflight, TransferTaskView,
@@ -3930,6 +3930,135 @@ pub fn get_app_paths(app: AppHandle) -> AppResult<AppPathsInfo> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// v0.7.0 v2：Git 版本更新检测（GitHub Releases）
+// ---------------------------------------------------------------------------
+
+/// GitHub Releases 最新发布接口（SakuGame 仓库）
+const UPDATE_API_URL: &str = "https://api.github.com/repos/yeonalbus/SakuGame/releases/latest";
+/// 更新检查超时（秒）
+const UPDATE_TIMEOUT_SECS: u64 = 10;
+/// Release 正文长度上限（避免超大 Issue 正文撑爆 IPC 载荷）
+const UPDATE_NOTES_MAX_CHARS: usize = 4000;
+
+/// 版本号比较：`latest` 是否比 `current` 新。
+///
+/// 口径：剥离 `v` / `V` 前缀与 `-` / `+` 之后的预发布 / 构建后缀，按 `major.minor.patch`
+/// 数值元组比较（缺失段按 0 处理）。任一侧无法解析时返回 `false`——宁可漏报也不误报更新。
+pub(crate) fn is_newer_version(current: &str, latest: &str) -> bool {
+    fn parse(raw: &str) -> Option<(u64, u64, u64)> {
+        let text = raw.trim();
+        let text = text.strip_prefix(['v', 'V']).unwrap_or(text);
+        let core = text.split(['-', '+']).next().unwrap_or(text);
+        if core.trim().is_empty() {
+            return None;
+        }
+        let mut nums = [0u64; 3];
+        for (idx, seg) in core.split('.').take(3).enumerate() {
+            let digits: String = seg.trim().chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.is_empty() {
+                return None;
+            }
+            nums[idx] = digits.parse().ok()?;
+        }
+        Some((nums[0], nums[1], nums[2]))
+    }
+    match (parse(current), parse(latest)) {
+        (Some(cur), Some(lat)) => lat > cur,
+        _ => false,
+    }
+}
+
+/// 解析 GitHub `releases/latest` 响应（纯函数，便于单测）。
+pub(crate) fn parse_latest_release(raw: &str, current: &str) -> AppResult<AppUpdateInfo> {
+    let value: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|e| AppError::Network(format!("GitHub Releases 响应解析失败：{e}")))?;
+    let tag = value
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if tag.is_empty() {
+        return Err(AppError::Network(
+            "GitHub Releases 响应缺少 tag_name（该仓库可能还没有正式发布）".into(),
+        ));
+    }
+    let latest_version = tag
+        .strip_prefix(['v', 'V'])
+        .unwrap_or(tag)
+        .to_string();
+    let notes = value
+        .get("body")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s.chars().count() > UPDATE_NOTES_MAX_CHARS {
+                s.chars().take(UPDATE_NOTES_MAX_CHARS).collect::<String>()
+            } else {
+                s.to_string()
+            }
+        });
+    Ok(AppUpdateInfo {
+        current_version: current.to_string(),
+        latest_version,
+        has_update: is_newer_version(current, tag),
+        release_url: value
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or(UPDATE_API_URL)
+            .to_string(),
+        notes,
+        published_at: value
+            .get("published_at")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+    })
+}
+
+/// 请求 GitHub Releases 最新发布并与当前版本比对（阻塞实现，命令层走 `spawn_blocking`）。
+fn fetch_latest_release(db: &Db, current: &str) -> AppResult<AppUpdateInfo> {
+    let cfg = metadata::get_network_config(db)?;
+    let client = metadata::build_client(&cfg, UPDATE_TIMEOUT_SECS)?;
+    let resp = client
+        .get(UPDATE_API_URL)
+        .header(reqwest::header::USER_AGENT, format!("SakuGame/{current}"))
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .map_err(|e| AppError::Network(format!("请求 GitHub Releases 失败：{e}")))?;
+    let status = resp.status();
+    let body = resp
+        .text()
+        .map_err(|e| AppError::Network(format!("读取 GitHub Releases 响应失败：{e}")))?;
+    // GitHub 对未认证请求限流（403）时给出可读原因，避免前端只看到一句 HTTP 状态码
+    if status.as_u16() == 403 {
+        return Err(AppError::Network(
+            "GitHub 拒绝了本次请求（可能触发访问频率限制或代理异常），请稍后再试".into(),
+        ));
+    }
+    if !status.is_success() {
+        return Err(AppError::Network(format!(
+            "GitHub Releases 返回 HTTP {}",
+            status.as_u16()
+        )));
+    }
+    parse_latest_release(&body, current)
+}
+
+/// 检查应用是否有新版本（启动静默检查与「设置 → 关于」手动检查共用）。
+#[tauri::command]
+pub async fn check_app_update(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> AppResult<AppUpdateInfo> {
+    let db = state.db.clone();
+    // 当前版本取 Tauri 运行时版本，与前端 getVersion() 同源，避免两处版本号口径不一致
+    let current = app.package_info().version.to_string();
+    tauri::async_runtime::spawn_blocking(move || fetch_latest_release(&db, &current))
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+}
+
 /// 通用「在文件管理器中打开」：`select = true` 时定位并高亮目标本身（用于 `.db` 文件）。
 ///
 /// 复用 `tauri_plugin_opener`：Windows 下走 `SHOpenFolderAndSelectItems`，不像手写
@@ -5876,5 +6005,62 @@ mod tests {
         assert!(!parse_bool_setting("false"));
         assert!(!parse_bool_setting("0"));
         assert!(!parse_bool_setting(""));
+    }
+
+    // ---- v0.7.0 v2：Git 版本更新检测 ----
+
+    #[test]
+    fn is_newer_version_compares_semver_tuples() {
+        // 常规升级
+        assert!(is_newer_version("0.6.0", "v0.7.0"));
+        assert!(is_newer_version("0.6.0", "V0.7.0"));
+        assert!(is_newer_version("0.6.0", "0.7.0"));
+        assert!(is_newer_version("0.6.9", "0.7.0"));
+        assert!(!is_newer_version("0.7.0", "0.7.0"));
+        assert!(!is_newer_version("0.7.0", "v0.6.9"));
+        // 数值比较而非字典序
+        assert!(is_newer_version("0.9.0", "0.10.0"));
+        assert!(!is_newer_version("0.10.0", "0.9.0"));
+        // 预发布后缀按主版本比较：预发布不高于正式版
+        assert!(is_newer_version("0.7.0", "0.7.1-beta.2"));
+        assert!(!is_newer_version("0.7.0", "0.7.0-rc1"));
+        // 缺失段按 0 处理
+        assert!(is_newer_version("0.7", "0.7.1"));
+        assert!(!is_newer_version("0.7.1", "0.7"));
+        // 无法解析的一律不提示更新
+        assert!(!is_newer_version("0.7.0", "latest"));
+        assert!(!is_newer_version("", "0.7.0"));
+        assert!(!is_newer_version("0.7.0", ""));
+        assert!(!is_newer_version("0.7.x", "0.8.0"));
+    }
+
+    #[test]
+    fn parse_latest_release_extracts_fields() {
+        let raw = r###"{
+            "tag_name": "v0.8.0",
+            "html_url": "https://github.com/yeonalbus/SakuGame/releases/tag/v0.8.0",
+            "body": "## 更新内容\n- 新增启动器插件",
+            "published_at": "2026-02-01T10:00:00Z"
+        }"###;
+        let info = parse_latest_release(raw, "0.7.0").expect("解析应成功");
+        assert_eq!(info.current_version, "0.7.0");
+        assert_eq!(info.latest_version, "0.8.0", "tag 应剥离 v 前缀");
+        assert!(info.has_update);
+        assert_eq!(
+            info.release_url,
+            "https://github.com/yeonalbus/SakuGame/releases/tag/v0.8.0"
+        );
+        assert!(info.notes.as_deref().unwrap_or("").contains("启动器插件"));
+        assert_eq!(info.published_at.as_deref(), Some("2026-02-01T10:00:00Z"));
+
+        // 同版本：不提示更新
+        let same = parse_latest_release(raw, "0.8.0").expect("解析应成功");
+        assert!(!same.has_update);
+        assert_eq!(same.latest_version, "0.8.0");
+
+        // 缺 tag_name → 明确报错
+        assert!(parse_latest_release(r#"{"html_url":"x"}"#, "0.7.0").is_err());
+        // 非法 JSON → 网络错误
+        assert!(parse_latest_release("not json", "0.7.0").is_err());
     }
 }

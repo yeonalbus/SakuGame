@@ -6,6 +6,7 @@ import type {
   AlterRef,
   AlterSummary,
   AppPathsInfo,
+  AppUpdateInfo,
   BlocklistRow,
   CacheConfig,
   CacheUsage,
@@ -267,6 +268,8 @@ export const api = {
 
   // ---- v0.5.0：应用路径 / 文件管理器直达 ----
   getAppPaths: () => invoke<AppPathsInfo>("get_app_paths"),
+  /** v0.7.0 v2：检查 GitHub Releases 是否有新版本（启动静默 / 关于页手动共用） */
+  checkAppUpdate: () => invoke<AppUpdateInfo>("check_app_update"),
   /** `select = true` 时在文件管理器中定位并高亮目标（用于 `.db` 文件） */
   openInExplorer: (path: string, select = false) =>
     invoke<void>("open_in_explorer", { path, select }),

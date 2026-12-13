@@ -3,12 +3,14 @@ import { ref, reactive, computed, onMounted, onUnmounted } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorText, formatBytes, onScanFailed, onScanFinished, onScanProgress } from "../api";
 import MarkdownSubsetCard from "../components/MarkdownSubsetCard.vue";
 import MissingGamesDialog from "../components/MissingGamesDialog.vue";
 import { askConfirm } from "../confirm";
 import type {
   AppPathsInfo,
+  AppUpdateInfo,
   BlocklistRow,
   CacheUsage,
   NewRepository,
@@ -244,6 +246,36 @@ const version = ref("");
 const showForm = ref(false);
 const busy = ref(false);
 const missingDialogRepo = ref<{ id: number; name: string } | null>(null);
+
+// ---- v0.7.0 v2：Git 版本更新检测（关于页手动检查）----
+const updateChecking = ref(false);
+const updateResult = ref<AppUpdateInfo | null>(null);
+const updateError = ref("");
+
+async function checkAppUpdate() {
+  if (updateChecking.value) return;
+  updateChecking.value = true;
+  updateError.value = "";
+  try {
+    updateResult.value = await api.checkAppUpdate();
+  } catch (e) {
+    updateResult.value = null;
+    updateError.value = errorText(e);
+  } finally {
+    updateChecking.value = false;
+  }
+}
+
+/** 用系统默认浏览器打开最新 Release 页面 */
+async function openReleasePage() {
+  const url = updateResult.value?.release_url;
+  if (!url) return;
+  try {
+    await openUrl(url);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
 
 /** 最近一次扫描的可见性告警明细 */
 const lastWarnings = ref<{
@@ -1359,6 +1391,26 @@ onUnmounted(() => {
           <dd>{{ version }}</dd>
           <dt>构筑版本号</dt>
           <dd>{{ version }}</dd>
+          <dt>更新检查</dt>
+          <dd>
+            <div class="update-check-row">
+              <button type="button" class="sm" :disabled="updateChecking" @click="checkAppUpdate">
+                {{ updateChecking ? "检查中…" : "检查更新" }}
+              </button>
+              <span v-if="updateResult" class="update-check-result">
+                <template v-if="updateResult.has_update">
+                  发现新版本 v{{ updateResult.latest_version }}，
+                  <button type="button" class="path-link" @click="openReleasePage">
+                    前往下载
+                  </button>
+                </template>
+                <template v-else>已是最新版本（v{{ updateResult.current_version }}）</template>
+              </span>
+              <span v-else-if="updateError" class="update-check-error" :title="updateError">
+                {{ updateError }}
+              </span>
+            </div>
+          </dd>
           <dt>SakuGame 数据库路径</dt>
           <dd>
             <button
@@ -1412,3 +1464,27 @@ onUnmounted(() => {
     />
   </div>
 </template>
+
+<style scoped>
+/* v0.7.0 v2：关于页「更新检查」行 */
+.update-check-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.update-check-result {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.update-check-error {
+  font-size: 12px;
+  color: var(--danger);
+  max-width: 460px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>

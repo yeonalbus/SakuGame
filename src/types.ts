@@ -449,6 +449,22 @@ export interface AppPathsInfo {
   meta_dir: string;
 }
 
+/** v0.7.0 v2：一次版本更新检查的结果（GitHub Releases 最新发布 vs 当前版本） */
+export interface AppUpdateInfo {
+  /** 当前应用版本（与 getVersion() 同源） */
+  current_version: string;
+  /** 最新发布版本（已剥离 tag 的 v 前缀） */
+  latest_version: string;
+  /** 最新版本是否高于当前版本 */
+  has_update: boolean;
+  /** GitHub Release 页面地址（用系统默认浏览器打开） */
+  release_url: string;
+  /** Release 正文（可能为空） */
+  notes: string | null;
+  /** 发布时间（ISO 8601） */
+  published_at: string | null;
+}
+
 // ---- v0.3.0：在线元数据 & 网络配置 ----
 
 export interface NetworkConfig {

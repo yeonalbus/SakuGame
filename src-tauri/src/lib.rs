@@ -121,6 +121,8 @@ pub fn run() {
             commands::import_user_note_image,
             commands::open_plugin_dir,
             commands::get_app_paths,
+            // v0.7.0 v2：Git 版本更新检测
+            commands::check_app_update,
             commands::open_in_explorer,
             commands::open_repository_path,
             commands::open_version_path,

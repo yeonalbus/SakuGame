@@ -1080,3 +1080,26 @@ pub struct AppPathsInfo {
     /// 本地元数据根目录
     pub meta_dir: String,
 }
+
+// ---------------------------------------------------------------------------
+// v0.7.0 v2：Git 版本更新检测（GitHub Releases）
+// ---------------------------------------------------------------------------
+
+/// 一次更新检查的结果（`releases/latest` 与当前应用版本的比对产物）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppUpdateInfo {
+    /// 当前应用版本（与前端 `getVersion()` 同源）
+    pub current_version: String,
+    /// 最新发布版本（已剥离 tag 的 `v` / `V` 前缀）
+    pub latest_version: String,
+    /// 最新版本是否高于当前版本
+    pub has_update: bool,
+    /// GitHub Release 页面地址（点击用系统默认浏览器打开）
+    pub release_url: String,
+    /// Release 正文（可能为空）
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// 发布时间（ISO 8601 字符串）
+    #[serde(default)]
+    pub published_at: Option<String>,
+}

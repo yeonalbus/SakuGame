@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import Sidebar from "./components/Sidebar.vue";
 import TitleBar from "./components/TitleBar.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
@@ -19,7 +20,14 @@ import {
   registerScrollContainer,
   setContainerScrollTop,
 } from "./scrollMemory";
-import type { CollectionRow, GameRow, HomeScope, RepositoryRow, ViewKey } from "./types";
+import type {
+  AppUpdateInfo,
+  CollectionRow,
+  GameRow,
+  HomeScope,
+  RepositoryRow,
+  ViewKey,
+} from "./types";
 
 const view = ref<ViewKey>("home");
 const selectedGameId = ref<number | null>(null);
@@ -197,6 +205,40 @@ function showToast(text: string, error = false) {
   }, 3600);
 }
 
+// ---------------------------------------------------------------------------
+// v0.7.0 v2：Git 版本更新检测（启动静默检查 + 克制提示条）
+// ---------------------------------------------------------------------------
+
+/** 检查到的新版本（null = 无更新 / 尚未返回 / 静默失败） */
+const updateInfo = ref<AppUpdateInfo | null>(null);
+/** 用户点了 × 关闭本次提示（不落盘，重启后重新提示） */
+const updateBannerClosed = ref(false);
+let updateTimer: number | undefined;
+
+/**
+ * 启动约 3s 后的静默检查：任何网络 / 代理 / 限流 / 超时错误一律吞掉，
+ * 只在 `has_update === true` 时通过提示条打扰用户一次。
+ */
+async function silentCheckUpdate() {
+  try {
+    const info = await api.checkAppUpdate();
+    if (info.has_update) updateInfo.value = info;
+  } catch {
+    /* 静默：离线、代理异常、GitHub 限流都不提示 */
+  }
+}
+
+/** 用系统默认浏览器打开 Release 页面 */
+async function openReleasePage() {
+  const info = updateInfo.value;
+  if (!info) return;
+  try {
+    await openUrl(info.release_url);
+  } catch (e) {
+    showToast(errorText(e), true);
+  }
+}
+
 /** 视图对应的「列表页 key」；非列表页返回 null */
 function targetListKey(next: ViewKey): string | null {
   if (next === "home") return homeScopeKey(homeScope.value);
@@ -302,10 +344,13 @@ onMounted(async () => {
       }
     }),
   );
+  // v0.7.0 v2：延迟 3s 静默检查更新，不阻塞首个可用帧
+  updateTimer = window.setTimeout(() => void silentCheckUpdate(), 3000);
 });
 
 onUnmounted(() => {
   registerScrollContainer("main", null);
+  window.clearTimeout(updateTimer);
   for (const off of unlisteners) off();
 });
 </script>
@@ -388,6 +433,27 @@ onUnmounted(() => {
       </section>
     </main>
 
+    <!-- v0.7.0 v2：发现新版本的克制提示条（点击前往发布页，可关闭本次） -->
+    <div v-if="updateInfo && !updateBannerClosed" class="update-banner">
+      <button
+        type="button"
+        class="ub-main"
+        :title="`前往 GitHub Release 查看 v${updateInfo.latest_version}`"
+        @click="openReleasePage"
+      >
+        <span class="ub-dot" />
+        <span class="ub-text">发现新版本 v{{ updateInfo.latest_version }}</span>
+      </button>
+      <button
+        type="button"
+        class="ub-close"
+        title="关闭本次提示"
+        @click="updateBannerClosed = true"
+      >
+        ×
+      </button>
+    </div>
+
     <div v-if="toast" class="toast" :class="{ error: toast.error }">{{ toast.text }}</div>
 
     <!-- v0.5.0：极简新建收藏弹窗 -->
@@ -426,3 +492,67 @@ onUnmounted(() => {
     <ConfirmDialog />
   </div>
 </template>
+
+<style scoped>
+/* v0.7.0 v2：发现新版本提示条（贴左侧栏、避开右下 toast） */
+.update-banner {
+  position: fixed;
+  left: calc(var(--sidebar-w, 200px) + 20px);
+  bottom: 18px;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  padding: 4px 6px 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(91, 140, 255, 0.45);
+  background: rgba(32, 37, 49, 0.96);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  font-size: 12px;
+  color: var(--text);
+}
+
+.ub-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #b7cdff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ub-main:hover:not(:disabled) {
+  background: rgba(91, 140, 255, 0.16);
+  border-color: transparent;
+  color: #d3e2ff;
+}
+
+.ub-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(91, 140, 255, 0.18);
+}
+
+.ub-close {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.ub-close:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: transparent;
+  color: var(--text);
+}
+</style>
