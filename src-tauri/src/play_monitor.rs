@@ -30,6 +30,8 @@ use crate::models::PlayStateEvent;
 pub const TICK_SECS: u64 = 2;
 /// `starting` 未扫到进程的最长等待（草案 30~60s 区间，取中值 45s）
 pub const START_TIMEOUT_SECS: i64 = 45;
+/// v0.7.0 v2：`starting` 超时下限（启动器插件声明的 `start_timeout_secs` 小于该值一律钳到 10s）
+pub const MIN_START_TIMEOUT_SECS: i64 = 10;
 /// 单次心跳最大累加秒数（防休眠 / 睡眠导致时长暴涨）
 pub const HEARTBEAT_CAP_SECS: i64 = 10;
 /// 退场防抖：连续扫不到的次数（每次 2~3s，合计约 6~9s）
@@ -74,11 +76,21 @@ pub struct PlaySession {
     pub miss_ticks: u32,
     /// 本次会话是否已计过次数
     pub counted: bool,
+    /// v0.7.0 v2：本次会话的 `starting` 超时秒数（启动器插件可覆盖默认 45s；下限 10s）
+    pub start_timeout_secs: i64,
 }
 
 impl PlaySession {
     /// 新建会话：`starting` 态，尚未开始计时
-    pub fn new(version_id: i64, root_prefix: String, now: Instant) -> Self {
+    ///
+    /// `start_timeout_secs` 为本次会话的 `starting` 超时（插件启动器可声明更长等待，
+    /// 如 MTool 首次注入较慢；小于 `MIN_START_TIMEOUT_SECS` 一律钳到下限）。
+    pub fn new(
+        version_id: i64,
+        root_prefix: String,
+        start_timeout_secs: i64,
+        now: Instant,
+    ) -> Self {
         PlaySession {
             version_id,
             root_prefix,
@@ -90,6 +102,7 @@ impl PlaySession {
             persisted_secs: 0,
             miss_ticks: 0,
             counted: false,
+            start_timeout_secs: start_timeout_secs.max(MIN_START_TIMEOUT_SECS),
         }
     }
 
@@ -156,7 +169,8 @@ pub fn step(s: &mut PlaySession, alive: bool, now: Instant) -> StepOutcome {
                 s.miss_ticks = 0;
                 s.last_flush = now;
                 out.event = Some(StepEvent::Started);
-            } else if now.saturating_duration_since(s.started).as_secs() as i64 >= START_TIMEOUT_SECS
+            } else if now.saturating_duration_since(s.started).as_secs() as i64
+                >= s.start_timeout_secs
             {
                 out.event = Some(StepEvent::Timeout);
                 out.finished = true;
@@ -380,8 +394,15 @@ impl PlayMonitor {
         self.ensure_idle(version_id, AppError::PlayStatsLocked)
     }
 
-    /// 注册新会话：`starting` 态并立刻推送事件
+    /// 注册新会话：`starting` 态并立刻推送事件（使用默认 45s `starting` 超时）
     pub fn start(&self, version_id: i64, version_root: &Path) {
+        self.start_with_timeout(version_id, version_root, START_TIMEOUT_SECS);
+    }
+
+    /// 注册新会话并指定 `starting` 超时秒数（v0.7.0 v2：启动器插件 / Steam 启动可放宽等待）。
+    ///
+    /// 超时下限由 `MIN_START_TIMEOUT_SECS` 兜住（`PlaySession::new` 内钳制）。
+    pub fn start_with_timeout(&self, version_id: i64, version_root: &Path, timeout_secs: i64) {
         let now = Instant::now();
         let prefix = normalize_dir_prefix(version_root);
         {
@@ -391,7 +412,7 @@ impl PlayMonitor {
             };
             sessions.insert(
                 version_id,
-                PlaySession::new(version_id, prefix, now),
+                PlaySession::new(version_id, prefix, timeout_secs, now),
             );
         }
         self.emit(version_id, STATUS_STARTING, None);
@@ -599,7 +620,12 @@ mod tests {
     }
 
     fn playing_session(now: Instant) -> PlaySession {
-        let mut s = PlaySession::new(1, "d:\\cache\\r01\\g\\ver\\".into(), now);
+        let mut s = PlaySession::new(
+            1,
+            "d:\\cache\\r01\\g\\ver\\".into(),
+            START_TIMEOUT_SECS,
+            now,
+        );
         s.status = STATUS_PLAYING;
         s
     }
@@ -608,7 +634,7 @@ mod tests {
     #[test]
     fn starting_switches_to_playing_on_first_alive() {
         let base = Instant::now();
-        let mut s = PlaySession::new(1, "d:\\cache\\".into(), base);
+        let mut s = PlaySession::new(1, "d:\\cache\\".into(), START_TIMEOUT_SECS, base);
         assert_eq!(s.status, STATUS_STARTING);
 
         let out = step(&mut s, false, base + Duration::from_secs(2));
@@ -629,7 +655,7 @@ mod tests {
     #[test]
     fn starting_times_out_after_45s() {
         let base = Instant::now();
-        let mut s = PlaySession::new(1, "d:\\cache\\".into(), base);
+        let mut s = PlaySession::new(1, "d:\\cache\\".into(), START_TIMEOUT_SECS, base);
         for t in (2..=44).step_by(2) {
             let out = step(&mut s, false, base + Duration::from_secs(t));
             assert!(!out.finished, "45s 内不得提前判定超时（{t}s）");
@@ -639,6 +665,33 @@ mod tests {
         assert!(last.finished);
         assert_eq!(last.add_secs, 0);
         assert!(!last.incr_count, "超时会话不计次");
+    }
+
+    /// v0.7.0 v2：启动器可放宽 `starting` 超时（MTool 首次注入较慢 → 120s）
+    #[test]
+    fn custom_start_timeout_is_honored() {
+        let base = Instant::now();
+        let mut s = PlaySession::new(1, "d:\\cache\\".into(), 120, base);
+        assert_eq!(s.start_timeout_secs, 120);
+
+        // 45s 早已超过默认阈值，但本会话按 120s 等待
+        for t in (2..=118).step_by(2) {
+            let out = step(&mut s, false, base + Duration::from_secs(t));
+            assert!(!out.finished, "自定义 120s 内不得提前超时（{t}s）");
+        }
+        let last = step(&mut s, false, base + Duration::from_secs(120));
+        assert_eq!(last.event, Some(StepEvent::Timeout));
+        assert!(last.finished);
+
+        // 下限钳制：小于 10s 一律按 10s 处理，避免插件写出 0 / 负值
+        assert_eq!(
+            PlaySession::new(1, "d:\\cache\\".into(), 3, base).start_timeout_secs,
+            MIN_START_TIMEOUT_SECS
+        );
+        assert_eq!(
+            PlaySession::new(1, "d:\\cache\\".into(), -5, base).start_timeout_secs,
+            MIN_START_TIMEOUT_SECS
+        );
     }
 
     /// 心跳累加封顶 10s（休眠 / 卡顿不暴涨）
@@ -854,6 +907,40 @@ mod tests {
         // 会话已清空，二次 flush 不再写库
         monitor.flush_all_on_exit();
         assert_eq!(read_stats(&monitor.db), (count, secs));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v0.7.0 v2：`start_with_timeout` 把超时写进会话；`start` 沿用默认 45s
+    #[test]
+    fn start_with_timeout_sets_session_timeout() {
+        let (db, dir) = temp_db("timeout_start");
+        let monitor = PlayMonitor::new(Arc::new(db));
+        monitor.start_with_timeout(7, Path::new(r"D:\Cache\R01\G\Ver"), 120);
+        assert_eq!(monitor.status(7), STATUS_STARTING);
+        assert_eq!(
+            monitor
+                .inner
+                .sessions
+                .lock()
+                .unwrap()
+                .get(&7)
+                .unwrap()
+                .start_timeout_secs,
+            120
+        );
+
+        monitor.start(8, Path::new(r"D:\Cache\R01\G\Ver2"));
+        assert_eq!(
+            monitor
+                .inner
+                .sessions
+                .lock()
+                .unwrap()
+                .get(&8)
+                .unwrap()
+                .start_timeout_secs,
+            START_TIMEOUT_SECS
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

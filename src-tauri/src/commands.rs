@@ -2821,9 +2821,11 @@ pub fn get_version_states(
 // 启动（v2 / v0.7.0）
 // ---------------------------------------------------------------------------
 
-/// 启动解析所需的版本 + 仓库元信息（v0.7.0：按仓库 `storage_type` 分流 HDD / SSD）
+/// 启动解析所需的版本 + 仓库元信息（v0.7.0：按仓库 `storage_type` 分流 HDD / SSD；
+/// v0.7.0 v2：追加版本级启动配置 `launch_mode` / `launcher_ids` / `steam_appid`）
 #[derive(Debug, Clone)]
 pub(crate) struct LaunchMeta {
+    pub game_id: i64,
     pub game_type: String,
     pub version_status: String,
     pub version_rel: String,
@@ -2831,6 +2833,10 @@ pub(crate) struct LaunchMeta {
     /// `hdd`（缓存池搬运后启动）或 `ssd`（仓库内原地直玩）
     pub storage_type: String,
     pub is_offline: bool,
+    /// `direct`（原生直启）/ `steam`（内置 Steam）/ `plugins`（插件启动器链）
+    pub launch_mode: String,
+    pub launcher_ids: Vec<String>,
+    pub steam_appid: Option<String>,
 }
 
 /// 启动目标：版本层根（游玩进程判活前缀）与启动项绝对路径
@@ -2840,9 +2846,13 @@ pub(crate) struct LaunchTarget {
     pub exe_abs: PathBuf,
 }
 
+/// v0.7.0 v2：Steam 协议启动的 `starting` 超时（Steam 客户端冷启动 + 反作弊初始化较慢）
+const STEAM_START_TIMEOUT_SECS: i64 = 120;
+
 fn load_launch_meta(conn: &Connection, version_id: i64) -> AppResult<LaunchMeta> {
     conn.query_row(
-        "SELECT v.game_type, v.status, v.relative_path, g.repository_id, r.storage_type, r.is_offline
+        "SELECT v.game_id, v.game_type, v.status, v.relative_path, g.repository_id,
+                r.storage_type, r.is_offline, v.launch_mode, v.launcher_ids_json, v.steam_appid
          FROM game_versions v
          JOIN games g ON g.id = v.game_id
          JOIN repositories r ON r.id = g.repository_id
@@ -2850,17 +2860,99 @@ fn load_launch_meta(conn: &Connection, version_id: i64) -> AppResult<LaunchMeta>
         params![version_id],
         |r| {
             Ok(LaunchMeta {
-                game_type: r.get(0)?,
-                version_status: r.get(1)?,
-                version_rel: r.get(2)?,
-                repository_id: r.get(3)?,
-                storage_type: r.get(4)?,
-                is_offline: r.get::<_, i64>(5)? != 0,
+                game_id: r.get(0)?,
+                game_type: r.get(1)?,
+                version_status: r.get(2)?,
+                version_rel: r.get(3)?,
+                repository_id: r.get(4)?,
+                storage_type: r.get(5)?,
+                is_offline: r.get::<_, i64>(6)? != 0,
+                // v0.7.0 v2：版本级启动配置（旧库由 v15 迁移补 launch_mode='direct'）
+                launch_mode: r.get(7)?,
+                launcher_ids: parse_json_string_list(r.get(8)?),
+                steam_appid: r.get(9)?,
             })
         },
     )
     .optional()?
     .ok_or(AppError::VersionNotFound(version_id))
+}
+
+/// v0.7.0 v2：解析版本层根目录（不含启动项），供 Steam 启动与插件启动链复用。
+///
+/// - `ssd`：仓库内原地版本目录（离线 / 版本缺失先拦截，**不**读缓存池配置）；
+/// - `hdd`：缓存池内 `cache_entries(status='ok')` 落点（未缓存报「请先搬运」）。
+pub(crate) fn resolve_version_root(
+    db: &Db,
+    version_id: i64,
+    meta: &LaunchMeta,
+) -> AppResult<PathBuf> {
+    if meta.storage_type == "ssd" {
+        if meta.version_status != "ok" {
+            return Err(AppError::LaunchFailed("版本目录已缺失".into()));
+        }
+        let repo_root = if meta.is_offline {
+            None
+        } else {
+            match resolve_repository(db, meta.repository_id) {
+                Ok(root) => Some(PathBuf::from(root)),
+                Err(AppError::RepositoryUnreachable) => None,
+                Err(err) => return Err(err),
+            }
+        };
+        let root = repo_root.ok_or_else(|| AppError::LaunchFailed("仓库未连接".into()))?;
+        return Ok(join_rel(&root, &meta.version_rel));
+    }
+    let pool = cache::pool_root(db)?;
+    let dest_rel: Option<String> = db.with(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT dest_rel FROM cache_entries WHERE version_id=?1 AND status='ok'",
+                params![version_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    })?;
+    let dest_rel =
+        dest_rel.ok_or_else(|| AppError::LaunchFailed("该版本尚未缓存，请先搬运".into()))?;
+    Ok(cache::join_rel(&pool, &dest_rel))
+}
+
+/// v0.7.0 v2：Steam AppID 解析（纯函数）：版本覆写 > 元数据 `workno` > 缺失报错。
+///
+/// 口径复用 `metadata::is_steam_appid`（4~7 位纯数字或 `store.steampowered.com/app/<id>` 链接），
+/// 与在线元数据抓取时的 AppID 识别保持一致；版本覆写填写非法时直接拦截，**不**静默回退元数据。
+pub(crate) fn pick_steam_appid(
+    version_appid: Option<&str>,
+    metadata_workno: Option<&str>,
+) -> AppResult<String> {
+    if let Some(raw) = version_appid.map(str::trim).filter(|v| !v.is_empty()) {
+        return metadata::is_steam_appid(raw).ok_or_else(|| {
+            AppError::InvalidInput(format!(
+                "Steam AppID 必须为纯数字或 Steam 商店链接：{raw}"
+            ))
+        });
+    }
+    if let Some(appid) = metadata_workno.and_then(metadata::is_steam_appid) {
+        return Ok(appid);
+    }
+    Err(AppError::LaunchFailed(
+        "未配置 Steam AppID，请先在插件配置中填写或抓取 Steam 元数据".into(),
+    ))
+}
+
+/// 读库取元数据 `workno`（`source = 'steam'`）后按优先级解析 AppID。
+fn resolve_steam_appid(db: &Db, meta: &LaunchMeta) -> AppResult<String> {
+    let workno: Option<String> = db.with(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT workno FROM game_metadata WHERE game_id=?1 AND source='steam'",
+                params![meta.game_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    })?;
+    pick_steam_appid(meta.steam_appid.as_deref(), workno.as_deref())
 }
 
 /// 启动前置拦截：压缩包形态一律「未就绪」（HDD / SSD 同口径）
@@ -2930,8 +3022,8 @@ pub(crate) fn resolve_ssd_launch_target(
     })
 }
 
-/// 当前版本的选中启动项（相对仓库根）
-fn selected_executable(db: &Db, version_id: i64) -> AppResult<String> {
+/// 当前版本的选中启动项（相对仓库根；`None` = 未选定 / 已失效）
+fn selected_executable_opt(db: &Db, version_id: i64) -> AppResult<Option<String>> {
     db.with(|conn| {
         Ok(conn
             .query_row(
@@ -2941,8 +3033,12 @@ fn selected_executable(db: &Db, version_id: i64) -> AppResult<String> {
                 |r| r.get(0),
             )
             .optional()?)
-    })?
-    .ok_or(AppError::LaunchNoExecutable)
+    })
+}
+
+/// 当前版本的选中启动项（相对仓库根），未选定即报错
+fn selected_executable(db: &Db, version_id: i64) -> AppResult<String> {
+    selected_executable_opt(db, version_id)?.ok_or(AppError::LaunchNoExecutable)
 }
 
 /// 按扩展名分派启动方式：`.exe` 直接执行；`.bat` / `.cmd` 走 `cmd /C`；其余交给系统默认程序。
@@ -2980,6 +3076,12 @@ fn spawn_launch_item(exe_abs: &Path, abs_str: &str) -> AppResult<()> {
 /// v0.7.0：按所属仓库 `storage_type` 分流——
 /// - `hdd`：从缓存池 `cache_entries(status='ok')` 落点启动（先搬运后游玩）；
 /// - `ssd`：直接在仓库内原地启动，全程不读缓存池配置。
+///
+/// v0.7.0 v2：按版本 `launch_mode` 分派——
+/// - `direct`：沿用 HDD / SSD 分流直接拉起启动项（与旧版行为完全一致）；
+/// - `steam`：`explorer steam://rungameid/<AppID>`（AppID：版本覆写 > 元数据 `workno`）；
+/// - `plugins`：`plugins::resolve_launcher_chain` 求值后按 `env → hook → exe` 串联拉起，
+///   监控口径（是否计时 / `starting` 超时）由启动链声明决定。
 #[tauri::command]
 pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
     let db = &state.db;
@@ -2987,10 +3089,57 @@ pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
     // v0.5.0：同一版本处于 starting / playing 时拦截重复启动
     state.play.ensure_launchable(version_id)?;
 
-    let exe_rel = selected_executable(db, version_id)?;
+    // v0.7.0 v2：先解析版本元信息与启动配置；压缩包形态一律拦截（各分支同口径）
     let meta = db.with(|conn| load_launch_meta(conn, version_id))?;
     ensure_launchable_meta(&meta)?;
 
+    // ---- 内置 Steam 启动 ----
+    if meta.launch_mode == "steam" {
+        let appid = resolve_steam_appid(db, &meta)?;
+        let version_root = resolve_version_root(db, version_id, &meta)?;
+        std::process::Command::new("explorer")
+            .arg(format!("steam://rungameid/{appid}"))
+            .spawn()
+            .map_err(|e| AppError::LaunchFailed(format!("拉起 Steam 客户端失败：{e}")))?;
+        // Steam 客户端冷启动 / 反作弊初始化较慢，统一放宽 `starting` 超时到 120s
+        state
+            .play
+            .start_with_timeout(version_id, &version_root, STEAM_START_TIMEOUT_SECS);
+        return Ok(());
+    }
+
+    // ---- 插件启动器链（env → hook → exe） ----
+    if meta.launch_mode == "plugins" {
+        let version_root = resolve_version_root(db, version_id, &meta)?;
+        // 启动项可为空（如「仅打开 MTool 主页」）：是否强制要求由启动链的 require_game_exe 决定
+        let exe_rel = selected_executable_opt(db, version_id)?;
+        let exe_abs = exe_rel
+            .as_deref()
+            .map(|rel| exe_abs_of(&version_root, &meta.version_rel, rel));
+        let cmd = plugins::resolve_launcher_chain(
+            db,
+            &meta.launcher_ids,
+            exe_abs.as_deref(),
+            &version_root,
+        )?;
+        // 直接创建进程（绝不拼 `cmd /C` 命令行字符串）
+        std::process::Command::new(&cmd.program)
+            .args(&cmd.args)
+            .current_dir(&cmd.cwd)
+            .spawn()
+            .map_err(|e| {
+                AppError::LaunchFailed(format!("启动失败（{}）：{e}", cmd.program.display()))
+            })?;
+        if cmd.monitor_mode != "none" {
+            state
+                .play
+                .start_with_timeout(version_id, &version_root, cmd.start_timeout_secs);
+        }
+        return Ok(());
+    }
+
+    // ---- 原生直启（direct，以及老库缺省值） ----
+    let exe_rel = selected_executable(db, version_id)?;
     let is_ssd = meta.storage_type == "ssd";
     let target = if is_ssd {
         // 只读内存态 is_offline；离线时不再探测，直接报「仓库未连接」
@@ -4571,6 +4720,50 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, AppError::ArchiveUnsupported));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- v0.7.0 v2：Steam 启动 AppID 解析（版本覆写 > 元数据 workno > 缺失报错） ----
+
+    #[test]
+    fn steam_appid_priority_version_then_metadata_then_error() {
+        // 版本覆写优先（trim 后使用）
+        assert_eq!(
+            pick_steam_appid(Some(" 1234567 "), Some("7654321")).unwrap(),
+            "1234567"
+        );
+        // 版本未填 → 元数据 workno 兜底
+        assert_eq!(pick_steam_appid(Some("   "), Some("7654321")).unwrap(), "7654321");
+        assert_eq!(pick_steam_appid(None, Some("7654321")).unwrap(), "7654321");
+        // 元数据 workno 非纯数字（如同人站编号 RJ123456）→ 视为缺失
+        let err = pick_steam_appid(None, Some("RJ123456")).unwrap_err();
+        assert!(
+            matches!(err, AppError::LaunchFailed(ref m) if m.contains("未配置 Steam AppID")),
+            "非数字 workno 不得当作 AppID：{err}"
+        );
+        // 全都缺 → 明确提示去填写或抓取元数据
+        let err = pick_steam_appid(None, None).unwrap_err();
+        assert!(
+            matches!(err, AppError::LaunchFailed(ref m)
+                if m == "未配置 Steam AppID，请先在插件配置中填写或抓取 Steam 元数据"),
+            "{err}"
+        );
+        // 版本覆写非纯数字 → 直接报填写错误，不静默回退元数据
+        let err = pick_steam_appid(Some("app-42"), Some("7654321")).unwrap_err();
+        assert!(
+            matches!(err, AppError::InvalidInput(ref m) if m.contains("必须为纯数字")),
+            "{err}"
+        );
+        // 版本覆写支持直接粘贴 Steam 商店链接（与元数据抓取口径一致）
+        assert_eq!(
+            pick_steam_appid(Some("https://store.steampowered.com/app/1950450/"), None).unwrap(),
+            "1950450"
+        );
+        // 3 位数字不算 AppID
+        let err = pick_steam_appid(None, Some("123")).unwrap_err();
+        assert!(
+            matches!(err, AppError::LaunchFailed(ref m) if m.contains("未配置 Steam AppID")),
+            "{err}"
+        );
     }
 
     #[test]

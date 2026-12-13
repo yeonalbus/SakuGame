@@ -915,6 +915,389 @@ pub(crate) fn config_setting(config: &Value, key: &str) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// v0.7.0 v2：分层启动链求值（协议 §3 / §3.1）
+// ---------------------------------------------------------------------------
+
+/// `{{target_args}}`：唯一允许的「数组展开」占位符，只能作为独立参数元素使用。
+const TARGET_ARGS: &str = "{{target_args}}";
+/// 系统路径长度提示边界（沿用直启口径）
+const MAX_EXE_PATH_CHARS: usize = 260;
+
+/// 启动链求值结果：拉起外部工具所需的程序 / 参数 / 工作目录 / 监控口径。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedLaunchCommand {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    /// `version_dir`（按版本目录前缀计活计时）或 `none`（不计时）
+    pub monitor_mode: String,
+    /// 本次会话的 `starting` 超时秒数（链中最大值，下限 45s）
+    pub start_timeout_secs: i64,
+}
+
+/// 单层启动器的求值上下文（占位符取值来源，协议 §3）。
+struct EvalContext<'a> {
+    /// `{{exe}}`：游戏生效启动项的绝对路径
+    exe: Option<&'a Path>,
+    /// `{{target_exe}}`：下一层要执行的可执行文件（最内层时 = `{{exe}}`）
+    target_exe: Option<&'a Path>,
+    /// `{{exe_dir}}`：游戏启动项所在目录
+    exe_dir: Option<&'a Path>,
+    /// `{{version_dir}}`：版本层根目录
+    version_dir: &'a Path,
+    /// `{{config.<key>}}`：本层启动器所属插件配置
+    config: &'a Value,
+}
+
+impl EvalContext<'_> {
+    fn resolve(&self, name: &str) -> AppResult<String> {
+        let path_of = |value: Option<&Path>, label: &str| -> AppResult<String> {
+            value
+                .map(|p| p.to_string_lossy().to_string())
+                .ok_or_else(|| {
+                    AppError::InvalidInput(format!(
+                        "占位符 {{{{{label}}}}} 不可用：该版本未指定游戏启动项"
+                    ))
+                })
+        };
+        match name {
+            "exe" => path_of(self.exe, "exe"),
+            "target_exe" => path_of(self.target_exe, "target_exe"),
+            "exe_dir" => path_of(self.exe_dir, "exe_dir"),
+            "version_dir" => Ok(self.version_dir.to_string_lossy().to_string()),
+            "target_args" => Err(AppError::InvalidInput(
+                "{{target_args}} 只能作为独立参数元素使用，不得与其他字符拼接".into(),
+            )),
+            _ => match name.strip_prefix("config.") {
+                Some(key) if !key.is_empty() => Ok(config_setting(self.config, key)),
+                _ => Err(AppError::InvalidInput(format!(
+                    "启动器参数含未知占位符 {{{{{name}}}}}（可用：{{{{exe}}}} / {{{{target_exe}}}} / {{{{target_args}}}} / {{{{exe_dir}}}} / {{{{version_dir}}}} / {{{{config.<key>}}}}）"
+                ))),
+            },
+        }
+    }
+}
+
+/// 单字符串模板求值：只在单个 argv 槽位内替换占位符，绝不做二次空格拆分（协议 §3 硬约束）。
+fn eval_template(tpl: &str, ctx: &EvalContext) -> AppResult<String> {
+    let mut out = String::with_capacity(tpl.len());
+    let mut rest = tpl;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let end = after.find("}}").ok_or_else(|| {
+            AppError::InvalidInput(format!("启动器参数模板占位符未闭合：{tpl}"))
+        })?;
+        let name = after[..end].trim();
+        out.push_str(&ctx.resolve(name)?);
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// 某一层的求值结果（cwd / monitor 合并依据）
+struct LayerEval {
+    layer: String,
+    cwd: String,
+    tool_exe: PathBuf,
+}
+
+/// 启动器所属插件的当前配置（`settings_schema.default` 兜底 + 已保存值覆盖）。
+fn launcher_plugin_config(
+    db: &Db,
+    reg: &Registry,
+    launcher: &ActiveLauncher,
+) -> AppResult<Value> {
+    let plugin = reg
+        .plugins
+        .iter()
+        .find(|p| p.id == launcher.plugin_id)
+        .ok_or_else(|| {
+            AppError::InvalidInput(format!(
+                "启动器所属插件未启用：{}（请到「设置 → 扩展插槽」检查）",
+                launcher.plugin_id
+            ))
+        })?;
+    build_config(db, &plugin.manifest)
+}
+
+/// 求值一条分层启动链（协议 §3.1），返回可直接 `spawn` 的命令。
+///
+/// 顺序约定：`env`（外）→ `hook`（内）→ 游戏本体 `{{exe}}`；用户勾选顺序不影响结果。
+/// 所有校验失败一律返回可读错误，**禁止**静默替换占位符或跳过校验。
+pub fn resolve_launcher_chain(
+    db: &Db,
+    launcher_keys: &[String],
+    game_exe: Option<&Path>,
+    version_dir: &Path,
+) -> AppResult<ResolvedLaunchCommand> {
+    let empty_chain = || {
+        AppError::InvalidInput(
+            "该版本未选择任何启动器，请先在「编辑档案 → 插件配置」勾选启动器".into(),
+        )
+    };
+    if launcher_keys.is_empty() {
+        return Err(empty_chain());
+    }
+    let reg = snapshot_registry();
+
+    // 1) 启动器必须存在且所属插件已启用
+    let mut picked: Vec<&ActiveLauncher> = Vec::new();
+    for raw in launcher_keys {
+        let key = raw.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let Some((plugin_id, launcher_id)) = key.split_once(':') else {
+            return Err(AppError::InvalidInput(format!(
+                "启动器标识格式错误：{key}（应为 <plugin_id>:<launcher_id>）"
+            )));
+        };
+        let found = reg
+            .launchers
+            .iter()
+            .find(|l| l.plugin_id == plugin_id && l.launcher.id == launcher_id)
+            .ok_or_else(|| {
+                AppError::InvalidInput(format!(
+                    "启动器不存在或所属插件未启用：{key}（请到「设置 → 扩展插槽」检查插件）"
+                ))
+            })?;
+        if !picked
+            .iter()
+            .any(|p| p.plugin_id == found.plugin_id && p.launcher.id == found.launcher.id)
+        {
+            picked.push(found);
+        }
+    }
+    if picked.is_empty() {
+        return Err(empty_chain());
+    }
+
+    // 2) 互斥校验（协议 §3.1.2）
+    let standalone_count = picked
+        .iter()
+        .filter(|l| l.launcher.layer == "standalone")
+        .count();
+    if standalone_count > 0 && picked.len() > 1 {
+        return Err(AppError::InvalidInput(
+            "独立模式启动器不可与其他启动器组合，请只保留 1 项".into(),
+        ));
+    }
+    let hook_count = picked
+        .iter()
+        .filter(|l| l.launcher.layer == "hook")
+        .count();
+    if hook_count > 1 {
+        return Err(AppError::InvalidInput(
+            "注入层（hook）启动器同一版本最多勾选 1 个".into(),
+        ));
+    }
+
+    // 3) required_config 必须已配置非空
+    let mut configs: HashMap<String, Value> = HashMap::new();
+    for l in &picked {
+        let config = launcher_plugin_config(db, &reg, l)?;
+        let missing: Vec<String> = l
+            .launcher
+            .required_config
+            .iter()
+            .filter(|key| config_setting(&config, key).trim().is_empty())
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            return Err(AppError::InvalidInput(format!(
+                "启动器「{}」尚未配置：{}，请前往「设置 → 扩展插槽」补全",
+                l.launcher.label,
+                missing.join("、")
+            )));
+        }
+        configs.insert(l.plugin_id.clone(), config);
+    }
+
+    // 4) 排层：env（外）→ hook（内），同层保持用户勾选顺序；standalone 自成单层链
+    let mut ordered: Vec<&ActiveLauncher> = Vec::new();
+    for layer in ["env", "hook"] {
+        for l in &picked {
+            if l.launcher.layer == layer {
+                ordered.push(l);
+            }
+        }
+    }
+    if ordered.is_empty() {
+        ordered = picked.clone();
+    }
+
+    // 5) 游戏启动项前置校验（长度 / 存在性 / 扩展名白名单）
+    let needs_game_exe = ordered.iter().any(|l| l.launcher.require_game_exe);
+    if needs_game_exe {
+        let exe = game_exe.ok_or(AppError::LaunchNoExecutable)?;
+        if exe.to_string_lossy().chars().count() > MAX_EXE_PATH_CHARS {
+            return Err(AppError::LaunchFailed(
+                "启动项路径超过系统 260 字符限制，游戏可能无法启动".into(),
+            ));
+        }
+        if !exe.is_file() {
+            return Err(AppError::LaunchFailed(
+                "启动项文件不存在，请检查文件是否完整".into(),
+            ));
+        }
+        let ext = exe
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        for l in &ordered {
+            let exts = &l.launcher.supported_exts;
+            if !exts.is_empty()
+                && !exts
+                    .iter()
+                    .any(|s| s.trim_start_matches('.').eq_ignore_ascii_case(&ext))
+            {
+                return Err(AppError::InvalidInput(format!(
+                    "启动器「{}」不支持 .{} 启动项（允许：{}）",
+                    l.launcher.label,
+                    ext,
+                    exts.join(" / ")
+                )));
+            }
+        }
+    } else if game_exe.is_none() {
+        // 无游戏启动项时只允许「独立模式 + 不要求 game_exe」（如仅打开 MTool 主页）
+        let only_standalone = ordered.len() == 1 && ordered[0].launcher.layer == "standalone";
+        if !only_standalone {
+            return Err(AppError::LaunchNoExecutable);
+        }
+    }
+
+    // 6) 从内向外逐层求值：最内层目标是游戏启动项本身
+    let exe_dir = game_exe.and_then(|p| p.parent());
+    let mut cur_exe: Option<PathBuf> = game_exe.map(|p| p.to_path_buf());
+    let mut cur_args: Vec<String> = Vec::new();
+    let mut layers: Vec<LayerEval> = Vec::new();
+
+    for l in ordered.iter().rev() {
+        let config = configs
+            .get(&l.plugin_id)
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let ctx = EvalContext {
+            exe: game_exe,
+            target_exe: cur_exe.as_deref(),
+            exe_dir,
+            version_dir,
+            config: &config,
+        };
+
+        // executable：求值 → 空值 / 文件不存在一律拦截
+        let tool_raw = eval_template(&l.launcher.executable, &ctx)?;
+        let tool_str = tool_raw.trim();
+        if tool_str.is_empty() {
+            return Err(AppError::InvalidInput(format!(
+                "启动器「{}」的工具路径为空，请前往「设置 → 扩展插槽」配置",
+                l.launcher.label
+            )));
+        }
+        let tool_exe = PathBuf::from(tool_str);
+        if !tool_exe.is_file() {
+            return Err(AppError::InvalidInput(format!(
+                "启动器「{}」的工具不存在：{}，请前往「设置 → 扩展插槽」检查路径",
+                l.launcher.label,
+                tool_exe.display()
+            )));
+        }
+
+        // args：条件参数组 · 单槽位模板替换 · `{{target_args}}` 原地展开
+        let mut next_args: Vec<String> = Vec::new();
+        for item in &l.launcher.args {
+            match item {
+                LauncherArgItem::Literal(tpl) => {
+                    if tpl == TARGET_ARGS {
+                        next_args.extend(cur_args.iter().cloned());
+                    } else {
+                        next_args.push(eval_template(tpl, &ctx)?);
+                    }
+                }
+                LauncherArgItem::Conditional { when_set, values } => {
+                    let Some(key) = when_set.trim().strip_prefix("config.") else {
+                        return Err(AppError::InvalidInput(format!(
+                            "启动器「{}」的条件参数 when_set 仅支持 config.<key>：{when_set}",
+                            l.launcher.label
+                        )));
+                    };
+                    if config_setting(&config, key).trim().is_empty() {
+                        continue;
+                    }
+                    for value in values {
+                        if value == TARGET_ARGS {
+                            next_args.extend(cur_args.iter().cloned());
+                        } else {
+                            next_args.push(eval_template(value, &ctx)?);
+                        }
+                    }
+                }
+            }
+        }
+
+        layers.push(LayerEval {
+            layer: l.launcher.layer.clone(),
+            cwd: l.launcher.cwd.clone(),
+            tool_exe: tool_exe.clone(),
+        });
+        cur_exe = Some(tool_exe);
+        cur_args = next_args;
+    }
+
+    let program = cur_exe.ok_or_else(|| AppError::InvalidInput("启动链为空".into()))?;
+    // `layers` 的入链顺序 = 从内向外求值顺序：index 0 为最内层（最贴近游戏本体）
+    let innermost = layers
+        .first()
+        .ok_or_else(|| AppError::InvalidInput("启动链为空".into()))?;
+    let dir_of = |p: &Path| -> PathBuf {
+        p.parent()
+            .map(|d| d.to_path_buf())
+            .unwrap_or_else(|| version_dir.to_path_buf())
+    };
+
+    // 7) cwd 合并（协议 §3.1.3）：hook 声明 tool_dir 时以其工具目录为准，否则取最内层启动器的 cwd
+    let cwd = if let Some(hook) = layers
+        .iter()
+        .find(|l| l.layer == "hook" && l.cwd == "tool_dir")
+    {
+        dir_of(&hook.tool_exe)
+    } else {
+        match innermost.cwd.as_str() {
+            "tool_dir" => dir_of(&innermost.tool_exe),
+            "version_dir" => version_dir.to_path_buf(),
+            _ => exe_dir
+                .map(|d| d.to_path_buf())
+                .unwrap_or_else(|| version_dir.to_path_buf()),
+        }
+    };
+
+    // 8) monitor 合并（协议 §3.1.4）：standalone + none 才不计时，否则取链中最大超时（下限 45s）
+    let only_standalone = ordered.len() == 1 && ordered[0].launcher.layer == "standalone";
+    let monitor_mode = if only_standalone && ordered[0].launcher.monitor.mode == "none" {
+        "none".to_string()
+    } else {
+        "version_dir".to_string()
+    };
+    let start_timeout_secs = ordered
+        .iter()
+        .map(|l| l.launcher.monitor.start_timeout_secs)
+        .max()
+        .unwrap_or(45)
+        .max(45);
+
+    Ok(ResolvedLaunchCommand {
+        program,
+        args: cur_args,
+        cwd,
+        monitor_mode,
+        start_timeout_secs,
+    })
+}
+
 /// 激活词表 DTO（分组 + 词条），供前端「设置 - 扩展插槽」与编辑弹窗使用。
 pub fn active_catalog_dto() -> ActiveCatalogDto {
     let catalog = crate::catalog::catalog();
@@ -1760,6 +2143,386 @@ mod tests {
             .unwrap();
         assert!(le.configured);
         assert!(le.missing_config_keys.is_empty());
+    }
+
+    // ---- v0.7.0 v2：分层启动链求值（协议 §3 / §3.1） ----
+
+    /// 启动链测试包：LE（env，可选 -runas）、MTool（hook，tool_dir）、MTool 主页（standalone, none），
+    /// 另有两项故意写错的参数模板用于验证求值硬约束。
+    const CHAIN_MANIFEST: &str = r#"{
+  "schema_version": 1,
+  "id": "chain-pack",
+  "name": "链式启动测试包",
+  "version": "0.1.0",
+  "capabilities": {
+    "launchers": [
+      {
+        "id": "le_run",
+        "label": "LE 启动",
+        "layer": "env",
+        "executable": "{{config.le_proc_path}}",
+        "args": [
+          { "when_set": "config.profile_guid", "values": ["-runas", "{{config.profile_guid}}"] },
+          "{{target_exe}}",
+          "{{target_args}}"
+        ],
+        "cwd": "exe_dir",
+        "supported_exts": ["exe"],
+        "required_config": ["le_proc_path"],
+        "monitor": { "mode": "version_dir", "start_timeout_secs": 45 }
+      },
+      {
+        "id": "mtool_direct",
+        "label": "MTool 启动游戏",
+        "layer": "hook",
+        "executable": "{{config.mtool_path}}",
+        "args": ["{{exe}}"],
+        "cwd": "tool_dir",
+        "supported_exts": ["exe"],
+        "required_config": ["mtool_path"],
+        "monitor": { "mode": "version_dir", "start_timeout_secs": 120 }
+      },
+      {
+        "id": "mtool_manual",
+        "label": "仅打开 MTool 主页",
+        "layer": "standalone",
+        "executable": "{{config.mtool_path}}",
+        "args": [],
+        "cwd": "tool_dir",
+        "require_game_exe": false,
+        "required_config": ["mtool_path"],
+        "monitor": { "mode": "none" }
+      },
+      {
+        "id": "le_run_vdir",
+        "label": "LE（version_dir）",
+        "layer": "env",
+        "executable": "{{config.le_proc_path}}",
+        "args": ["{{target_exe}}", "{{target_args}}"],
+        "cwd": "version_dir",
+        "required_config": ["le_proc_path"],
+        "monitor": { "mode": "version_dir", "start_timeout_secs": 45 }
+      },
+      {
+        "id": "mtool_exe_dir",
+        "label": "MTool（exe_dir）",
+        "layer": "hook",
+        "executable": "{{config.mtool_path}}",
+        "args": ["{{exe}}"],
+        "cwd": "exe_dir",
+        "required_config": ["mtool_path"],
+        "monitor": { "mode": "version_dir", "start_timeout_secs": 60 }
+      },
+      {
+        "id": "mtool_vdir",
+        "label": "MTool（version_dir）",
+        "layer": "hook",
+        "executable": "{{config.mtool_path}}",
+        "args": ["{{exe}}"],
+        "cwd": "version_dir",
+        "required_config": ["mtool_path"],
+        "monitor": { "mode": "version_dir", "start_timeout_secs": 60 }
+      },
+      {
+        "id": "bad_placeholder",
+        "label": "坏占位符",
+        "layer": "env",
+        "executable": "{{config.le_proc_path}}",
+        "args": ["--flag={{nope}}"]
+      },
+      {
+        "id": "bad_target_args",
+        "label": "拼接 target_args",
+        "layer": "env",
+        "executable": "{{config.le_proc_path}}",
+        "args": ["--wrap={{target_args}}"]
+      }
+    ]
+  },
+  "settings_schema": [
+    { "key": "le_proc_path", "label": "LEProc", "type": "file", "default": "", "file_filters": ["exe"] },
+    { "key": "profile_guid", "label": "GUID", "type": "text", "default": "" },
+    { "key": "mtool_path", "label": "MTool", "type": "file", "default": "", "file_filters": ["exe"] }
+  ]
+}"#;
+
+    /// 造启动链环境：插件包 + 工具 / 游戏启动项落盘（求值要求 `is_file`），返回
+    /// `(db, root, le_proc, mtool, game_exe)`；`write_config = false` 用于验证 `required_config` 拦截。
+    ///
+    /// 版本层根 = `<root>/ver`，游戏启动项落在 `<root>/ver/bin/Game.exe`，
+    /// 以便区分 `exe_dir`（`ver/bin`）与 `version_dir`（`ver`）两种 cwd 口径。
+    fn chain_env(
+        tag: &str,
+        guid: &str,
+        write_config: bool,
+    ) -> (Db, PathBuf, PathBuf, PathBuf, PathBuf) {
+        let root = temp_dir(&format!("chain_{tag}"));
+        let db = temp_db(&root);
+        write_plugin(&root, "chain-pack", &[("plugin.json", CHAIN_MANIFEST)]);
+        scan_root(&db, &root).unwrap();
+
+        let tools = root.join("tools");
+        let bin = root.join("ver").join("bin");
+        fs::create_dir_all(&tools).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        let le = tools.join("LEProc.exe");
+        let mtool = tools.join("MTool.exe");
+        let game = bin.join("Game.exe");
+        for file in [&le, &mtool, &game] {
+            fs::write(file, b"x").unwrap();
+        }
+        if write_config {
+            let config = json!({
+                "le_proc_path": le.to_string_lossy(),
+                "profile_guid": guid,
+                "mtool_path": mtool.to_string_lossy(),
+            });
+            db.set_setting("plugin_config_chain-pack", &config.to_string())
+                .unwrap();
+        }
+        (db, root, le, mtool, game)
+    }
+
+    /// 单层 LE：`{{target_exe}}` 即游戏启动项，未配 GUID 时不追加 `-runas`
+    #[test]
+    fn chain_single_env_launcher_without_guid() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = RestoreGlobal;
+        let (db, root, le, _mtool, game) = chain_env("le_plain", "", true);
+        let version_dir = root.join("ver");
+        let cmd = resolve_launcher_chain(
+            &db,
+            &["chain-pack:le_run".to_string()],
+            Some(&game),
+            &version_dir,
+        )
+        .unwrap();
+        assert_eq!(cmd.program, le);
+        assert_eq!(cmd.args, vec![game.to_string_lossy().to_string()]);
+        assert_eq!(
+            cmd.cwd,
+            game.parent().unwrap(),
+            "cwd=exe_dir 即游戏启动项所在目录"
+        );
+        assert_eq!(cmd.monitor_mode, "version_dir");
+        assert_eq!(cmd.start_timeout_secs, 45);
+    }
+
+    /// 单层 LE（带 profile_guid）：条件参数组 `-runas <GUID>` 被追加
+    #[test]
+    fn chain_env_conditional_args_follow_config() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = RestoreGlobal;
+        let (db, root, le, _mtool, game) = chain_env("le_guid", "{9A1B-C2D3}", true);
+        let version_dir = root.join("ver");
+        let cmd = resolve_launcher_chain(
+            &db,
+            &["chain-pack:le_run".to_string()],
+            Some(&game),
+            &version_dir,
+        )
+        .unwrap();
+        assert_eq!(cmd.program, le);
+        assert_eq!(
+            cmd.args,
+            vec![
+                "-runas".to_string(),
+                "{9A1B-C2D3}".to_string(),
+                game.to_string_lossy().to_string()
+            ]
+        );
+    }
+
+    /// 单层 MTool（hook）：`{{exe}}` 传游戏启动项，cwd 取工具目录
+    #[test]
+    fn chain_single_hook_launcher_uses_tool_dir() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = RestoreGlobal;
+        let (db, root, _le, mtool, game) = chain_env("mtool_single", "", true);
+        let version_dir = root.join("ver");
+        let cmd = resolve_launcher_chain(
+            &db,
+            &["chain-pack:mtool_direct".to_string()],
+            Some(&game),
+            &version_dir,
+        )
+        .unwrap();
+        assert_eq!(cmd.program, mtool);
+        assert_eq!(cmd.args, vec![game.to_string_lossy().to_string()]);
+        assert_eq!(
+            cmd.cwd,
+            mtool.parent().unwrap(),
+            "cwd=tool_dir 应取 MTool 所在目录"
+        );
+        assert_eq!(cmd.start_timeout_secs, 120);
+    }
+
+    /// LE + MTool：即使逆序传入也自动排成 `LEProc.exe -> MTool.exe -> Game.exe`，
+    /// 且最终 cwd 继承 hook 的 `tool_dir`
+    #[test]
+    fn chain_sorts_env_hook_and_inherits_hook_cwd() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = RestoreGlobal;
+        let (db, root, le, mtool, game) = chain_env("le_mtool", "", true);
+        let version_dir = root.join("ver");
+        let keys = vec![
+            "chain-pack:mtool_direct".to_string(),
+            "chain-pack:le_run".to_string(),
+        ];
+        let cmd = resolve_launcher_chain(&db, &keys, Some(&game), &version_dir).unwrap();
+        assert_eq!(cmd.program, le, "最外层必须是环境层 LE");
+        assert_eq!(
+            cmd.args,
+            vec![
+                mtool.to_string_lossy().to_string(),
+                game.to_string_lossy().to_string()
+            ],
+            "LE 收到 {{target_exe}} = MTool.exe，再展开 MTool 的参数（游戏启动项）"
+        );
+        assert_eq!(
+            cmd.cwd,
+            mtool.parent().unwrap(),
+            "链内 hook 声明 tool_dir 时以 MTool 目录为最终工作目录"
+        );
+        assert_eq!(cmd.start_timeout_secs, 120, "取链中最大超时");
+    }
+
+    /// 链内没有 `hook` 声明 `tool_dir` 时，cwd 取**最内层**启动器的声明
+    /// （排层后最内层是 hook，而非最外层 env）
+    #[test]
+    fn chain_cwd_falls_back_to_innermost_launcher() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = RestoreGlobal;
+        let (db, root, le, _mtool, game) = chain_env("cwd_inner", "", true);
+        let version_dir = root.join("ver");
+        let exe_dir = game.parent().unwrap().to_path_buf();
+
+        // 外层 env 声明 version_dir，最内层 hook 声明 exe_dir → 取 hook 的 exe_dir
+        let keys = vec![
+            "chain-pack:le_run_vdir".to_string(),
+            "chain-pack:mtool_exe_dir".to_string(),
+        ];
+        let cmd = resolve_launcher_chain(&db, &keys, Some(&game), &version_dir).unwrap();
+        assert_eq!(cmd.program, le);
+        assert_eq!(
+            cmd.cwd, exe_dir,
+            "最内层 hook 的 cwd=exe_dir 应胜过外层 env 的 version_dir"
+        );
+
+        // 外层 env 声明 exe_dir，最内层 hook 声明 version_dir → 取 hook 的 version_dir
+        let keys = vec![
+            "chain-pack:le_run".to_string(),
+            "chain-pack:mtool_vdir".to_string(),
+        ];
+        let cmd = resolve_launcher_chain(&db, &keys, Some(&game), &version_dir).unwrap();
+        assert_eq!(
+            cmd.cwd, version_dir,
+            "最内层 hook 的 cwd=version_dir 应胜过外层 env 的 exe_dir"
+        );
+    }
+
+    /// MTool 手动主页：standalone + `monitor.mode = none`，无游戏启动项也可拉起
+    #[test]
+    fn chain_standalone_manual_without_game_exe() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = RestoreGlobal;
+        let (db, root, _le, mtool, _game) = chain_env("mtool_manual", "", true);
+        let version_dir = root.join("ver");
+        let cmd = resolve_launcher_chain(
+            &db,
+            &["chain-pack:mtool_manual".to_string()],
+            None,
+            &version_dir,
+        )
+        .unwrap();
+        assert_eq!(cmd.program, mtool);
+        assert!(cmd.args.is_empty());
+        assert_eq!(cmd.cwd, mtool.parent().unwrap());
+        assert_eq!(cmd.monitor_mode, "none", "手动主页不计游玩时长");
+    }
+
+    /// 未知占位符 / `{{target_args}}` 与其他字符拼接 → 一律报错，禁止静默替换为空
+    #[test]
+    fn chain_rejects_unknown_and_inlined_placeholders() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = RestoreGlobal;
+        let (db, root, _le, _mtool, game) = chain_env("bad_tpl", "", true);
+        let version_dir = root.join("ver");
+
+        let err = resolve_launcher_chain(
+            &db,
+            &["chain-pack:bad_placeholder".to_string()],
+            Some(&game),
+            &version_dir,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("未知占位符") && err.to_string().contains("nope"),
+            "未知占位符应直接报错：{err}"
+        );
+
+        let err = resolve_launcher_chain(
+            &db,
+            &["chain-pack:bad_target_args".to_string()],
+            Some(&game),
+            &version_dir,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("{{target_args}}"),
+            "{{target_args}} 不得与其他字符拼接：{err}"
+        );
+    }
+
+    /// 互斥与前置校验：standalone 混搭 / 缺失 required_config / 未选启动器 / 启动器不存在
+    #[test]
+    fn chain_rejects_mutex_and_missing_config() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = RestoreGlobal;
+
+        // 缺失 required_config：未写插件配置即拦截
+        let (db, root, _le, _mtool, game) = chain_env("no_config", "", false);
+        let version_dir = root.join("ver");
+        let err = resolve_launcher_chain(
+            &db,
+            &["chain-pack:le_run".to_string()],
+            Some(&game),
+            &version_dir,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("尚未配置") && err.to_string().contains("le_proc_path"),
+            "缺失配置应提示具体 key：{err}"
+        );
+
+        // standalone 不可与其他启动器组合
+        let (db, root, _le, _mtool, game) = chain_env("mutex", "", true);
+        let version_dir = root.join("ver");
+        let err = resolve_launcher_chain(
+            &db,
+            &[
+                "chain-pack:mtool_manual".to_string(),
+                "chain-pack:le_run".to_string(),
+            ],
+            Some(&game),
+            &version_dir,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("独立模式"), "{err}");
+
+        // 未选择任何启动器
+        let err = resolve_launcher_chain(&db, &[], Some(&game), &version_dir).unwrap_err();
+        assert!(err.to_string().contains("未选择任何启动器"), "{err}");
+
+        // 启动器不存在 / 插件未启用
+        let err = resolve_launcher_chain(
+            &db,
+            &["ghost-pack:le_run".to_string()],
+            Some(&game),
+            &version_dir,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("启动器不存在"), "{err}");
     }
 
     const MAIN_PY: &str = r#"import json
