@@ -103,6 +103,15 @@ pub fn ensure_anchor(version_root: &Path, game_uuid: &str, version_uuid: &str) -
     if !extend_path(&dir).is_dir() {
         std::fs::create_dir(extend_path(&dir))?;
     }
+    // v0.7.0：固定补齐 `SakuAlter/BG`、`SakuAlter/UD` 空骨架。
+    // 纯 SSD 仓库原地直玩、永不搬运，也需要统一目录结构（为后续「入库」铺路）；
+    // 已存在则原样保留，这里只建目录，绝不触碰其中内容。骨架创建失败只忽略，不影响锚点写入。
+    for sub in [BG_DIR, UD_DIR] {
+        let sub_dir = dir.join(sub);
+        if !extend_path(&sub_dir).is_dir() {
+            let _ = std::fs::create_dir(extend_path(&sub_dir));
+        }
+    }
     let path = dir.join(ANCHOR_FILE);
     let existing = read_anchor(&path);
     let need_write = match &existing {
@@ -387,6 +396,38 @@ mod tests {
         assert!(sync.created_at.is_some(), "created 时必须返回锚点创建时间");
         assert!(alter_dir(&dir).is_dir(), "扫描期应创建 SakuAlter 目录");
         assert_eq!(read_anchor(&anchor_path(&dir)).unwrap().version_uuid, "v-1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v0.7.0：扫描 / 启动时固定补齐空的 `SakuAlter/BG`、`SakuAlter/UD` 骨架；
+    /// 二次同步不覆盖、不删除其中已有内容
+    #[test]
+    fn ensure_anchor_creates_empty_bg_ud_skeleton() {
+        let dir = temp_dir("skeleton");
+        ensure_anchor(&dir, "g-1", "v-1").unwrap();
+        let bg = alter_dir(&dir).join(BG_DIR);
+        let ud = alter_dir(&dir).join(UD_DIR);
+        assert!(bg.is_dir(), "应创建空的 SakuAlter/BG");
+        assert!(ud.is_dir(), "应创建空的 SakuAlter/UD");
+        assert_eq!(
+            std::fs::read_dir(extend_path(&bg)).unwrap().count(),
+            0,
+            "BG 应为空目录"
+        );
+        assert_eq!(
+            std::fs::read_dir(extend_path(&ud)).unwrap().count(),
+            0,
+            "UD 应为空目录"
+        );
+
+        // 往骨架里放东西后再同步：文件保持原样
+        std::fs::write(bg.join("patch.txt"), b"keep").unwrap();
+        ensure_anchor(&dir, "g-1", "v-1").unwrap();
+        assert_eq!(
+            std::fs::read(extend_path(&bg.join("patch.txt"))).unwrap(),
+            b"keep",
+            "同步锚点不得删除 / 覆盖 BG 内的用户文件"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
