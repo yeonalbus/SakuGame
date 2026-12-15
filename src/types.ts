@@ -272,13 +272,17 @@ export interface TransferTaskView {
   task_id: number;
   repository_id: number;
   game_id: number;
-  version_id: number;
+  /** v0.8.0：pull / writeback 必填；archive（整游戏入库）固定为 null */
+  version_id: number | null;
   repo_no: string;
   game_name: string;
   version_label: string;
-  /** pull = 仓库→池；writeback = 池→仓库 SakuAlter */
-  direction: "pull" | "writeback" | string;
-  /** v2.1 阶段键：transfer / inject / baseline / detect / waiting_confirm / extract / clean / store */
+  /** pull = 仓库→池；writeback = 池→仓库 SakuAlter；archive = SSD 仓库→HDD 仓库（整游戏入库） */
+  direction: "pull" | "writeback" | "archive";
+  /**
+   * v2.1 阶段键：transfer / inject / baseline / detect / waiting_confirm / extract / clean / store；
+   * v0.8.0 archive：writing / verifying / committing / cleaning
+   */
   stage: string | null;
   /** 该任务占用的并发额度 */
   concurrency: number;
@@ -291,6 +295,14 @@ export interface TransferTaskView {
   eta_secs: number | null;
   error: string | null;
   failed_files: string[];
+  /** v0.8.0：archive 任务的目标 HDD 仓库 */
+  target_repository_id: number | null;
+  /** v0.8.0：archive 源端清理方式（delete / move_to_cache） */
+  cleanup_mode: "delete" | "move_to_cache" | null;
+  /** v0.8.0：archive 入池选定版本 */
+  keep_version_id: number | null;
+  /** v0.8.0：非致命警告（如删源被占用未删净） */
+  warning_message: string | null;
 }
 
 export interface TransferProgressEvent {
@@ -300,6 +312,31 @@ export interface TransferProgressEvent {
   speed_bps: number;
   eta_secs: number | null;
   status: TransferStatus;
+}
+
+// ---- v0.8.0：SSD → HDD 入库（archive）----
+
+/** 入库版本摘要（预检弹窗与后端落位共用） */
+export interface ArchiveVersionBrief {
+  version_id: number;
+  version_label: string;
+  size_bytes: number;
+  relative_path: string;
+}
+
+/** 入库前置预检结果（纯读，不预留空间） */
+export interface ArchivePreflightResult {
+  can_start: boolean;
+  block_reason: string | null;
+  game_bytes: number;
+  target_free_bytes: number;
+  pending_target_bytes: number;
+  has_name_conflict: boolean;
+  target_is_compact: boolean;
+  source_is_compact: boolean;
+  can_move_to_cache: boolean;
+  cache_disabled_reason: string | null;
+  versions: ArchiveVersionBrief[];
 }
 
 /** v0.5.0：游玩状态机（`idle` 未运行 / `starting` 已拉起待扫到进程 / `playing` 计时中） */

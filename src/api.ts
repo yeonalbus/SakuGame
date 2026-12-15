@@ -7,6 +7,7 @@ import type {
   AlterSummary,
   AppPathsInfo,
   AppUpdateInfo,
+  ArchivePreflightResult,
   BlocklistRow,
   CacheConfig,
   CacheUsage,
@@ -167,6 +168,32 @@ export const api = {
   cancelTransfer: (taskId: number) => invoke<void>("cancel_transfer", { taskId }),
   retryTransfer: (taskId: number) => invoke<number>("retry_transfer", { taskId }),
   removeCache: (versionId: number) => invoke<void>("remove_cache", { versionId }),
+
+  // ---- v0.8.0：SSD → HDD 整游戏入库（archive）----
+  preflightArchiveGame: (
+    gameId: number,
+    targetRepoId: number,
+    keepVersionId: number | null = null,
+  ) =>
+    invoke<ArchivePreflightResult>("preflight_archive_game", {
+      gameId,
+      targetRepoId,
+      keepVersionId,
+    }),
+  startArchiveGame: (
+    gameId: number,
+    targetRepoId: number,
+    cleanupMode: "delete" | "move_to_cache",
+    keepVersionId: number | null = null,
+  ) =>
+    invoke<number>("start_archive_game", {
+      gameId,
+      targetRepoId,
+      cleanupMode,
+      keepVersionId,
+    }),
+  retryArchiveFailedFiles: (taskId: number) =>
+    invoke<number>("retry_archive_failed_files", { taskId }),
 
   // ---- 变更组 / 回写（v2.1）----
   startWriteback: (versionId: number) => invoke<number>("start_writeback", { versionId }),

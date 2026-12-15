@@ -93,6 +93,10 @@ pub fn run() {
             commands::resume_transfer,
             commands::cancel_transfer,
             commands::retry_transfer,
+            // v0.8.0：SSD → HDD 入库（archive）
+            commands::preflight_archive_game,
+            commands::start_archive_game,
+            commands::retry_archive_failed_files,
             commands::remove_cache,
             commands::start_writeback,
             commands::get_writeback_plan,

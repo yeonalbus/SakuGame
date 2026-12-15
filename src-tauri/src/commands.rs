@@ -2652,6 +2652,58 @@ pub async fn retry_transfer(state: State<'_, AppState>, task_id: i64) -> AppResu
         .map_err(|e| AppError::Internal(e.to_string()))?
 }
 
+// ---------------------------------------------------------------------------
+// v0.8.0：SSD → HDD 入库（archive）命令
+// ---------------------------------------------------------------------------
+
+/// 入库前置预检（纯读，不预留）：供 Phase 4 弹窗在选择目标仓库 / 版本时调用
+#[tauri::command]
+pub async fn preflight_archive_game(
+    state: State<'_, AppState>,
+    game_id: i64,
+    target_repo_id: i64,
+    keep_version_id: Option<i64>,
+) -> AppResult<ArchivePreflightResult> {
+    let db = state.db.clone();
+    let play = state.play.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        preflight_archive_game_impl(&db, &play, game_id, target_repo_id, keep_version_id)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+/// 发起整游戏入库（再次预检 → 写 archive 任务 → 通知调度器）
+#[tauri::command]
+pub async fn start_archive_game(
+    state: State<'_, AppState>,
+    game_id: i64,
+    target_repo_id: i64,
+    cleanup_mode: String,
+    keep_version_id: Option<i64>,
+) -> AppResult<i64> {
+    let engine = state.transfer.clone();
+    let play = state.play.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        transfer::start_archive_game(
+            &engine,
+            &play,
+            game_id,
+            target_repo_id,
+            &cleanup_mode,
+            keep_version_id,
+        )
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+/// 入库任务重试（校验失败仅重传失败文件；其余失败阶段从原阶段继续）
+#[tauri::command]
+pub fn retry_archive_failed_files(state: State<'_, AppState>, task_id: i64) -> AppResult<i64> {
+    transfer::retry_archive_failed_files(&state.transfer, task_id)
+}
+
 /// 从缓存池移除（只删池内副本）
 ///
 /// v2.1 起「移出缓存」走 `start_writeback`（先检测变更组再确认）；

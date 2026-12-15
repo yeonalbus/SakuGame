@@ -13,9 +13,14 @@ use rusqlite::{params, OptionalExtension, Row};
 use tauri::{AppHandle, Emitter};
 
 use crate::cache::{self, join_rel};
+use crate::commands;
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
-use crate::models::{TransferProgressEvent, TransferStatus, TransferTaskView};
+use crate::hdd_writer;
+use crate::models::{
+    ArchivePlacement, TransferProgressEvent, TransferStatus, TransferTaskView,
+};
+use crate::play_monitor::PlayMonitor;
 use crate::scanner::extend_path;
 
 /// 全局文件级通道上限
@@ -521,6 +526,7 @@ fn spawn_task_thread(engine: Arc<TransferEngine>, app: AppHandle, task: TaskRow)
         let result = match task.direction.as_str() {
             "writeback" => run_writeback_task(&engine, &app, &task),
             "pull" => run_task(&engine, Some(&app), &task, &pause, &cancel, concurrency),
+            "archive" => run_archive_task(&engine, &app, &task, &pause, &cancel),
             other => Err(AppError::InvalidInput(format!(
                 "暂不支持的任务方向：{other}"
             ))),
@@ -1032,6 +1038,982 @@ pub fn resolve_repo_root(db: &Db, repository_id: i64) -> AppResult<PathBuf> {
 }
 
 // ---------------------------------------------------------------------------
+// v0.8.0：SSD → HDD 入库（archive）任务
+// ---------------------------------------------------------------------------
+
+/// 阶段推进结果：Continue = 进入下一阶段；Stop = 已落库终态 / 暂停 / 取消（线程结束）
+enum StageResult {
+    Continue,
+    Stop,
+}
+
+fn last_segment(rel: &str) -> &str {
+    rel.rsplit('/').next().unwrap_or(rel)
+}
+
+/// 入库暂存根：`<target_repo_root>/.SakuMoving_<task_id>_<game_dir>`
+fn archive_staging_root(target_root: &Path, task_id: i64, source_rel: &str) -> PathBuf {
+    target_root.join(format!(
+        ".SakuMoving_{}_{}",
+        task_id,
+        last_segment(source_rel)
+    ))
+}
+
+/// 落位计划文件：`<target_repo_root>/.SakuMoving_<task_id>.plan.json`
+/// （保证 committing 阶段崩溃恢复 / 失败重试沿用同一套目录名与重名后缀）
+fn archive_plan_file(target_root: &Path, task_id: i64) -> PathBuf {
+    target_root.join(format!(".SakuMoving_{}.plan.json", task_id))
+}
+
+/// 清理任务在目标仓库留下的 `.SakuMoving_<task_id>_*` 暂存与计划文件。
+fn cleanup_archive_staging(target_root: &Path, task_id: i64) {
+    let prefixes = [
+        format!(".sakumoving_{}_", task_id),
+        format!(".sakumoving_{}.plan.json", task_id),
+    ];
+    let rd = match std::fs::read_dir(extend_path(target_root)) {
+        Ok(rd) => rd,
+        Err(_) => return,
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if prefixes.iter().any(|p| name.starts_with(p)) {
+            let path = entry.path();
+            if path.is_dir() {
+                let _ = std::fs::remove_dir_all(extend_path(&path));
+            } else {
+                let _ = std::fs::remove_file(extend_path(&path));
+            }
+        }
+    }
+}
+
+fn archive_read_plan(path: &Path) -> AppResult<ArchivePlacement> {
+    let bytes = std::fs::read(extend_path(path))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| AppError::Internal(format!("入库落位计划解析失败：{e}")))
+}
+
+/// 与 `hdd_writer` 一致的源文件枚举（跳过符号链接 / junction 与 `.SakuMoving_*`）
+fn archive_is_reparse(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn archive_collect_files(root: &Path) -> AppResult<Vec<(String, u64)>> {
+    if !extend_path(root).is_dir() {
+        return Err(AppError::InvalidInput(format!(
+            "源目录不存在或不可读：{}",
+            root.display()
+        )));
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, prefix)) = stack.pop() {
+        for entry in std::fs::read_dir(extend_path(&dir))? {
+            let entry = entry?;
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if archive_is_reparse(&meta) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.to_ascii_lowercase().starts_with(".sakumoving_") {
+                continue;
+            }
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if meta.is_dir() {
+                stack.push((entry.path(), rel));
+            } else {
+                out.push((rel, meta.len()));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// 从 SSD 源目录重建全量清单（Blake3 源哈希），供校验阶段 / 重试路径复用。
+fn archive_source_manifest(root: &Path) -> AppResult<Vec<hdd_writer::CopiedFile>> {
+    let files = archive_collect_files(root)?;
+    let mut out = Vec::with_capacity(files.len());
+    let mut buf = vec![0u8; CHUNK];
+    for (rel, _) in files {
+        let p = join_rel(root, &rel);
+        let mut f = File::open(extend_path(&p))?;
+        let mut hasher = blake3::Hasher::new();
+        let mut size = 0u64;
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            size += n as u64;
+        }
+        out.push(hdd_writer::CopiedFile {
+            rel_path: rel,
+            size_bytes: size,
+            src_hash: hasher.finalize().to_hex().to_string(),
+        });
+    }
+    Ok(out)
+}
+
+/// 入库入队：再次执行静态预检，通过后写入 `direction='archive'` 任务行。
+pub fn start_archive_game(
+    engine: &TransferEngine,
+    play: &PlayMonitor,
+    game_id: i64,
+    target_repo_id: i64,
+    cleanup_mode: &str,
+    keep_version_id: Option<i64>,
+) -> AppResult<i64> {
+    let db = &engine.db;
+    if cleanup_mode != "delete" && cleanup_mode != "move_to_cache" {
+        return Err(AppError::InvalidInput("源端清理方式无效".into()));
+    }
+    let pre = commands::preflight_archive_game_impl(
+        db,
+        play,
+        game_id,
+        target_repo_id,
+        keep_version_id,
+    )?;
+    if !pre.can_start {
+        return Err(AppError::InvalidInput(
+            pre.block_reason
+                .unwrap_or_else(|| "入库预检未通过".to_string()),
+        ));
+    }
+    let keep_version_id = if cleanup_mode == "move_to_cache" {
+        let kid = keep_version_id.ok_or_else(|| {
+            AppError::InvalidInput("移入缓存池必须指定要保留入池的版本".into())
+        })?;
+        if !pre.versions.iter().any(|v| v.version_id == kid) {
+            return Err(AppError::InvalidInput("所选保留版本不属于该游戏".into()));
+        }
+        if !pre.can_move_to_cache {
+            return Err(AppError::InvalidInput(
+                pre.cache_disabled_reason.unwrap_or_else(|| {
+                    "缓存池容量不足或未配置，无法移入缓存池".to_string()
+                }),
+            ));
+        }
+        Some(kid)
+    } else {
+        None
+    };
+
+    let src_game = db.with(|conn| {
+        conn.query_row(
+            "SELECT repository_id, relative_path FROM games WHERE id=?1",
+            params![game_id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?
+        .ok_or(AppError::GameNotFound(game_id))
+    })?;
+    let (src_repo_id, source_rel) = src_game;
+    let src_root = resolve_repo_root(db, src_repo_id)?;
+    let src_dir = join_rel(&src_root, &source_rel);
+    let files = archive_collect_files(&src_dir)?;
+    let total_files = files.len() as i64;
+    let total_bytes: i64 = files.iter().map(|(_, s)| *s as i64).sum();
+    let placement = commands::plan_archive_placement(db, game_id, target_repo_id)?;
+    let target_slot: i64 = db.with(|conn| {
+        Ok(conn.query_row(
+            "SELECT COALESCE(cache_slot, id) FROM repositories WHERE id=?1",
+            params![target_repo_id],
+            |r| r.get::<_, i64>(0),
+        )?)
+    })?;
+
+    let inserted = db.with(|conn| {
+        conn.execute(
+            "INSERT INTO transfer_tasks(repository_id, game_id, version_id, repo_no, source_rel,
+                dest_rel, total_bytes, total_files, written_bytes, written_files, concurrency,
+                direction, stage, status, created_at, updated_at, target_repository_id,
+                cleanup_mode, keep_version_id)
+             VALUES(?1,?2,NULL,?3,?4,?5,?6,?7,0,0,1,'archive','writing','queued',?8,?8,?9,?10,?11)",
+            params![
+                src_repo_id,
+                game_id,
+                cache::repo_no(target_slot),
+                source_rel,
+                placement.target_game_rel,
+                total_bytes,
+                total_files,
+                Db::now(),
+                target_repo_id,
+                cleanup_mode,
+                keep_version_id
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    });
+    let task_id = match inserted {
+        Ok(id) => id,
+        Err(e) => {
+            if e.to_string().contains("UNIQUE constraint failed") {
+                return Err(AppError::TransferBusy);
+            }
+            return Err(e);
+        }
+    };
+    engine.notify();
+    Ok(task_id)
+}
+
+fn run_archive_task(
+    engine: &TransferEngine,
+    app: &AppHandle,
+    task: &TaskRow,
+    pause: &Arc<AtomicBool>,
+    cancel: &Arc<AtomicBool>,
+) -> AppResult<()> {
+    let meta_root = crate::metadata::saku_meta_root()?;
+    run_archive_task_in(engine, Some(app), task, pause, cancel, &meta_root)
+}
+
+/// 入库任务状态机（`_in` 便于单测注入 SakuMeta 根目录）：
+/// writing（串行写入）→ verifying（全量校验 / 仅重试失败文件）→
+/// committing（升格 / 原子落位 / 切库）→ cleaning（删源二选一）→ done。
+pub(crate) fn run_archive_task_in(
+    engine: &TransferEngine,
+    app: Option<&AppHandle>,
+    task: &TaskRow,
+    pause: &Arc<AtomicBool>,
+    cancel: &Arc<AtomicBool>,
+    meta_root: &Path,
+) -> AppResult<()> {
+    let db = &engine.db;
+    let mut cur = task.clone();
+    let mut current = cur
+        .stage
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "writing".to_string());
+    let mut manifest: Option<Vec<hdd_writer::CopiedFile>> = None;
+
+    loop {
+        let step: AppResult<StageResult> = match current.as_str() {
+            "writing" => archive_stage_writing(engine, app, &cur, pause, cancel, &mut manifest),
+            "verifying" => archive_stage_verifying(engine, app, &cur, pause, cancel, &mut manifest),
+            "committing" => archive_stage_committing(engine, app, &mut cur, meta_root),
+            "cleaning" => archive_stage_cleaning(engine, app, &cur),
+            "done" => return Ok(()),
+            other => Err(AppError::InvalidInput(format!(
+                "未知的入库阶段：{other}"
+            ))),
+        };
+        match step {
+            Ok(StageResult::Continue) => {
+                current = match current.as_str() {
+                    "writing" => "verifying".to_string(),
+                    "verifying" => "committing".to_string(),
+                    "committing" => "cleaning".to_string(),
+                    "cleaning" => "done".to_string(),
+                    other => other.to_string(),
+                };
+            }
+            Ok(StageResult::Stop) => return Ok(()),
+            Err(e) => {
+                set_error(db, cur.id, &e.to_string(), None);
+                emit_state(app, task_view(db, cur.id));
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn archive_mark_paused(
+    db: &Db,
+    app: Option<&AppHandle>,
+    task_id: i64,
+    msg: Option<&str>,
+) -> AppResult<()> {
+    db.with(|conn| {
+        conn.execute(
+            "UPDATE transfer_tasks SET status='paused', error_message=?1, updated_at=?2 WHERE id=?3",
+            params![msg, Db::now(), task_id],
+        )?;
+        Ok(())
+    })?;
+    emit_state(app, task_view(db, task_id));
+    Ok(())
+}
+
+fn archive_mark_cancelled(db: &Db, app: Option<&AppHandle>, task_id: i64) -> AppResult<()> {
+    db.with(|conn| {
+        conn.execute(
+            "UPDATE transfer_tasks SET status='cancelled', error_message=NULL, updated_at=?1 WHERE id=?2",
+            params![Db::now(), task_id],
+        )?;
+        Ok(())
+    })?;
+    emit_state(app, task_view(db, task_id));
+    Ok(())
+}
+
+fn archive_mark_done(
+    db: &Db,
+    app: Option<&AppHandle>,
+    task_id: i64,
+    warning: Option<&str>,
+) -> AppResult<()> {
+    let now = Db::now();
+    db.with(|conn| {
+        conn.execute(
+            "UPDATE transfer_tasks SET status='done', stage='done', finished_at=?1, updated_at=?1,
+                warning_message=?2, error_message=NULL, failed_files=NULL WHERE id=?3",
+            params![now, warning, task_id],
+        )?;
+        Ok(())
+    })?;
+    emit_state(app, task_view(db, task_id));
+    Ok(())
+}
+
+fn archive_stage_writing(
+    engine: &TransferEngine,
+    app: Option<&AppHandle>,
+    task: &TaskRow,
+    pause: &Arc<AtomicBool>,
+    cancel: &Arc<AtomicBool>,
+    manifest_out: &mut Option<Vec<hdd_writer::CopiedFile>>,
+) -> AppResult<StageResult> {
+    let db = &engine.db;
+    let target_repo_id = task
+        .target_repository_id
+        .ok_or_else(|| AppError::InvalidInput("入库任务缺少目标仓库".into()))?;
+    let target_root = resolve_repo_root(db, target_repo_id)?;
+    let src_root = resolve_repo_root(db, task.repository_id)?;
+    let src_game = join_rel(&src_root, &task.source_rel);
+    if !extend_path(&src_game).is_dir() {
+        return Err(AppError::InvalidInput(format!(
+            "SSD 源游戏目录不存在：{}",
+            src_game.display()
+        )));
+    }
+    let staging = archive_staging_root(&target_root, task.id, &task.source_rel);
+    // 首次 / 暂停恢复都从干净暂存开始（源目录不受影响）
+    if extend_path(&staging).exists() {
+        let _ = std::fs::remove_dir_all(extend_path(&staging));
+    }
+    let _ = std::fs::remove_file(extend_path(&archive_plan_file(&target_root, task.id)));
+
+    let files = archive_collect_files(&src_game)?;
+    let total_files = files.len() as i64;
+    let total_bytes: i64 = files.iter().map(|(_, s)| *s as i64).sum();
+    db.with(|conn| {
+        conn.execute(
+            "UPDATE transfer_tasks SET stage='writing', total_bytes=?1, total_files=?2,
+                written_bytes=0, written_files=0, error_message=NULL, failed_files=NULL,
+                updated_at=?3 WHERE id=?4",
+            params![total_bytes, total_files, Db::now(), task.id],
+        )?;
+        Ok(())
+    })?;
+    emit_state(app, task_view(db, task.id));
+
+    let opts = hdd_writer::WriteOptions::default();
+    let mut samples: VecDeque<(Instant, i64)> = VecDeque::new();
+    let mut last_emit = Instant::now() - Duration::from_millis(PROGRESS_INTERVAL_MS * 2);
+    let mut on_progress = |p: hdd_writer::WriteProgress| {
+        let now = Instant::now();
+        if now.duration_since(last_emit) < Duration::from_millis(PROGRESS_INTERVAL_MS) {
+            return;
+        }
+        last_emit = now;
+        let cur = p.written_bytes as i64;
+        samples.push_back((now, cur));
+        while samples.len() > 2
+            && now.duration_since(samples.front().unwrap().0) > Duration::from_secs(10)
+        {
+            samples.pop_front();
+        }
+        let speed = speed_bps(&samples, cur);
+        let eta = if speed > 0 {
+            Some(((p.total_bytes as i64) - cur).max(0) / speed.max(1))
+        } else {
+            None
+        };
+        emit_progress(
+            app,
+            TransferProgressEvent {
+                task_id: task.id,
+                written_bytes: cur,
+                total_bytes: p.total_bytes as i64,
+                speed_bps: speed,
+                eta_secs: eta,
+                status: TransferStatus::Running,
+            },
+        );
+        persist_progress(db, task.id, cur, p.written_files as i64);
+    };
+
+    let outcome = hdd_writer::copy_tree_serial(
+        &src_game,
+        &staging,
+        &opts,
+        &mut on_progress,
+        Some(Arc::clone(pause)),
+        Some(Arc::clone(cancel)),
+    );
+
+    match outcome {
+        Ok(hdd_writer::CopyOutcome::Completed(files)) => {
+            persist_progress(db, task.id, total_bytes, total_files);
+            emit_progress(
+                app,
+                TransferProgressEvent {
+                    task_id: task.id,
+                    written_bytes: total_bytes,
+                    total_bytes,
+                    speed_bps: 0,
+                    eta_secs: Some(0),
+                    status: TransferStatus::Running,
+                },
+            );
+            *manifest_out = Some(files);
+            set_stage(db, app, task.id, "verifying")?;
+            Ok(StageResult::Continue)
+        }
+        Ok(hdd_writer::CopyOutcome::Paused(_)) => {
+            archive_mark_paused(db, app, task.id, None)?;
+            Ok(StageResult::Stop)
+        }
+        Ok(hdd_writer::CopyOutcome::Cancelled(_)) => {
+            cleanup_archive_staging(&target_root, task.id);
+            archive_mark_cancelled(db, app, task.id)?;
+            Ok(StageResult::Stop)
+        }
+        Err(e) => {
+            if let AppError::Io(ioe) = &e {
+                if hdd_writer::is_out_of_space(ioe) {
+                    archive_mark_paused(
+                        db,
+                        app,
+                        task.id,
+                        Some("目标仓库可用空间不足，任务已暂停；请清理空间后恢复"),
+                    )?;
+                    return Ok(StageResult::Stop);
+                }
+            }
+            Err(e)
+        }
+    }
+}
+
+fn archive_stage_verifying(
+    engine: &TransferEngine,
+    app: Option<&AppHandle>,
+    task: &TaskRow,
+    pause: &Arc<AtomicBool>,
+    cancel: &Arc<AtomicBool>,
+    manifest: &mut Option<Vec<hdd_writer::CopiedFile>>,
+) -> AppResult<StageResult> {
+    let db = &engine.db;
+    let target_repo_id = task
+        .target_repository_id
+        .ok_or_else(|| AppError::InvalidInput("入库任务缺少目标仓库".into()))?;
+    let target_root = resolve_repo_root(db, target_repo_id)?;
+    let src_root = resolve_repo_root(db, task.repository_id)?;
+    let src_game = join_rel(&src_root, &task.source_rel);
+    let staging = archive_staging_root(&target_root, task.id, &task.source_rel);
+
+    if cancel.load(Ordering::SeqCst) {
+        cleanup_archive_staging(&target_root, task.id);
+        archive_mark_cancelled(db, app, task.id)?;
+        return Ok(StageResult::Stop);
+    }
+    if !extend_path(&staging).is_dir() {
+        return Err(AppError::InvalidInput(
+            "入库暂存目录不存在，无法校验；请放弃该任务后重新发起入库".into(),
+        ));
+    }
+
+    let failed: Vec<String> = db
+        .with(|conn| {
+            let s: Option<String> = conn
+                .query_row(
+                    "SELECT failed_files FROM transfer_tasks WHERE id=?1",
+                    params![task.id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(s.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+                .unwrap_or_default())
+        })
+        .unwrap_or_default();
+
+    if manifest.is_none() {
+        *manifest = Some(archive_source_manifest(&src_game)?);
+    }
+
+    if !failed.is_empty() {
+        let mut noop = |_p: hdd_writer::WriteProgress| {};
+        let outcome = hdd_writer::retry_failed_files(
+            &src_game,
+            &staging,
+            &failed,
+            &hdd_writer::WriteOptions::default(),
+            &mut noop,
+            Some(Arc::clone(pause)),
+            Some(Arc::clone(cancel)),
+        )?;
+        match outcome {
+            hdd_writer::CopyOutcome::Completed(_) => {
+                db.with(|conn| {
+                    conn.execute(
+                        "UPDATE transfer_tasks SET failed_files=NULL, error_message=NULL, updated_at=?1 WHERE id=?2",
+                        params![Db::now(), task.id],
+                    )?;
+                    Ok(())
+                })?;
+            }
+            hdd_writer::CopyOutcome::Paused(_) => {
+                archive_mark_paused(db, app, task.id, None)?;
+                return Ok(StageResult::Stop);
+            }
+            hdd_writer::CopyOutcome::Cancelled(_) => {
+                cleanup_archive_staging(&target_root, task.id);
+                archive_mark_cancelled(db, app, task.id)?;
+                return Ok(StageResult::Stop);
+            }
+        }
+    }
+
+    if cancel.load(Ordering::SeqCst) {
+        cleanup_archive_staging(&target_root, task.id);
+        archive_mark_cancelled(db, app, task.id)?;
+        return Ok(StageResult::Stop);
+    }
+
+    let manifest_ref = manifest.as_ref().expect("manifest ready");
+    match hdd_writer::verify_tree_full(&staging, manifest_ref, None) {
+        Ok(()) => {
+            db.with(|conn| {
+                conn.execute(
+                    "UPDATE transfer_tasks SET failed_files=NULL, error_message=NULL, updated_at=?1 WHERE id=?2",
+                    params![Db::now(), task.id],
+                )?;
+                Ok(())
+            })?;
+            set_stage(db, app, task.id, "committing")?;
+            Ok(StageResult::Continue)
+        }
+        Err(AppError::VerifyMismatch { failed_files }) => {
+            let msg = format!("全量校验失败：{} 个文件不一致", failed_files.len());
+            set_error(db, task.id, &msg, Some(&failed_files));
+            emit_state(app, task_view(db, task.id));
+            Ok(StageResult::Stop)
+        }
+        Err(e) => {
+            set_error(db, task.id, &e.to_string(), None);
+            emit_state(app, task_view(db, task.id));
+            Ok(StageResult::Stop)
+        }
+    }
+}
+
+/// 提交失败时把已改名到正式位置的版本目录搬回暂存（保留重试现场）
+fn archive_restore_moves(
+    target_root: &Path,
+    task_id: i64,
+    source_rel: &str,
+    placement: &ArchivePlacement,
+) {
+    let staging_root = archive_staging_root(target_root, task_id, source_rel);
+    for pv in placement.versions.iter().rev() {
+        let src_stage = match &pv.source_staging_subdir {
+            None => staging_root.clone(),
+            Some(sub) => staging_root.join(sub),
+        };
+        let dst = join_rel(target_root, &pv.new_version_rel);
+        if extend_path(&src_stage).exists() || !extend_path(&dst).exists() {
+            continue;
+        }
+        if let Some(parent) = src_stage.parent() {
+            let _ = std::fs::create_dir_all(extend_path(parent));
+        }
+        let _ = std::fs::rename(extend_path(&dst), extend_path(&src_stage));
+    }
+    if !placement.is_merge {
+        // 无冲突新建的游戏目录若在回滚后为空，顺手移除（避免留下空壳目录被扫描）
+        let gdir = join_rel(target_root, &placement.target_game_rel);
+        let _ = std::fs::remove_dir(extend_path(&gdir));
+    }
+}
+
+fn archive_stage_committing(
+    engine: &TransferEngine,
+    app: Option<&AppHandle>,
+    task: &mut TaskRow,
+    meta_root: &Path,
+) -> AppResult<StageResult> {
+    let db = &engine.db;
+    let target_repo_id = task
+        .target_repository_id
+        .ok_or_else(|| AppError::InvalidInput("入库任务缺少目标仓库".into()))?;
+    let target_root = resolve_repo_root(db, target_repo_id)?;
+
+    // 提交完成判定：源游戏行已删除（归并）或已换到目标仓库（无冲突）
+    let game_repo: Option<i64> = db.with(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT repository_id FROM games WHERE id=?1",
+                params![task.game_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?)
+    })?;
+    let already_committed = match game_repo {
+        Some(repo) => repo != task.repository_id,
+        None => true,
+    };
+
+    if !already_committed {
+        let plan_path = archive_plan_file(&target_root, task.id);
+        let had_plan = extend_path(&plan_path).is_file();
+        let mut placement = if had_plan {
+            archive_read_plan(&plan_path)?
+        } else {
+            commands::plan_archive_placement(db, task.game_id, target_repo_id)?
+        };
+        if let Some(tid) = placement.target_game_id {
+            let layout: Option<String> = db.with(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT layout FROM games WHERE id=?1",
+                        params![tid],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?)
+            })?;
+            if layout.as_deref() == Some("compact") {
+                commands::promote_compact_target_game(db, tid)?;
+                if !had_plan {
+                    placement =
+                        commands::plan_archive_placement(db, task.game_id, target_repo_id)?;
+                }
+            }
+        }
+        if !had_plan {
+            let bytes = serde_json::to_vec(&placement)
+                .map_err(|e| AppError::Internal(format!("入库落位计划序列化失败：{e}")))?;
+            std::fs::write(extend_path(&plan_path), bytes)?;
+        }
+
+        let staging_root = archive_staging_root(&target_root, task.id, &task.source_rel);
+        let mut move_err: Option<AppError> = None;
+        for pv in &placement.versions {
+            let src_stage = match &pv.source_staging_subdir {
+                None => staging_root.clone(),
+                Some(sub) => staging_root.join(sub),
+            };
+            let dst = join_rel(&target_root, &pv.new_version_rel);
+            let src_exists = extend_path(&src_stage).exists();
+            let dst_exists = extend_path(&dst).exists();
+            match (src_exists, dst_exists) {
+                (true, true) => {
+                    move_err = Some(AppError::InvalidInput(format!(
+                        "入库目标位置已存在，无法落位：{}",
+                        dst.display()
+                    )));
+                    break;
+                }
+                (false, false) => {
+                    move_err = Some(AppError::InvalidInput(format!(
+                        "入库暂存目录缺失：{}",
+                        src_stage.display()
+                    )));
+                    break;
+                }
+                (true, false) => {
+                    if let Some(parent) = dst.parent() {
+                        std::fs::create_dir_all(extend_path(parent))?;
+                    }
+                    if let Err(e) =
+                        std::fs::rename(extend_path(&src_stage), extend_path(&dst))
+                    {
+                        move_err = Some(AppError::Io(e));
+                        break;
+                    }
+                }
+                (false, true) => {}
+            }
+        }
+        if let Some(e) = move_err {
+            archive_restore_moves(&target_root, task.id, &task.source_rel, &placement);
+            return Err(e);
+        }
+        if extend_path(&staging_root).exists() {
+            let _ = std::fs::remove_dir_all(extend_path(&staging_root));
+        }
+        if let Err(e) = commands::commit_archive_to_db_and_meta_in(
+            db,
+            task.game_id,
+            target_repo_id,
+            &placement,
+            meta_root,
+        ) {
+            archive_restore_moves(&target_root, task.id, &task.source_rel, &placement);
+            return Err(e);
+        }
+    }
+
+    // 归并提交会把任务行改挂到目标游戏
+    if let Some(fresh) = load_task(db, task.id)? {
+        *task = fresh;
+    }
+    set_stage(db, app, task.id, "cleaning")?;
+    Ok(StageResult::Continue)
+}
+
+fn tolerant_remove_dir_all(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(extend_path(path)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn volume_key(p: &Path) -> String {
+    match p.components().next() {
+        Some(std::path::Component::Prefix(pref)) => {
+            pref.as_os_str().to_string_lossy().to_lowercase()
+        }
+        Some(std::path::Component::RootDir) => "/".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// SSD 源与缓存池是否同卷（同卷直接 rename 零拷贝，跨卷走拷贝 → 校验 → 删源）
+fn same_volume(a: &Path, b: &Path) -> bool {
+    let ca = std::fs::canonicalize(extend_path(a))
+        .ok()
+        .unwrap_or_else(|| a.to_path_buf());
+    let cb = std::fs::canonicalize(extend_path(b))
+        .ok()
+        .or_else(|| {
+            b.parent()
+                .and_then(|p| std::fs::canonicalize(extend_path(p)).ok())
+        })
+        .unwrap_or_else(|| b.to_path_buf());
+    let ka = volume_key(&ca);
+    let kb = volume_key(&cb);
+    !ka.is_empty() && ka == kb
+}
+
+fn archive_mark_source_not_cleaned() -> Option<String> {
+    Some("已成功入库至 HDD，SSD 原目录因被占用未完全删除，请手动清理".to_string())
+}
+
+fn archive_stage_cleaning(
+    engine: &TransferEngine,
+    app: Option<&AppHandle>,
+    task: &TaskRow,
+) -> AppResult<StageResult> {
+    let db = &engine.db;
+    let target_repo_id = task
+        .target_repository_id
+        .ok_or_else(|| AppError::InvalidInput("入库任务缺少目标仓库".into()))?;
+    let target_root = resolve_repo_root(db, target_repo_id)?;
+    let src_root = resolve_repo_root(db, task.repository_id)?;
+    let src_game = join_rel(&src_root, &task.source_rel);
+
+    let mut warning: Option<String> = None;
+    match task.cleanup_mode.as_deref() {
+        Some("delete") => {
+            if tolerant_remove_dir_all(&src_game).is_err() {
+                warning = archive_mark_source_not_cleaned();
+            }
+        }
+        Some("move_to_cache") => {
+            warning = archive_move_selected_to_cache(db, task, &target_root, &src_game)?;
+        }
+        other => {
+            return Err(AppError::InvalidInput(format!(
+                "未知的源端清理方式：{}",
+                other.unwrap_or("<空>")
+            )))
+        }
+    }
+
+    cleanup_archive_staging(&target_root, task.id);
+    archive_mark_done(db, app, task.id, warning.as_deref())?;
+    Ok(StageResult::Stop)
+}
+
+/// 选定版本移入缓存池并清理 SSD 源其余部分；返回非致命警告。
+fn archive_move_selected_to_cache(
+    db: &Db,
+    task: &TaskRow,
+    target_root: &Path,
+    src_game: &Path,
+) -> AppResult<Option<String>> {
+    let keep_version_id = task.keep_version_id.ok_or_else(|| {
+        AppError::InvalidInput("入库任务缺少保留版本，无法移入缓存池".into())
+    })?;
+    let target_repo_id = task
+        .target_repository_id
+        .ok_or_else(|| AppError::InvalidInput("入库任务缺少目标仓库".into()))?;
+    let placement = archive_read_plan(&archive_plan_file(target_root, task.id))?;
+    let pv = placement
+        .versions
+        .iter()
+        .find(|v| v.version_id == keep_version_id)
+        .ok_or_else(|| AppError::InvalidInput("保留版本不在入库落位计划中".into()))?;
+
+    let (game_repo_id, game_rel) = db.with(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT repository_id, relative_path FROM games WHERE id=?1",
+                params![task.game_id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?)
+    })?
+    .ok_or(AppError::GameNotFound(task.game_id))?;
+    if game_repo_id != target_repo_id {
+        return Err(AppError::InvalidInput(
+            "入库提交尚未完成，无法移入缓存池".into(),
+        ));
+    }
+    let version_rel: String = db.with(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT relative_path FROM game_versions WHERE id=?1",
+                params![keep_version_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?)
+    })?
+    .ok_or(AppError::VersionNotFound(keep_version_id))?;
+    let slot: i64 = db.with(|conn| {
+        Ok(conn.query_row(
+            "SELECT COALESCE(cache_slot, id) FROM repositories WHERE id=?1",
+            params![target_repo_id],
+            |r| r.get::<_, i64>(0),
+        )?)
+    })?;
+    let repo_no = cache::repo_no(slot);
+    let dest_rel = format!(
+        "{}/{}/{}",
+        repo_no,
+        last_segment(&game_rel),
+        last_segment(&version_rel)
+    );
+    let pool = cache::pool_root(db)?;
+    let cache_dest = join_rel(&pool, &dest_rel);
+    let src_kept = match &pv.source_staging_subdir {
+        None => src_game.to_path_buf(),
+        Some(sub) => src_game.join(sub),
+    };
+
+    // 缓存落点只通过原子 rename 出现：存在即视为前次移入已完成（崩溃恢复安全）
+    if !extend_path(&cache_dest).is_dir() {
+        if !extend_path(&src_kept).is_dir() {
+            return Err(AppError::InvalidInput(format!(
+                "找不到待入池的 SSD 版本目录：{}",
+                src_kept.display()
+            )));
+        }
+        if let Some(parent) = cache_dest.parent() {
+            std::fs::create_dir_all(extend_path(parent))?;
+        }
+        if same_volume(&src_kept, &cache_dest) {
+            std::fs::rename(extend_path(&src_kept), extend_path(&cache_dest))?;
+        } else {
+            let temp_dest = join_rel(&pool, &format!(".SakuMoving_{}_cachetmp", task.id));
+            if extend_path(&temp_dest).exists() {
+                let _ = std::fs::remove_dir_all(extend_path(&temp_dest));
+            }
+            let opts = hdd_writer::WriteOptions::default();
+            let mut noop = |_p: hdd_writer::WriteProgress| {};
+            let outcome = hdd_writer::copy_tree_serial(
+                &src_kept,
+                &temp_dest,
+                &opts,
+                &mut noop,
+                None,
+                None,
+            )?;
+            let completed = outcome.is_completed();
+            let files = outcome.files();
+            if !completed {
+                let _ = std::fs::remove_dir_all(extend_path(&temp_dest));
+                return Err(AppError::Internal(
+                    "移入缓存池的拷贝被中断，请重试".into(),
+                ));
+            }
+            if let Err(e) = hdd_writer::verify_tree_full(&temp_dest, &files, None) {
+                let _ = std::fs::remove_dir_all(extend_path(&temp_dest));
+                return Err(AppError::Internal(format!(
+                    "移入缓存池后校验失败，SSD 源保留：{e}"
+                )));
+            }
+            if let Err(e) = std::fs::rename(extend_path(&temp_dest), extend_path(&cache_dest)) {
+                let _ = std::fs::remove_dir_all(extend_path(&temp_dest));
+                return Err(AppError::Io(e));
+            }
+        }
+    }
+
+    let (size_bytes, file_count) = cache::sum_tree(&cache_dest)?;
+    let now = Db::now();
+    db.with(|conn| {
+        conn.execute(
+            "INSERT INTO cache_entries(repository_id, game_id, version_id, repo_no, dest_rel,
+                size_bytes, file_count, status, created_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,'ok',?8)
+             ON CONFLICT(version_id) DO UPDATE SET
+                repository_id=excluded.repository_id, game_id=excluded.game_id,
+                repo_no=excluded.repo_no, dest_rel=excluded.dest_rel,
+                size_bytes=excluded.size_bytes, file_count=excluded.file_count,
+                status='ok'",
+            params![
+                target_repo_id,
+                task.game_id,
+                keep_version_id,
+                repo_no,
+                dest_rel,
+                size_bytes,
+                file_count,
+                now
+            ],
+        )?;
+        Ok(())
+    })?;
+    let user_path = crate::alter::load_user_path(db, keep_version_id)?;
+    crate::alter::record_baseline(db, keep_version_id, &cache_dest, user_path.as_deref())?;
+
+    // 清理 SSD 源目录的其余内容（保留版本已移走 / 已拷贝）
+    let mut warning = None;
+    if extend_path(src_game).exists() && tolerant_remove_dir_all(src_game).is_err() {
+        warning = archive_mark_source_not_cleaned();
+    }
+    Ok(warning)
+}
+
+// ---------------------------------------------------------------------------
 // 视图 / 状态操作 / 恢复
 // ---------------------------------------------------------------------------
 
@@ -1221,7 +2203,7 @@ pub fn cancel_task(engine: &TransferEngine, task_id: i64) -> AppResult<()> {
         c.cancel.store(true, Ordering::SeqCst);
         return Ok(());
     }
-    // 未在运行（queued / paused）：直接清理
+    // 未在运行（queued / paused / error 等）：直接清理
     engine.prefetched_files.lock().unwrap().remove(&task_id);
     let db = &engine.db;
     let task = load_task(db, task_id)?.ok_or(AppError::TransferNotFound(task_id))?;
@@ -1229,6 +2211,13 @@ pub fn cancel_task(engine: &TransferEngine, task_id: i64) -> AppResult<()> {
         let staging = pool.join(".staging").join(task.id.to_string());
         if staging.exists() {
             let _ = std::fs::remove_dir_all(extend_path(&staging));
+        }
+    }
+    if task.direction == "archive" {
+        if let Some(target_id) = task.target_repository_id {
+            if let Ok(root) = resolve_repo_root(db, target_id) {
+                cleanup_archive_staging(&root, task.id);
+            }
         }
     }
     db.with(|conn| {
@@ -1239,14 +2228,45 @@ pub fn cancel_task(engine: &TransferEngine, task_id: i64) -> AppResult<()> {
     Ok(())
 }
 
-/// 重试 = 重建任务（已存在文件由 worker 跳过）；回写任务则重建检测任务
+/// v0.8.0：整游戏入库任务重试。
+/// - `verifying` 阶段失败：保留 `failed_files`，下次运行只重传失败文件后再次全量校验；
+/// - `writing` / `committing` / `cleaning` 阶段失败：保留阶段键，下次运行从该阶段继续。
+pub fn retry_archive_failed_files(engine: &TransferEngine, task_id: i64) -> AppResult<i64> {
+    let db = &engine.db;
+    let task = load_task(db, task_id)?.ok_or(AppError::TransferNotFound(task_id))?;
+    if task.direction != "archive" {
+        return Err(AppError::InvalidInput(
+            "只有整游戏入库任务支持该重试入口".into(),
+        ));
+    }
+    if task.status != "error" {
+        return Err(AppError::InvalidInput("只有出错的任务可以重试".into()));
+    }
+    let res = db.with(|conn| {
+        conn.execute(
+            "UPDATE transfer_tasks SET status='queued', error_message=NULL, updated_at=?1
+             WHERE id=?2 AND status='error'",
+            params![Db::now(), task_id],
+        )?;
+        Ok(())
+    });
+    if let Err(e) = res {
+        if e.to_string().contains("UNIQUE constraint failed") {
+            return Err(AppError::TransferBusy);
+        }
+        return Err(e);
+    }
+    engine.notify();
+    Ok(task_id)
+}
+
+/// 重试 = 重建任务（已存在文件由 worker 跳过）；回写任务则重建检测任务；
+/// archive 任务转交「整游戏入库重试」（只重传失败文件 / 从失败阶段继续）。
 pub fn retry_task(engine: &TransferEngine, task_id: i64) -> AppResult<i64> {
     let db = &engine.db;
     let task = load_task(db, task_id)?.ok_or(AppError::TransferNotFound(task_id))?;
     if task.direction.as_str() == "archive" {
-        return Err(AppError::InvalidInput(
-            "整游戏入库任务请使用「仅重试失败文件」".into(),
-        ));
+        return retry_archive_failed_files(engine, task_id);
     }
     let Some(version_id) = task.version_id else {
         return Err(AppError::InvalidInput("任务缺少版本 ID，无法重试".into()));
@@ -1574,9 +2594,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// archive 错误任务不得走 pull 的重试入口，且任务行不得被误删
+    /// archive 错误任务重试应分派到入库重试入口（保留任务行、重置为 queued），不得走 pull
     #[test]
-    fn archive_retry_is_rejected_and_row_kept() {
+    fn archive_retry_task_dispatches_to_archive_retry() {
         let (base, _pool, engine, _task_id) = setup("archive_retry");
         let task_id = engine
             .db
@@ -1584,18 +2604,795 @@ mod tests {
                 conn.execute(
                     "INSERT INTO transfer_tasks(repository_id, game_id, version_id, repo_no, source_rel,
                         dest_rel, total_bytes, total_files, concurrency, direction, stage, status,
-                        error_message, created_at, updated_at, target_repository_id, cleanup_mode)
+                        error_message, failed_files, created_at, updated_at, target_repository_id,
+                        cleanup_mode)
                      VALUES(1,1,NULL,'R01','G001','G001',100,2,1,'archive','verifying','error',
-                        '校验失败','x','x',1,'delete')",
+                        '校验失败','[\"Ver1/game.exe\"]','x','x',1,'delete')",
                     [],
                 )?;
                 Ok(conn.last_insert_rowid())
             })
             .unwrap();
-        let err = retry_task(&engine, task_id).unwrap_err();
-        assert!(matches!(err, AppError::InvalidInput(_)), "实际: {err}");
+        let retried = retry_task(&engine, task_id).expect("archive 重试应被分派");
+        assert_eq!(retried, task_id);
         let row = load_task(&engine.db, task_id).unwrap().expect("任务行不得被删除");
-        assert_eq!(row.status, "error");
+        assert_eq!(row.status, "queued");
+        assert_eq!(row.stage.as_deref(), Some("verifying"));
+        let failed: Option<String> = engine
+            .db
+            .with(|conn| {
+                Ok(conn.query_row(
+                    "SELECT failed_files FROM transfer_tasks WHERE id=?1",
+                    params![task_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert!(
+            failed.unwrap_or_default().contains("Ver1/game.exe"),
+            "重试必须保留 failed_files 供仅重传失败文件"
+        );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ---- v0.8.0：archive 执行器集成测试 ----
+
+    struct ArchiveTestEnv {
+        db: Arc<Db>,
+        engine: TransferEngine,
+        dir: PathBuf,
+        ssd_id: i64,
+        hdd_id: i64,
+        ssd_root: PathBuf,
+        hdd_root: PathBuf,
+        pool_root: PathBuf,
+        meta_root: PathBuf,
+    }
+
+    fn archive_repo(db: &Db, storage: &str, root: &Path) -> i64 {
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO repositories(name, relative_root, created_at, storage_type, is_offline)
+                 VALUES(?1,'Game',?2,?3,0)",
+                params![format!("repo-{storage}"), Db::now(), storage],
+            )?;
+            let id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO repository_locators(repository_id, kind, path_template)
+                 VALUES(?1,'drive',?2)",
+                params![id, root.to_string_lossy().to_string()],
+            )?;
+            Ok(id)
+        })
+        .unwrap()
+    }
+
+    fn archive_game(db: &Db, repo_id: i64, rel: &str, layout: &str, uuid: &str) -> i64 {
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO games(repository_id, relative_path, layout, display_name, size_bytes,
+                    status, created_at, updated_at, game_uuid)
+                 VALUES(?1,?2,?3,?2,0,'ok',?4,?4,?5)",
+                params![repo_id, rel, layout, Db::now(), uuid],
+            )?;
+            Ok(conn.last_insert_rowid())
+        })
+        .unwrap()
+    }
+
+    fn archive_version(db: &Db, game_id: i64, rel: &str, label: &str) -> i64 {
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO game_versions(game_id, relative_path, version_label, display_name,
+                    game_type, size_bytes, source, status, created_at, updated_at, version_uuid)
+                 VALUES(?1,?2,?3,?3,'folder',0,'scan','ok',?4,?4,?5)",
+                params![
+                    game_id,
+                    rel,
+                    label,
+                    Db::now(),
+                    format!("ver-{game_id}-{label}")
+                ],
+            )?;
+            let id = conn.last_insert_rowid();
+            conn.execute(
+                "UPDATE games SET selected_version_id=COALESCE(selected_version_id,?1) WHERE id=?2",
+                params![id, game_id],
+            )?;
+            Ok(id)
+        })
+        .unwrap()
+    }
+
+    fn archive_put(path: &Path, bytes: &[u8]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn archive_env(tag: &str) -> ArchiveTestEnv {
+        let base = temp_base(tag);
+        let ssd_root = base.join("ssd");
+        let hdd_root = base.join("hdd");
+        let pool_root = base.join("pool");
+        let meta_root = base.join("SakuMeta");
+        for d in [&ssd_root, &hdd_root, &pool_root, &meta_root] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let db = Arc::new(Db::open(&base.join("archive.db")).unwrap());
+        let ssd_id = archive_repo(&db, "ssd", &ssd_root);
+        let hdd_id = archive_repo(&db, "hdd", &hdd_root);
+        db.set_setting("cache_pool_root", &pool_root.to_string_lossy())
+            .unwrap();
+        db.set_setting("cache_pool_quota_bytes", &(10i64 << 30).to_string())
+            .unwrap();
+        let engine = TransferEngine::new(db.clone());
+        ArchiveTestEnv {
+            db,
+            engine,
+            dir: base,
+            ssd_id,
+            hdd_id,
+            ssd_root,
+            hdd_root,
+            pool_root,
+            meta_root,
+        }
+    }
+
+    /// 直接写入一条 archive 任务行（跳过预检，供执行器阶段测试）
+    fn archive_insert_task(
+        env: &ArchiveTestEnv,
+        game_id: i64,
+        cleanup_mode: &str,
+        keep_version_id: Option<i64>,
+        stage: &str,
+        status: &str,
+    ) -> i64 {
+        env.db
+            .with(|conn| {
+                conn.execute(
+                    "INSERT INTO transfer_tasks(repository_id, game_id, version_id, repo_no,
+                        source_rel, dest_rel, total_bytes, total_files, written_bytes, written_files,
+                        concurrency, direction, stage, status, created_at, updated_at,
+                        target_repository_id, cleanup_mode, keep_version_id)
+                     VALUES(?1,?2,NULL,'R02','GameA','GameA',0,0,0,0,1,'archive',?3,?4,?5,?5,?6,?7,?8)",
+                    params![
+                        env.ssd_id,
+                        game_id,
+                        stage,
+                        status,
+                        Db::now(),
+                        env.hdd_id,
+                        cleanup_mode,
+                        keep_version_id
+                    ],
+                )?;
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap()
+    }
+
+    fn archive_task_cols(db: &Db, task_id: i64) -> (String, Option<String>, Option<String>, Option<String>) {
+        db.with(|conn| {
+            Ok(conn.query_row(
+                "SELECT status, stage, failed_files, warning_message FROM transfer_tasks WHERE id=?1",
+                params![task_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?)
+        })
+        .unwrap()
+    }
+
+    fn archive_game_repo(db: &Db, game_id: i64) -> Option<i64> {
+        db.with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT repository_id FROM games WHERE id=?1",
+                    params![game_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?)
+        })
+        .unwrap()
+    }
+
+    /// start_archive_game 入队字段完整：archive / version_id=NULL / 目标仓库 / 清理方式 / 体积统计
+    #[test]
+    fn archive_start_enqueues_task_with_required_fields() {
+        let env = archive_env("ar_enqueue");
+        let gid = archive_game(&env.db, env.ssd_id, "GameA", "compact", "src-uuid");
+        let vid = archive_version(&env.db, gid, "GameA", "GameA");
+        archive_put(&env.ssd_root.join("GameA").join("game.exe"), b"hello");
+        archive_put(
+            &env.ssd_root.join("GameA").join("SakuAlter").join("BG").join("save.dat"),
+            b"12",
+        );
+        let play = PlayMonitor::new(env.db.clone());
+        let task_id =
+            start_archive_game(&env.engine, &play, gid, env.hdd_id, "delete", None).unwrap();
+        let task = load_task(&env.db, task_id).unwrap().unwrap();
+        assert_eq!(task.direction, "archive");
+        assert_eq!(task.version_id, None);
+        assert_eq!(task.repository_id, env.ssd_id);
+        assert_eq!(task.target_repository_id, Some(env.hdd_id));
+        assert_eq!(task.cleanup_mode.as_deref(), Some("delete"));
+        assert_eq!(task.keep_version_id, None);
+        assert_eq!(task.status, "queued");
+        assert_eq!(task.stage.as_deref(), Some("writing"));
+        assert_eq!(task.source_rel, "GameA");
+        assert_eq!(task.dest_rel, "GameA");
+        assert_eq!(task.total_files, 2);
+        assert_eq!(task.total_bytes, 7);
+        assert_eq!(task.concurrency, 1);
+        assert_eq!(task.repo_no, "R02");
+        assert_eq!(task.game_id, gid);
+        // 入队后尚未触碰源目录
+        assert!(env.ssd_root.join("GameA").join("game.exe").exists());
+        let _ = vid;
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    /// delete 模式全链路：写入 → 校验 → 落位 → 切库与 SakuMeta 迁移 → 删源
+    #[test]
+    fn archive_delete_mode_end_to_end_migrates_meta_and_removes_source() {
+        let env = archive_env("ar_delete");
+        let gid = archive_game(&env.db, env.ssd_id, "GameA", "compact", "src-uuid");
+        let vid = archive_version(&env.db, gid, "GameA", "GameA");
+        env.db
+            .with(|conn| {
+                conn.execute(
+                    "UPDATE game_versions SET size_bytes=7 WHERE id=?1",
+                    params![vid],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        archive_put(&env.ssd_root.join("GameA").join("game.exe"), b"hello");
+        archive_put(
+            &env.ssd_root.join("GameA").join("SakuAlter").join("BG").join("save.dat"),
+            b"12",
+        );
+        let old_meta = env.meta_root.join(env.ssd_id.to_string()).join("src-uuid");
+        let old_note_img = env
+            .meta_root
+            .join(env.ssd_id.to_string())
+            .join("user_notes")
+            .join("src-uuid")
+            .join("images")
+            .join("n1.png");
+        archive_put(&old_meta.join("cover.jpg"), b"cover");
+        archive_put(&old_note_img, b"note");
+        let old_cover = old_meta.join("cover.jpg").to_string_lossy().to_string();
+        let old_note = old_note_img.to_string_lossy().to_string();
+        let notes_json = serde_json::json!([{
+            "heading": null,
+            "body": "随笔",
+            "images": [{"url": "", "local_path": old_note}]
+        }])
+        .to_string();
+        env.db
+            .with(|conn| {
+                conn.execute(
+                    "UPDATE games SET cover_path=?1, user_notes_json=?2 WHERE id=?3",
+                    params![old_cover, notes_json, gid],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let play = PlayMonitor::new(env.db.clone());
+        let task_id =
+            start_archive_game(&env.engine, &play, gid, env.hdd_id, "delete", None).unwrap();
+        let task = load_task(&env.db, task_id).unwrap().unwrap();
+        let pause = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        run_archive_task_in(&env.engine, None, &task, &pause, &cancel, &env.meta_root).unwrap();
+
+        let (status, stage, failed, warning) = archive_task_cols(&env.db, task_id);
+        assert_eq!(status, "done", "stage={stage:?} failed={failed:?} warning={warning:?}");
+        assert_eq!(stage.as_deref(), Some("done"));
+        assert!(failed.as_deref().map_or(true, |v| !v.contains("game.exe")));
+        assert!(warning.is_none());
+
+        let hdd_ver = env.hdd_root.join("GameA").join("SakuCompact");
+        assert_eq!(std::fs::read(hdd_ver.join("game.exe")).unwrap(), b"hello");
+        assert_eq!(
+            std::fs::read(hdd_ver.join("SakuAlter").join("BG").join("save.dat")).unwrap(),
+            b"12"
+        );
+        assert!(
+            !env.ssd_root.join("GameA").exists(),
+            "delete 模式应删除 SSD 源目录"
+        );
+
+        // 目标仓库下不得残留 .SakuMoving_* 暂存或计划文件
+        for entry in std::fs::read_dir(&env.hdd_root).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            assert!(
+                !name.to_ascii_lowercase().starts_with(".sakumoving_"),
+                "入库完成后残留临时文件：{name}"
+            );
+        }
+
+        let (game_repo, layout, cover, notes, gsize): (i64, String, Option<String>, String, i64) =
+            env.db
+                .with(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT repository_id, layout, cover_path, user_notes_json, size_bytes
+                         FROM games WHERE id=?1",
+                        params![gid],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                            ))
+                        },
+                    )?)
+                })
+                .unwrap();
+        assert_eq!(game_repo, env.hdd_id);
+        assert_eq!(layout, "standard");
+        assert_eq!(
+            cover.as_deref(),
+            Some(
+                env.meta_root
+                    .join(env.hdd_id.to_string())
+                    .join("src-uuid")
+                    .join("cover.jpg")
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+        assert!(
+            notes.contains(&env.hdd_id.to_string()),
+            "随笔配图路径应改写为 HDD 仓库：{notes}"
+        );
+        assert!(
+            notes.contains("n1.png"),
+            "随笔配图路径应保留文件名：{notes}"
+        );
+        assert!(gsize > 0);
+        assert!(!old_meta.exists(), "源 SakuMeta 目录应迁出");
+        assert!(
+            env.meta_root
+                .join(env.hdd_id.to_string())
+                .join("src-uuid")
+                .join("cover.jpg")
+                .exists()
+        );
+
+        let (vrel, vlabel, last_known): (String, String, Option<String>) = env
+            .db
+            .with(|conn| {
+                Ok(conn.query_row(
+                    "SELECT relative_path, version_label, last_known_path FROM game_versions WHERE id=?1",
+                    params![vid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(vrel, "GameA/SakuCompact");
+        assert_eq!(vlabel, "SakuCompact");
+        assert_eq!(
+            last_known.as_deref(),
+            Some(hdd_ver.to_string_lossy().as_ref())
+        );
+
+        let view = task_view(&env.db, task_id).unwrap();
+        assert_eq!(view.status, TransferStatus::Done);
+        assert_eq!(view.version_id, None);
+        assert_eq!(view.direction, "archive");
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    /// move_to_cache 模式：多版本仅保留选中版本入池，其余删除，并记账 + 建立基线
+    #[test]
+    fn archive_move_to_cache_keeps_selected_version_and_cleans_others() {
+        let env = archive_env("ar_cache");
+        let gid = archive_game(&env.db, env.ssd_id, "GameA", "standard", "src-uuid");
+        let v1 = archive_version(&env.db, gid, "GameA/Ver1", "Ver1");
+        let v2 = archive_version(&env.db, gid, "GameA/Ver2", "Ver2");
+        archive_put(&env.ssd_root.join("GameA").join("Ver1").join("game.exe"), b"one");
+        archive_put(&env.ssd_root.join("GameA").join("Ver2").join("game.exe"), b"two");
+        archive_put(
+            &env.ssd_root.join("GameA").join("Ver2").join("data.bin"),
+            &vec![3u8; 64],
+        );
+
+        let task_id = archive_insert_task(&env, gid, "move_to_cache", Some(v1), "writing", "queued");
+        let task = load_task(&env.db, task_id).unwrap().unwrap();
+        let pause = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        run_archive_task_in(&env.engine, None, &task, &pause, &cancel, &env.meta_root).unwrap();
+
+        let (status, stage, _failed, warning) = archive_task_cols(&env.db, task_id);
+        assert_eq!(status, "done", "stage={stage:?} warning={warning:?}");
+        assert!(warning.is_none());
+
+        // HDD 保留全部版本
+        assert_eq!(
+            std::fs::read(env.hdd_root.join("GameA").join("Ver1").join("game.exe")).unwrap(),
+            b"one"
+        );
+        assert_eq!(
+            std::fs::read(env.hdd_root.join("GameA").join("Ver2").join("game.exe")).unwrap(),
+            b"two"
+        );
+        // SSD 源整体清理
+        assert!(!env.ssd_root.join("GameA").exists());
+        // 仅选中版本入池
+        assert_eq!(
+            std::fs::read(
+                env.pool_root
+                    .join("R02")
+                    .join("GameA")
+                    .join("Ver1")
+                    .join("game.exe")
+            )
+            .unwrap(),
+            b"one"
+        );
+        assert!(!env.pool_root.join("R02").join("GameA").join("Ver2").exists());
+
+        let (dest_rel, cstatus, size_bytes, game_id): (String, String, i64, i64) = env
+            .db
+            .with(|conn| {
+                Ok(conn.query_row(
+                    "SELECT dest_rel, status, size_bytes, game_id FROM cache_entries WHERE version_id=?1",
+                    params![v1],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(dest_rel, "R02/GameA/Ver1");
+        assert_eq!(cstatus, "ok");
+        assert_eq!(size_bytes, 3);
+        assert_eq!(game_id, gid);
+        let v2_entries: i64 = env
+            .db
+            .with(|conn| {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM cache_entries WHERE version_id=?1",
+                    params![v2],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(v2_entries, 0, "未选中版本不得写入缓存记录");
+        let (v1_base, v2_base): (i64, i64) = env
+            .db
+            .with(|conn| {
+                Ok((
+                    conn.query_row(
+                        "SELECT COUNT(*) FROM mtime_baseline WHERE version_id=?1",
+                        params![v1],
+                        |r| r.get(0),
+                    )?,
+                    conn.query_row(
+                        "SELECT COUNT(*) FROM mtime_baseline WHERE version_id=?1",
+                        params![v2],
+                        |r| r.get(0),
+                    )?,
+                ))
+            })
+            .unwrap();
+        assert!(v1_base > 0, "入池版本应建立 mtime 基线");
+        assert_eq!(v2_base, 0);
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    /// 校验失败拦截不删源、保留暂存与 failed_files；仅重试失败文件后修复并完成入库
+    #[test]
+    fn archive_verify_failure_keeps_source_and_retry_repairs() {
+        let env = archive_env("ar_verify");
+        let gid = archive_game(&env.db, env.ssd_id, "GameA", "standard", "src-uuid");
+        let _vid = archive_version(&env.db, gid, "GameA/Ver1", "Ver1");
+        archive_put(&env.ssd_root.join("GameA").join("Ver1").join("game.exe"), b"hello");
+        archive_put(
+            &env.ssd_root.join("GameA").join("Ver1").join("data.bin"),
+            &vec![9u8; 2048],
+        );
+
+        let task_id = archive_insert_task(&env, gid, "delete", None, "verifying", "running");
+        let staging = env
+            .hdd_root
+            .join(format!(".SakuMoving_{}_GameA", task_id));
+        archive_put(&staging.join("Ver1").join("game.exe"), b"HELLO");
+        archive_put(&staging.join("Ver1").join("data.bin"), &vec![9u8; 2048]);
+
+        let task = load_task(&env.db, task_id).unwrap().unwrap();
+        let pause = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        run_archive_task_in(&env.engine, None, &task, &pause, &cancel, &env.meta_root).unwrap();
+
+        let (status, stage, failed, _warning) = archive_task_cols(&env.db, task_id);
+        assert_eq!(status, "error", "校验失败应进入 error");
+        assert_eq!(stage.as_deref(), Some("verifying"));
+        let failed = failed.unwrap_or_default();
+        assert!(
+            failed.contains("Ver1") && failed.contains("game.exe"),
+            "failed_files 应精确列出异常文件：{failed}"
+        );
+        assert!(env.ssd_root.join("GameA").join("Ver1").join("game.exe").exists());
+        assert!(staging.exists(), "校验失败应保留暂存供重试");
+        assert_eq!(archive_game_repo(&env.db, gid), Some(env.ssd_id));
+        assert!(
+            !env.hdd_root.join("GameA").exists(),
+            "校验未通过不得落位到正式位置"
+        );
+
+        let retried = retry_archive_failed_files(&env.engine, task_id).unwrap();
+        assert_eq!(retried, task_id);
+        let task = load_task(&env.db, task_id).unwrap().unwrap();
+        assert_eq!(task.status, "queued");
+        assert_eq!(task.stage.as_deref(), Some("verifying"));
+        run_archive_task_in(&env.engine, None, &task, &pause, &cancel, &env.meta_root).unwrap();
+
+        let (status, stage, failed, warning) = archive_task_cols(&env.db, task_id);
+        assert_eq!(status, "done", "stage={stage:?} failed={failed:?} warning={warning:?}");
+        assert_eq!(
+            std::fs::read(env.hdd_root.join("GameA").join("Ver1").join("game.exe")).unwrap(),
+            b"hello"
+        );
+        assert!(!env.ssd_root.join("GameA").exists());
+        assert_eq!(archive_game_repo(&env.db, gid), Some(env.hdd_id));
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    /// 重名归并：目标紧凑型先升格，新版本追加 SakuCompact_2 后缀并入目标游戏
+    #[test]
+    fn archive_commit_merges_into_compact_target() {
+        let env = archive_env("ar_merge");
+        let src_gid = archive_game(&env.db, env.ssd_id, "GameA", "compact", "src-uuid");
+        let src_vid = archive_version(&env.db, src_gid, "GameA", "GameA");
+        archive_put(&env.ssd_root.join("GameA").join("game.exe"), b"src");
+
+        let target_gid = archive_game(&env.db, env.hdd_id, "GameA", "compact", "dst-uuid");
+        let target_vid = archive_version(&env.db, target_gid, "GameA", "GameA");
+        archive_put(&env.hdd_root.join("GameA").join("game.exe"), b"dst");
+
+        let task_id = archive_insert_task(&env, src_gid, "delete", None, "writing", "queued");
+        let task = load_task(&env.db, task_id).unwrap().unwrap();
+        let pause = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        run_archive_task_in(&env.engine, None, &task, &pause, &cancel, &env.meta_root).unwrap();
+
+        let (status, stage, _failed, warning) = archive_task_cols(&env.db, task_id);
+        assert_eq!(status, "done", "stage={stage:?} warning={warning:?}");
+
+        // 目标紧凑型升格为 standard，原内容进入 SakuCompact
+        let (t_layout, _): (String, i64) = env
+            .db
+            .with(|conn| {
+                Ok(conn.query_row(
+                    "SELECT layout, repository_id FROM games WHERE id=?1",
+                    params![target_gid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(t_layout, "standard");
+        let (t_vrel, t_vlabel): (String, String) = env
+            .db
+            .with(|conn| {
+                Ok(conn.query_row(
+                    "SELECT relative_path, version_label FROM game_versions WHERE id=?1",
+                    params![target_vid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(t_vrel, "GameA/SakuCompact");
+        assert_eq!(t_vlabel, "SakuCompact");
+        assert_eq!(
+            std::fs::read(env.hdd_root.join("GameA").join("SakuCompact").join("game.exe")).unwrap(),
+            b"dst"
+        );
+
+        let (new_game_id, n_vrel, n_vlabel): (i64, String, String) = env
+            .db
+            .with(|conn| {
+                Ok(conn.query_row(
+                    "SELECT game_id, relative_path, version_label FROM game_versions WHERE id=?1",
+                    params![src_vid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(new_game_id, target_gid, "新版本应归入目标游戏");
+        assert_eq!(n_vrel, "GameA/SakuCompact_2");
+        assert_eq!(n_vlabel, "SakuCompact_2");
+        assert_eq!(
+            std::fs::read(
+                env.hdd_root
+                    .join("GameA")
+                    .join("SakuCompact_2")
+                    .join("game.exe")
+            )
+            .unwrap(),
+            b"src"
+        );
+        // 源游戏行被删除，任务行改挂到目标游戏
+        assert_eq!(archive_game_repo(&env.db, src_gid), None);
+        let final_task = load_task(&env.db, task_id).unwrap().unwrap();
+        assert_eq!(final_task.game_id, target_gid);
+        assert!(!env.ssd_root.join("GameA").exists());
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    /// 删源遇 NotFound 宽容跳过（任务照常 done）
+    #[test]
+    fn archive_delete_mode_tolerates_missing_source() {
+        let env = archive_env("ar_nf");
+        let gid = archive_game(&env.db, env.ssd_id, "GameA", "compact", "src-uuid");
+        let _vid = archive_version(&env.db, gid, "GameA", "GameA");
+        // 只进入 cleaning 阶段：源目录已不存在
+        let task_id = archive_insert_task(&env, gid, "delete", None, "cleaning", "running");
+        let task = load_task(&env.db, task_id).unwrap().unwrap();
+        let pause = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        run_archive_task_in(&env.engine, None, &task, &pause, &cancel, &env.meta_root).unwrap();
+        let (status, stage, _failed, warning) = archive_task_cols(&env.db, task_id);
+        assert_eq!(status, "done");
+        assert_eq!(stage.as_deref(), Some("done"));
+        assert!(warning.is_none(), "NotFound 不应写警告");
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    /// 删源被占用 / 权限错误时写入 warning_message，照常 done，不回滚 HDD 档案
+    #[cfg(windows)]
+    #[test]
+    fn archive_delete_in_use_source_writes_warning_and_keeps_archive() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let env = archive_env("ar_warn");
+        let gid = archive_game(&env.db, env.ssd_id, "GameA", "compact", "src-uuid");
+        let _vid = archive_version(&env.db, gid, "GameA", "GameA");
+        let exe = env.ssd_root.join("GameA").join("game.exe");
+        archive_put(&exe, b"hello");
+        // 模拟「HDD 侧已提交、SSD 源待清理」现场
+        archive_put(
+            &env.hdd_root
+                .join("GameA")
+                .join("SakuCompact")
+                .join("game.exe"),
+            b"hello",
+        );
+        env.db
+            .with(|conn| {
+                conn.execute(
+                    "UPDATE games SET repository_id=?1 WHERE id=?2",
+                    params![env.hdd_id, gid],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        // 独占句柄（share_mode=0）占住源文件 → 清理阶段删除必败
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&exe)
+            .unwrap();
+        let task_id = archive_insert_task(&env, gid, "delete", None, "cleaning", "running");
+        let task = load_task(&env.db, task_id).unwrap().unwrap();
+        let pause = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        run_archive_task_in(&env.engine, None, &task, &pause, &cancel, &env.meta_root).unwrap();
+
+        let (status, stage, _failed, warning) = archive_task_cols(&env.db, task_id);
+        assert_eq!(status, "done", "删源失败不得回滚 HDD 档案");
+        assert_eq!(stage.as_deref(), Some("done"));
+        let warning = warning.expect("应写入非致命 warning_message");
+        assert!(
+            warning.contains("SSD 原目录因被占用未完全删除"),
+            "warning 文案：{warning}"
+        );
+        assert_eq!(
+            std::fs::read(
+                env.hdd_root
+                    .join("GameA")
+                    .join("SakuCompact")
+                    .join("game.exe")
+            )
+            .unwrap(),
+            b"hello"
+        );
+        assert_eq!(archive_game_repo(&env.db, gid), Some(env.hdd_id));
+
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    /// 非运行态取消：删除任务行并清理 .SakuMoving_<task_id>_* 暂存与计划文件
+    #[test]
+    fn archive_cancel_cleans_staging_and_plan() {
+        let env = archive_env("ar_cancel");
+        let gid = archive_game(&env.db, env.ssd_id, "GameA", "compact", "src-uuid");
+        let _vid = archive_version(&env.db, gid, "GameA", "GameA");
+        archive_put(&env.ssd_root.join("GameA").join("game.exe"), b"hello");
+        let task_id = archive_insert_task(&env, gid, "delete", None, "writing", "queued");
+        let staging = env
+            .hdd_root
+            .join(format!(".SakuMoving_{}_GameA", task_id));
+        archive_put(&staging.join("part.bin"), b"x");
+        let plan = env.hdd_root.join(format!(".SakuMoving_{}.plan.json", task_id));
+        archive_put(&plan, b"{}");
+
+        cancel_task(&env.engine, task_id).unwrap();
+        assert!(load_task(&env.db, task_id).unwrap().is_none(), "任务行应删除");
+        assert!(!staging.exists(), "暂存目录应清理");
+        assert!(!plan.exists(), "计划文件应清理");
+        assert!(env.ssd_root.join("GameA").join("game.exe").exists(), "SSD 源不受影响");
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    /// 运行态取消：只置标志，执行器在 writing 阶段收尾时清理暂存并置 cancelled
+    #[test]
+    fn archive_cancel_flag_cleans_staging_and_keeps_source() {
+        let env = archive_env("ar_cancel_run");
+        let gid = archive_game(&env.db, env.ssd_id, "GameA", "compact", "src-uuid");
+        let _vid = archive_version(&env.db, gid, "GameA", "GameA");
+        archive_put(&env.ssd_root.join("GameA").join("game.exe"), b"hello");
+        let task_id = archive_insert_task(&env, gid, "delete", None, "writing", "running");
+        let task = load_task(&env.db, task_id).unwrap().unwrap();
+        let pause = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(true));
+        run_archive_task_in(&env.engine, None, &task, &pause, &cancel, &env.meta_root).unwrap();
+
+        let (status, _stage, _failed, _warning) = archive_task_cols(&env.db, task_id);
+        assert_eq!(status, "cancelled");
+        assert!(env.ssd_root.join("GameA").join("game.exe").exists());
+        for entry in std::fs::read_dir(&env.hdd_root).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            assert!(
+                !name.to_ascii_lowercase().starts_with(".sakumoving_"),
+                "取消后残留临时文件：{name}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    /// 暂停 → 恢复：writing 阶段重新从干净暂存开始并完成入库
+    #[test]
+    fn archive_pause_and_resume_rewrites_and_completes() {
+        let env = archive_env("ar_pause");
+        let gid = archive_game(&env.db, env.ssd_id, "GameA", "compact", "src-uuid");
+        let _vid = archive_version(&env.db, gid, "GameA", "GameA");
+        archive_put(&env.ssd_root.join("GameA").join("game.exe"), b"hello");
+        let task_id = archive_insert_task(&env, gid, "delete", None, "writing", "queued");
+        let task = load_task(&env.db, task_id).unwrap().unwrap();
+        let pause = Arc::new(AtomicBool::new(true));
+        let cancel = Arc::new(AtomicBool::new(false));
+        run_archive_task_in(&env.engine, None, &task, &pause, &cancel, &env.meta_root).unwrap();
+        let (status, stage, _failed, _warning) = archive_task_cols(&env.db, task_id);
+        assert_eq!(status, "paused");
+        assert_eq!(stage.as_deref(), Some("writing"));
+        assert!(env.ssd_root.join("GameA").join("game.exe").exists());
+
+        resume_task(&env.engine, task_id).unwrap();
+        let task = load_task(&env.db, task_id).unwrap().unwrap();
+        assert_eq!(task.status, "queued");
+        let pause = Arc::new(AtomicBool::new(false));
+        run_archive_task_in(&env.engine, None, &task, &pause, &cancel, &env.meta_root).unwrap();
+        let (status, stage, _failed, warning) = archive_task_cols(&env.db, task_id);
+        assert_eq!(status, "done", "stage={stage:?} warning={warning:?}");
+        assert_eq!(
+            std::fs::read(
+                env.hdd_root
+                    .join("GameA")
+                    .join("SakuCompact")
+                    .join("game.exe")
+            )
+            .unwrap(),
+            b"hello"
+        );
+        assert!(!env.ssd_root.join("GameA").exists());
+        let _ = std::fs::remove_dir_all(&env.dir);
     }
 }
