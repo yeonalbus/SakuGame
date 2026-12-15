@@ -21,6 +21,7 @@ SakuGame/
 ├── shared/              # 共享词表与映射（catalog.json / tag_mappings.json）
 ├── SakuPlugin/          # 运行时扩展插件目录（exe 同级自动创建，不入库；插件含词表与数据源）
 ├── SakuMeta/            # 运行时元数据缓存目录（exe 同级，不入库）
+├── SakuLog/             # 运行时日志与崩溃落盘目录（exe 同级自动创建，按天轮转，不入库）
 ├── build-release.bat    # Windows 一键打包脚本（输出 release\SakuGame.exe）
 ├── src/                 # Vue 3 前端源码
 ├── src-tauri/           # Rust 后端源码（Tauri v2）
@@ -107,6 +108,7 @@ SakuGame/
 | `src/models.rs` | 数据模型：两层结构 DTO（`GameRow` / `GameVersionRow` / `ExecutableRow` / `BlocklistRow`）+ 扫描器内部结构 + v2 缓存池 / 搬运 DTO + v2.1 锚点 / 变更组 / 回写 DTO + v0.8.0 入库 DTO + v0.9.0 智能淘汰 / 抽卡推荐 DTO |
 | `src/recommend.rs` | v0.9.0 算法引擎：全库 TF-IDF + 时间衰减用户兴趣画像；缓存淘汰推荐（6 维特征、0-1 背包最小价值损失、保护期分层、理由胶囊、Pairwise 在线权重、回搬后悔信号）；多场景抽卡推荐（即时/沉浸打分、贝叶斯评分先验、UCB、MMR、7 天冷却、随机扰动、候选池计数） |
 | `src/locator.rs` | 仓库定位：盘符 → IP → 主机名可达性探测 |
+| `src/logger.rs` | v0.9.0 运行日志与崩溃落盘：`<exe 同级>/SakuLog/sakugame-YYYY-MM-DD.log`（14 天保留、10 MiB 软上限、panic hook 与前端异常转发） |
 | `src/state.rs` | 全局状态：数据库句柄、扫描槽、搬运机引擎 |
 | `src/error.rs` | 统一错误类型 `AppError`（含 v2 缓存池 / 搬运 / 启动、v2.1 回写 / 用户路径 / 锚点变体，Tauri 命令统一返回 `Result<T, AppError>`） |
 | `tests/real_repo_scan.rs` | 真实仓库扫描验收测试（默认 `#[ignore]`，手动触发） |

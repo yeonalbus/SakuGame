@@ -9,7 +9,7 @@ rem
 rem  默认：构建绿色版 exe -> release\SakuGame.exe（前端已内嵌，双击即运行）
 rem  参数：
 rem    --run       构建完成后立即启动 exe
-rem    --bundle    额外生成安装包（msi + nsis，首次需联网下载打包工具，较慢）
+rem    --bundle    额外生成 NSIS 安装包并收拢到 release\（首次需联网下载打包工具）
 rem    --help      显示本帮助
 rem ============================================================
 
@@ -101,7 +101,7 @@ if not exist "node_modules\.bin\tauri.cmd" (
 rem ---------- [3/4] 构建 ----------
 echo.
 if "%DO_BUNDLE%"=="1" (
-    echo [3/4] 构建中：前端 + Rust release + 安装包
+    echo [3/4] 构建中：前端 + Rust release + NSIS 安装包
 ) else (
     echo [3/4] 构建中：前端 + Rust release
 )
@@ -141,6 +141,14 @@ set "EXE_SIZE=0"
 for %%A in ("%RELEASE_DIR%\%APP_NAME%.exe") do set "EXE_SIZE=%%~zA"
 set /a EXE_MB=%EXE_SIZE%/1048576
 
+set "NSIS_OUT="
+if "%DO_BUNDLE%"=="1" (
+    for %%F in ("src-tauri\target\release\bundle\nsis\*-setup.exe") do (
+        copy /y "%%~fF" "%RELEASE_DIR%\%%~nxF" >nul
+        if not errorlevel 1 set "NSIS_OUT=%RELEASE_DIR%\%%~nxF"
+    )
+)
+
 rem WebView2 运行时检测（仅提示，不阻断）
 set "WV2="
 reg query "HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" /v pv >nul 2>nul
@@ -155,8 +163,11 @@ echo [4/4] 完成！
 echo ============================================================
 echo    绿色版 exe : %cd%\%RELEASE_DIR%\%APP_NAME%.exe  ^(%EXE_MB% MB^)
 if "%DO_BUNDLE%"=="1" (
-    echo    安装包目录 : %cd%\src-tauri\target\release\bundle\
-    echo                 ^(nsis\*.exe 与 msi\*.msi^)
+    if defined NSIS_OUT (
+        echo    NSIS 安装包: %cd%\%NSIS_OUT%
+    ) else (
+        echo    安装包目录 : %cd%\src-tauri\target\release\bundle\nsis\
+    )
 )
 echo    数据目录   : %%APPDATA%%\com.saku.sakugame\  ^(sakugame.db^)
 echo ============================================================
@@ -185,7 +196,7 @@ echo 用法: build-release.bat [选项]
 echo.
 echo   （无参数）   构建绿色版 exe -^> release\SakuGame.exe
 echo   --run,   -r  构建完成后立即启动 exe
-echo   --bundle,-b  额外生成安装包 msi + nsis
+echo   --bundle,-b  额外生成 NSIS 安装包并收拢到 release\
 echo   --help,  -h  显示本帮助
 exit /b 0
 

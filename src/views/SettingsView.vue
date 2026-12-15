@@ -266,6 +266,17 @@ async function checkAppUpdate() {
   }
 }
 
+const ISSUES_URL = "https://github.com/yeonalbus/SakuGame/issues";
+
+/** 用系统默认浏览器打开 GitHub Issues 问题反馈页面 */
+async function openIssuesPage() {
+  try {
+    await openUrl(ISSUES_URL);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
 /** 用系统默认浏览器打开最新 Release 页面 */
 async function openReleasePage() {
   const url = updateResult.value?.release_url;
@@ -1436,6 +1447,28 @@ onUnmounted(() => {
               {{ appPaths.plugin_dir }}
             </button>
             <span v-else class="faint">获取中…</span>
+          </dd>
+          <dt>SakuGame 运行日志路径</dt>
+          <dd>
+            <button
+              v-if="appPaths"
+              type="button"
+              class="path-link mono"
+              title="点击在文件管理器中打开运行日志目录"
+              @click="openAppPath('log_dir', false)"
+            >
+              {{ appPaths.log_dir }}
+            </button>
+            <span v-else class="faint">获取中…</span>
+          </dd>
+          <dt>问题反馈</dt>
+          <dd>
+            <div class="update-check-row">
+              <button type="button" class="sm" @click="openIssuesPage">
+                前往 GitHub Issues 提交反馈
+              </button>
+              <span class="faint">反馈时建议附上版本号与 SakuLog 当日日志</span>
+            </div>
           </dd>
           <dt>SakuGame 本地元数据路径</dt>
           <dd>

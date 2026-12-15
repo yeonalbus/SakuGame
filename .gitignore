@@ -23,6 +23,7 @@ target/
 release/
 
 # ---- 日志与临时文件 ----
+SakuLog/
 *.log
 *.tmp
 *.bak

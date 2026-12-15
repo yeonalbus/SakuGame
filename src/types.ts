@@ -601,6 +601,8 @@ export interface AppPathsInfo {
   plugin_dir: string;
   /** 本地元数据根目录 */
   meta_dir: string;
+  /** `SakuLog/` 运行日志根目录 */
+  log_dir: string;
 }
 
 /** v0.7.0 v2：一次版本更新检查的结果（GitHub Releases 最新发布 vs 当前版本） */

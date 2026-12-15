@@ -1148,6 +1148,8 @@ pub struct AppPathsInfo {
     pub plugin_dir: String,
     /// 本地元数据根目录
     pub meta_dir: String,
+    /// `SakuLog/` 运行日志根目录
+    pub log_dir: String,
 }
 
 // ---------------------------------------------------------------------------

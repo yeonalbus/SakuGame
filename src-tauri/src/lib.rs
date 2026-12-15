@@ -8,6 +8,7 @@ pub mod db;
 pub mod error;
 pub mod hdd_writer;
 pub mod locator;
+pub mod logger;
 pub mod metadata;
 pub mod models;
 pub mod play_monitor;
@@ -26,18 +27,36 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            let app_version = app.package_info().version.to_string();
+            logger::init(&app_version);
+
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
-            let db = db::Db::open(&data_dir.join("sakugame.db"))?;
+            logger::info("app", &format!("data_dir={}", data_dir.display()));
+            let db = match db::Db::open(&data_dir.join("sakugame.db")) {
+                Ok(db) => db,
+                Err(e) => {
+                    logger::error("db", &format!("打开数据库失败：{e}"));
+                    return Err(Box::new(e));
+                }
+            };
             // v2：启动对账（缓存记录 vs 池内目录）+ 未完成任务转暂停
-            let _ = cache::reconcile(&db);
+            if let Err(e) = cache::reconcile(&db) {
+                logger::warn("startup", &format!("cache::reconcile 失败：{e}"));
+            }
             // v2.1：先恢复回写包（writeback 的 running 收尾为 error），再走 v2 的 running → paused
             if let Ok(pool) = cache::pool_root(&db) {
-                let _ = alter::recover_on_startup(&db, &pool);
+                if let Err(e) = alter::recover_on_startup(&db, &pool) {
+                    logger::warn("startup", &format!("alter::recover_on_startup 失败：{e}"));
+                }
             }
-            let _ = transfer::recover_on_startup(&db);
+            if let Err(e) = transfer::recover_on_startup(&db) {
+                logger::warn("startup", &format!("transfer::recover_on_startup 失败：{e}"));
+            }
             // v0.4.0：扫描 SakuPlugin/ 并重建激活词表 / 数据源注册表（失败不阻断启动）
-            let _ = plugins::scan(&db);
+            if let Err(e) = plugins::scan(&db) {
+                logger::warn("startup", &format!("plugins::scan 失败：{e}"));
+            }
             let state = state::AppState::new(db);
             // v0.5.0：注入 play://state 事件出口并启动游玩监控 supervisor（无会话时休眠）
             let play_app = app.handle().clone();
@@ -135,6 +154,7 @@ pub fn run() {
             commands::import_user_note_image,
             commands::open_plugin_dir,
             commands::get_app_paths,
+            commands::log_frontend_error,
             // v0.7.0 v2：Git 版本更新检测
             commands::check_app_update,
             commands::open_in_explorer,
@@ -173,6 +193,7 @@ pub fn run() {
             if let Some(state) = app_handle.try_state::<state::AppState>() {
                 state.play.flush_all_on_exit();
             }
+            logger::info("app", "SakuGame 退出");
         }
     });
 }

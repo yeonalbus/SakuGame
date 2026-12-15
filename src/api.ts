@@ -331,6 +331,12 @@ export const api = {
 
   // ---- v0.5.0：应用路径 / 文件管理器直达 ----
   getAppPaths: () => invoke<AppPathsInfo>("get_app_paths"),
+  /** v0.9.0：将前端未捕获异常转发至 `SakuLog/` */
+  logFrontendError: (
+    level: "INFO" | "WARN" | "ERROR",
+    source: string,
+    message: string,
+  ) => invoke<void>("log_frontend_error", { level, source, message }).catch(() => {}),
   /** v0.7.0 v2：检查 GitHub Releases 是否有新版本（启动静默 / 关于页手动共用） */
   checkAppUpdate: () => invoke<AppUpdateInfo>("check_app_update"),
   /** `select = true` 时在文件管理器中定位并高亮目标（用于 `.db` 文件） */

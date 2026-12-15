@@ -1336,6 +1336,10 @@ pub fn start_scan(
 
     let (job_id, control, last) = begin_job(&db, &slot, repository_id)?;
     insert_job_row(&db, repository_id)?;
+    crate::logger::info(
+        "scan",
+        &format!("开始扫描 repo_id={repository_id} job_id={job_id} start_index={start_index} root={root}"),
+    );
 
     let app2 = app.clone();
     let db2 = db.clone();
@@ -1370,6 +1374,10 @@ pub fn scan_single_game(
 
     let (job_id, control, last) = begin_job(&db, &slot, repository_id)?;
     insert_job_row(&db, repository_id)?;
+    crate::logger::info(
+        "scan",
+        &format!("单档案重扫 repo_id={repository_id} game_id={game_id} job_id={job_id}"),
+    );
 
     let app2 = app.clone();
     let db2 = db.clone();
@@ -2766,9 +2774,14 @@ pub async fn preflight_transfer(
 pub async fn start_transfer(state: State<'_, AppState>, version_id: i64) -> AppResult<i64> {
     ensure_cache_ops_allowed(&state.db, version_id)?;
     let engine = state.transfer.clone();
-    tauri::async_runtime::spawn_blocking(move || transfer::start_transfer(&engine, version_id))
+    let res = tauri::async_runtime::spawn_blocking(move || transfer::start_transfer(&engine, version_id))
         .await
-        .map_err(|e| AppError::Internal(e.to_string()))?
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    match &res {
+        Ok(task_id) => crate::logger::info("transfer", &format!("发起搬运 version_id={version_id} task_id={task_id}")),
+        Err(e) => crate::logger::warn("transfer", &format!("发起搬运失败 version_id={version_id}: {e}")),
+    }
+    res
 }
 
 #[tauri::command]
@@ -2851,7 +2864,8 @@ pub async fn start_archive_game(
 ) -> AppResult<i64> {
     let engine = state.transfer.clone();
     let play = state.play.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let mode_log = cleanup_mode.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
         transfer::start_archive_game(
             &engine,
             &play,
@@ -2862,7 +2876,18 @@ pub async fn start_archive_game(
         )
     })
     .await
-    .map_err(|e| AppError::Internal(e.to_string()))?
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    match &res {
+        Ok(task_id) => crate::logger::info(
+            "archive",
+            &format!("发起入库 game_id={game_id} target_repo_id={target_repo_id} mode={mode_log} task_id={task_id}"),
+        ),
+        Err(e) => crate::logger::warn(
+            "archive",
+            &format!("发起入库失败 game_id={game_id} target_repo_id={target_repo_id}: {e}"),
+        ),
+    }
+    res
 }
 
 /// 入库任务重试（校验失败仅重传失败文件；其余失败阶段从原阶段继续）
@@ -2894,7 +2919,12 @@ pub fn start_writeback(state: State<'_, AppState>, version_id: i64) -> AppResult
     ensure_cache_ops_allowed(&state.db, version_id)?;
     // v0.5.0：游玩中（starting / playing）不允移出缓存，避免边玩边删缓存或触发回写
     state.play.ensure_cache_removable(version_id)?;
-    transfer::start_writeback(&state.transfer, version_id)
+    let res = transfer::start_writeback(&state.transfer, version_id);
+    match &res {
+        Ok(task_id) => crate::logger::info("writeback", &format!("开始移出检测 version_id={version_id} task_id={task_id}")),
+        Err(e) => crate::logger::warn("writeback", &format!("开始移出检测失败 version_id={version_id}: {e}")),
+    }
+    res
 }
 
 /// 读取已落盘的检测候选（不重扫；`waiting_confirm` 时前端用它渲染勾选树）
@@ -2924,6 +2954,7 @@ pub fn confirm_writeback(
     selection: Vec<AlterRef>,
 ) -> AppResult<()> {
     alter::confirm(&state.db, task_id, &selection)?;
+    crate::logger::info("writeback", &format!("确认回写 task_id={task_id} items={}", selection.len()));
     transfer::emit_task_state(Some(&app), &state.db, task_id);
     state.transfer.notify();
     Ok(())
@@ -3314,6 +3345,14 @@ fn spawn_launch_item(exe_abs: &Path, abs_str: &str) -> AppResult<()> {
 ///   监控口径（是否计时 / `starting` 超时）由启动链声明决定。
 #[tauri::command]
 pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
+    let res = launch_game_impl(&state, game_id);
+    if let Err(e) = &res {
+        crate::logger::warn("launch", &format!("启动失败 game_id={game_id}: {e}"));
+    }
+    res
+}
+
+fn launch_game_impl(state: &State<'_, AppState>, game_id: i64) -> AppResult<()> {
     let db = &state.db;
     let version_id = launch_guard(db, &state.play, game_id)?;
 
@@ -3329,6 +3368,10 @@ pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
             .arg(format!("steam://rungameid/{appid}"))
             .spawn()
             .map_err(|e| AppError::LaunchFailed(format!("拉起 Steam 客户端失败：{e}")))?;
+        crate::logger::info(
+            "launch",
+            &format!("启动游戏 game_id={game_id} version_id={version_id} mode=steam appid={appid}"),
+        );
         // Steam 客户端冷启动 / 反作弊初始化较慢，统一放宽 `starting` 超时到 120s
         state
             .play
@@ -3358,6 +3401,13 @@ pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
             .map_err(|e| {
                 AppError::LaunchFailed(format!("启动失败（{}）：{e}", cmd.program.display()))
             })?;
+        crate::logger::info(
+            "launch",
+            &format!(
+                "启动游戏 game_id={game_id} version_id={version_id} mode=plugins launchers={}",
+                meta.launcher_ids.join(",")
+            ),
+        );
         if cmd.monitor_mode != "none" {
             state
                 .play
@@ -3401,6 +3451,13 @@ pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
     }
 
     spawn_launch_item(&target.exe_abs, &abs_str)?;
+    crate::logger::info(
+        "launch",
+        &format!(
+            "启动游戏 game_id={game_id} version_id={version_id} mode=direct storage={}",
+            meta.storage_type
+        ),
+    );
     // 拉起成功 → 注册游玩会话（starting 态，前端按钮立刻变「启动中...」）
     // SSD 用仓库内版本层根，HDD 用缓存池版本层根：两者都是进程判活的前缀基准
     state.play.start(version_id, &target.version_root);
@@ -4176,14 +4233,35 @@ pub fn get_app_paths(app: AppHandle) -> AppResult<AppPathsInfo> {
         .map_err(|e| AppError::Internal(format!("无法获取应用数据目录: {e}")))?;
     let plugin_dir = plugins::plugin_root()?;
     let meta_dir = metadata::saku_meta_root()?;
-    // 首次使用时这两个目录可能尚未创建；先补齐，保证「关于」里的点击直达不因目录缺失而失败
+    let log_dir = crate::logger::saku_log_root()?;
+    // 首次使用时这些目录可能尚未创建；先补齐，保证「关于」里的点击直达不因目录缺失而失败
     let _ = std::fs::create_dir_all(&plugin_dir);
     let _ = std::fs::create_dir_all(&meta_dir);
+    let _ = std::fs::create_dir_all(&log_dir);
     Ok(AppPathsInfo {
         db_path: data_dir.join("sakugame.db").to_string_lossy().to_string(),
         plugin_dir: plugin_dir.to_string_lossy().to_string(),
         meta_dir: meta_dir.to_string_lossy().to_string(),
+        log_dir: log_dir.to_string_lossy().to_string(),
     })
+}
+
+/// 前端未捕获异常 / 关键错误转发至 `SakuLog/`。
+#[tauri::command]
+pub fn log_frontend_error(level: String, source: String, message: String) {
+    let normalized_level = match level.trim().to_ascii_uppercase().as_str() {
+        "INFO" => "INFO",
+        "WARN" => "WARN",
+        _ => "ERROR",
+    };
+    let clean_source = source.trim();
+    let target = if clean_source.is_empty() {
+        "frontend".to_string()
+    } else {
+        format!("frontend:{clean_source}")
+    };
+    let clipped: String = message.chars().take(4000).collect();
+    crate::logger::log_line(normalized_level, &target, &clipped);
 }
 
 // ---------------------------------------------------------------------------
@@ -4310,9 +4388,13 @@ pub async fn check_app_update(
     let db = state.db.clone();
     // 当前版本取 Tauri 运行时版本，与前端 getVersion() 同源，避免两处版本号口径不一致
     let current = app.package_info().version.to_string();
-    tauri::async_runtime::spawn_blocking(move || fetch_latest_release(&db, &current))
+    let res = tauri::async_runtime::spawn_blocking(move || fetch_latest_release(&db, &current))
         .await
-        .map_err(|e| AppError::Internal(e.to_string()))?
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    if let Err(e) = &res {
+        crate::logger::warn("update", &format!("检查更新失败：{e}"));
+    }
+    res
 }
 
 /// 通用「在文件管理器中打开」：`select = true` 时定位并高亮目标本身（用于 `.db` 文件）。
