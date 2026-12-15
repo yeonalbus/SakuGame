@@ -19,6 +19,7 @@ import { renderNoteBody, renderNoteHeading } from "../noteMarkdown";
 import { setContainerScrollTop } from "../scrollMemory";
 import ArchiveToHddDialog from "../components/ArchiveToHddDialog.vue";
 import EditArchiveDialog from "../components/EditArchiveDialog.vue";
+import EvictionRecommendDialog from "../components/EvictionRecommendDialog.vue";
 import LaunchConfigDialog from "../components/LaunchConfigDialog.vue";
 import MetadataDialog from "../components/MetadataDialog.vue";
 import WritebackDialog from "../components/WritebackDialog.vue";
@@ -80,6 +81,11 @@ const verMenuOpen = ref(false);
 // 变更组勾选弹窗
 const dialogOpen = ref(false);
 const dialogTaskId = ref(0);
+
+// v0.9.0：缓存池空间不足 · 智能淘汰推荐弹窗
+const evictOpen = ref(false);
+const evictVersionId = ref<number | null>(null);
+const evictVersion = ref<GameVersionRow | null>(null);
 
 // v0.8.0：SSD → HDD 入库弹窗与活跃入库任务（version_id 为 NULL，需按 game_id 追踪）
 const archiveOpen = ref(false);
@@ -1024,9 +1030,19 @@ async function onPrimary(v: GameVersionRow) {
   }
   busyVersion.value = v.id;
   try {
-    await api.startTransfer(v.id);
-    emit("toast", "已开始搬运");
-    await loadStates();
+    const pf = await api.preflightTransfer(v.id);
+    if (pf.ok) {
+      await api.startTransfer(v.id);
+      emit("toast", "已开始搬运");
+      await loadStates();
+    } else if (pf.reason === "quota_exceeded" || pf.reason === "disk_exceeded") {
+      evictVersionId.value = v.id;
+      evictVersion.value = v;
+      evictOpen.value = true;
+    } else {
+      // 非空间原因：保持原有的直接启动报错口径
+      await api.startTransfer(v.id);
+    }
   } catch (e) {
     emit("toast", errorText(e), true);
   } finally {
@@ -1127,6 +1143,31 @@ async function removeCacheOf(v: GameVersionRow) {
 function openDialog(taskId: number) {
   dialogTaskId.value = taskId;
   dialogOpen.value = true;
+}
+
+// ---------------------------------------------------------------------------
+// v0.9.0：缓存池空间不足 → 智能淘汰弹窗 → 腾出后自动继续搬运
+// ---------------------------------------------------------------------------
+
+async function onEvictDone() {
+  const vid = evictVersionId.value;
+  evictOpen.value = false;
+  evictVersionId.value = null;
+  evictVersion.value = null;
+  if (vid === null) return;
+  try {
+    await api.startTransfer(vid);
+    emit("toast", "已开始搬运");
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+  await loadStates();
+}
+
+function closeEvict() {
+  evictOpen.value = false;
+  evictVersionId.value = null;
+  evictVersion.value = null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1902,6 +1943,18 @@ onUnmounted(() => {
     :task-id="dialogTaskId"
     @close="dialogOpen = false"
     @confirmed="loadStates"
+    @toast="(text, error) => emit('toast', text, error)"
+  />
+
+  <!-- 5.1 v0.9.0：缓存池空间不足 · 智能淘汰推荐 -->
+  <EvictionRecommendDialog
+    v-if="evictOpen && evictVersion"
+    :open="true"
+    :version-id="evictVersion.id"
+    :target-game-name="detail?.display_name ?? ''"
+    :target-version-label="evictVersion.display_name"
+    @close="closeEvict"
+    @done="onEvictDone"
     @toast="(text, error) => emit('toast', text, error)"
   />
 

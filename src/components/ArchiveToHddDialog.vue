@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { api, errorText, formatBytes } from "../api";
+import EvictionRecommendDialog from "./EvictionRecommendDialog.vue";
 import type { ArchivePreflightResult, GameVersionRow, RepositoryRow } from "../types";
 
 const props = defineProps<{
@@ -34,6 +35,10 @@ const loadingPreflight = ref(false);
 const busy = ref(false);
 const cacheRoot = ref<string | null>(null);
 let preflightSeq = 0;
+
+// v0.9.0：缓存池空间不足 → 智能淘汰弹窗
+const evictOpen = ref(false);
+const evictTarget = ref<{ label: string; size: number } | null>(null);
 
 /** 预检结果优先（后端权威版本列表），未返回前回退 props.versions */
 const versionList = computed(() => {
@@ -89,6 +94,27 @@ const canSubmit = computed(() => {
   return true;
 });
 
+/** 缓存池容量类拦截（配额不足 / 卷可用空间不足）；其余原因（未配置、无版本）不归淘汰弹窗管 */
+function isCacheCapacityShortage(reason: string | null | undefined): boolean {
+  if (!reason) return false;
+  return reason.includes("配额不足") || reason.includes("可用空间不足");
+}
+
+const cacheShortage = computed(
+  () =>
+    Boolean(preflight.value) &&
+    !preflight.value?.can_move_to_cache &&
+    isCacheCapacityShortage(preflight.value?.cache_disabled_reason),
+);
+
+/** 移入缓存池选项何时可选：容量充足，或仅差空间（可走智能清理腾出） */
+const moveToCacheSelectable = computed(
+  () =>
+    Boolean(preflight.value) &&
+    versionList.value.length > 0 &&
+    (Boolean(preflight.value?.can_move_to_cache) || cacheShortage.value),
+);
+
 async function loadCacheRoot() {
   try {
     const [cfg] = await api.getCacheConfig();
@@ -122,7 +148,11 @@ async function runPreflight() {
     ) {
       keepVersionId.value = null;
     }
-    if (!r.can_move_to_cache && cleanupMode.value === "move_to_cache") {
+    if (
+      !r.can_move_to_cache &&
+      !isCacheCapacityShortage(r.cache_disabled_reason) &&
+      cleanupMode.value === "move_to_cache"
+    ) {
       cleanupMode.value = "delete";
     }
   } catch (e) {
@@ -156,6 +186,8 @@ watch(
       preflight.value = null;
       preflightError.value = "";
       loadingPreflight.value = false;
+      evictOpen.value = false;
+      evictTarget.value = null;
     }
   },
   { immediate: true },
@@ -188,8 +220,35 @@ function selectKeep(versionId: number) {
 
 function setCleanupMode(mode: CleanupMode) {
   if (cleanupMode.value === mode) return;
-  if (mode === "move_to_cache" && !preflight.value?.can_move_to_cache) return;
+  if (mode === "move_to_cache" && !moveToCacheSelectable.value) return;
   cleanupMode.value = mode;
+}
+
+function openEvict() {
+  if (busy.value) return;
+  const v = versionList.value.find((x) => x.version_id === keepVersionId.value);
+  if (!v) {
+    emit("toast", "请先选择要保留入池的版本", true);
+    return;
+  }
+  evictTarget.value = { label: v.version_label, size: v.size_bytes };
+  evictOpen.value = true;
+}
+
+function closeEvict() {
+  evictOpen.value = false;
+  evictTarget.value = null;
+}
+
+async function onEvicted() {
+  evictOpen.value = false;
+  evictTarget.value = null;
+  await runPreflight();
+  if (preflight.value?.can_move_to_cache) {
+    emit("toast", "已腾出所需空间，可以开始入库");
+  } else {
+    emit("toast", "缓存池空间仍不足，请继续清理或调整上限", true);
+  }
 }
 
 function close() {
@@ -297,14 +356,14 @@ async function confirm() {
                 class="arc-radio"
                 :class="{
                   active: cleanupMode === 'move_to_cache',
-                  disabled: !preflight.can_move_to_cache,
+                  disabled: !moveToCacheSelectable,
                 }"
               >
                 <input
                   type="radio"
                   name="arc-cleanup"
                   :checked="cleanupMode === 'move_to_cache'"
-                  :disabled="busy || !preflight.can_move_to_cache"
+                  :disabled="busy || !moveToCacheSelectable"
                   @change="setCleanupMode('move_to_cache')"
                 />
                 <div class="arc-radio-text">
@@ -320,6 +379,17 @@ async function confirm() {
                 class="arc-warn"
               >
                 {{ preflight.cache_disabled_reason }}
+              </div>
+              <div v-if="cleanupMode === 'move_to_cache' && cacheShortage" class="arc-clean-entry">
+                <button
+                  type="button"
+                  class="sm primary"
+                  :disabled="busy || keepVersionId === null"
+                  @click="openEvict"
+                >
+                  智能清理腾出空间
+                </button>
+                <span v-if="keepVersionId === null" class="arc-tip">请先选择要保留入池的版本</span>
               </div>
             </div>
 
@@ -363,4 +433,15 @@ async function confirm() {
       </footer>
     </div>
   </div>
+
+  <EvictionRecommendDialog
+    v-if="evictOpen && evictTarget"
+    :open="true"
+    :target-game-name="gameName"
+    :target-version-label="evictTarget.label"
+    :need-bytes="evictTarget.size"
+    @close="closeEvict"
+    @done="onEvicted"
+    @toast="(text, error) => emit('toast', text, error)"
+  />
 </template>
