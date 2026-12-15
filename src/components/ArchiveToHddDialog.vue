@@ -224,20 +224,16 @@ async function confirm() {
             移入 HDD 仓库
             <span class="arc-sub">{{ gameName }}</span>
           </h3>
-          <p class="arc-hint">
-            将整个档案从 SSD 仓库迁入目标 HDD 仓库：串行写入 → 全量 Blake3 回读校验 → 切换档案归属 → 清理源目录。
-            写入与校验期间不会修改 SSD 源目录。
-          </p>
         </div>
         <button class="arc-x" title="关闭" :disabled="busy" @click="close">✕</button>
       </header>
 
       <div class="arc-body">
         <div v-if="gameRunning" class="arc-err">
-          游戏正在运行，请先关闭正在运行的游戏后再入库。
+          游戏运行中，请先关闭后再入库
         </div>
         <div v-if="hddRepos.length === 0" class="arc-err">
-          还没有可用的 HDD 仓库，请先在「设置 → 仓库」里添加存储类型为 HDD 的仓库。
+          暂无可用 HDD 仓库，请先在「设置 → 仓库」中添加
         </div>
 
         <template v-else>
@@ -279,7 +275,7 @@ async function confirm() {
               目标仓库存在同名游戏，版本将自动追加后缀并入
             </div>
             <div v-if="preflight.target_is_compact" class="arc-note">
-              目标紧凑型档案将自动升格为标准型
+              目标仓库中的同名档案将自动转为标准目录结构
             </div>
 
             <div class="arc-field">
@@ -293,8 +289,8 @@ async function confirm() {
                   @change="setCleanupMode('delete')"
                 />
                 <div class="arc-radio-text">
-                  <b>就地删除 SSD 原目录（转为 HDD 未缓存）</b>
-                  <span class="faint">入库完成后删除 SSD 源目录，需要时再从 HDD 搬运到缓存池。</span>
+                  <b>删除 SSD 源目录</b>
+                  <span class="faint">需要时再从 HDD 搬运到缓存池</span>
                 </div>
               </label>
               <label
@@ -312,10 +308,10 @@ async function confirm() {
                   @change="setCleanupMode('move_to_cache')"
                 />
                 <div class="arc-radio-text">
-                  <b>移入缓存池继续游玩（转为 HDD 已缓存）</b>
-                  <span class="faint">选择一个版本移入缓存池继续游玩，其余版本仅保留在 HDD 仓库。</span>
+                  <b>移入缓存池继续游玩</b>
+                  <span class="faint">保留一个版本在缓存池，其余仅存 HDD</span>
                   <span v-if="crossDrive" class="arc-tip">
-                    跨分区迁移将执行拷贝后删源，清理阶段耗时较长
+                    源目录与缓存池跨分区，迁移耗时较长
                   </span>
                 </div>
               </label>
@@ -328,7 +324,7 @@ async function confirm() {
             </div>
 
             <div v-if="keepPickerVisible" class="arc-field">
-              <label class="arc-label">保留入池版本（其余版本随 SSD 源目录清理）</label>
+              <label class="arc-label">保留到缓存池的版本</label>
               <div v-if="keepVersionId === null" class="arc-warn">请选择要保留入池的版本</div>
               <label
                 v-for="v in versionList"
@@ -360,9 +356,6 @@ async function confirm() {
       </div>
 
       <footer class="arc-foot">
-        <span class="faint">
-          预检为静态检查，不预留空间；同一目标 HDD 仓库的写入任务会串行执行。
-        </span>
         <div class="arc-actions">
           <button :disabled="busy" @click="close">取消</button>
           <button class="primary" :disabled="!canSubmit" @click="confirm">开始入库</button>

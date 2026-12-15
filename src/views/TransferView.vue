@@ -141,10 +141,10 @@ function pipelineOf(t: TransferTaskView): { key: string; label: string; state: S
   const def: [string, string][] =
     t.direction === "archive"
       ? [
-          ["writing", "①串行写入 HDD"],
-          ["verifying", "②全量 Blake3 回读校验"],
-          ["committing", "③切换档案归属"],
-          ["cleaning", "④清理源目录 / 移入缓存池"],
+          ["writing", "①写入"],
+          ["verifying", "②校验"],
+          ["committing", "③落位"],
+          ["cleaning", t.cleanup_mode === "move_to_cache" ? "④入池" : "④清理"],
         ]
       : t.direction === "writeback"
         ? [
@@ -176,16 +176,16 @@ function archiveMessageOf(t: TransferTaskView): { text: string; tone: string } {
   if (t.status === "error") {
     if (t.failed_files.length > 0) {
       return {
-        text: `${t.error || "全量校验失败"}（${t.failed_files.length} 个文件异常，可仅重试失败文件）`,
+        text: `${t.error || "校验失败"}（${t.failed_files.length} 个文件异常）`,
         tone: "err",
       };
     }
     return { text: t.error || "入库出错", tone: "err" };
   }
-  if (t.status === "paused") return { text: "已暂停，可恢复后重新写入（SSD 源不受影响）", tone: "" };
+  if (t.status === "paused") return { text: "已暂停，可恢复继续", tone: "" };
   if (t.status === "done") {
     return {
-      text: t.warning_message ? "已入库至 HDD 仓库（含非致命警告）" : "已入库至 HDD 仓库",
+      text: t.warning_message ? "已入库（有警告）" : "已入库至 HDD 仓库",
       tone: "ok",
     };
   }
@@ -194,14 +194,14 @@ function archiveMessageOf(t: TransferTaskView): { text: string; tone: string } {
     case "writing": {
       const b = barOf(t);
       return {
-        text: `串行写入 HDD：${formatBytes(b.written)} / ${formatBytes(b.total)} · ${formatBytes(b.speed)}/s · 剩余 ${fmtEta(b.eta)}`,
+        text: `${formatBytes(b.written)} / ${formatBytes(b.total)} · ${formatBytes(b.speed)}/s · 剩余 ${fmtEta(b.eta)}`,
         tone: "info",
       };
     }
     case "verifying":
-      return { text: "正在全量 Blake3 回读校验…", tone: "info" };
+      return { text: "正在校验文件…", tone: "info" };
     case "committing":
-      return { text: "正在切换档案归属（升格 / 原子落位 / 切库与 SakuMeta 迁移）…", tone: "info" };
+      return { text: "正在更新档案归属…", tone: "info" };
     case "cleaning":
       return {
         text:
@@ -297,7 +297,7 @@ async function cancel(t: TransferTaskView) {
     t.direction === "writeback"
       ? "不会丢弃存档变动，游戏仍保留在缓存池中。"
       : t.direction === "archive"
-        ? "尚未提交的临时文件会被清理；SSD 源目录与已提交的 HDD 档案不会受影响。"
+        ? "临时文件会被清理，不影响原有档案。"
         : "已复制的临时文件会被清理，不会影响仓库与缓存池。";
   const ok = await askConfirm(
     t.direction === "archive" ? "取消入库任务" : "取消任务",
@@ -436,7 +436,7 @@ onUnmounted(() => {
       <span>
         全局并发调度池：
         <b class="mono">已占 {{ slotsUsed }} / {{ MAX_SLOTS }}</b>
-        <span class="faint">（回写优先于入库，入库优先于搬运 · 待确认阶段不占额度）</span>
+        <span class="faint">（优先级：回写 > 入库 > 搬运 · 待确认不占额度）</span>
       </span>
       <span class="faint">
         待确认任务点「选择文件」勾选回写范围
@@ -553,9 +553,9 @@ onUnmounted(() => {
           失败文件：{{ t.failed_files.slice(0, 5).join("、") }}{{ t.failed_files.length > 5 ? " 等" : "" }}
           <template v-if="hasArchiveFailedActions(t)">
             <div class="tv-failed-actions">
-              <button :disabled="busy[t.task_id]" @click="retryArchive(t)">仅重试失败文件</button>
+              <button :disabled="busy[t.task_id]" @click="retryArchive(t)">重试失败文件</button>
               <button class="danger" :disabled="busy[t.task_id]" @click="cancel(t)">
-                放弃并清理临时目录
+                放弃任务
               </button>
             </div>
           </template>

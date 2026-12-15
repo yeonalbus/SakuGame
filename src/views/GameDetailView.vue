@@ -908,7 +908,7 @@ function primaryLabel(v: GameVersionRow): string {
   if (ps === "starting") return "启动中...";
   if (ps === "playing") return "游玩中";
   // v0.8.0 互斥：整游戏入库进行中禁止启动（由 archiveTask 事件驱动自动恢复）
-  if (archiveTask.value) return "入库搬运中…";
+  if (archiveTask.value) return "入库中…";
   if (v.game_type === "archive") return "未就绪";
   // v0.7.0：SSD 仓库原地直玩——无搬运/缓存态，直接给启动或拦截原因
   if (isSsdRepo.value) {
@@ -1632,7 +1632,7 @@ onUnmounted(() => {
                   <button
                     v-if="isSsdRepo"
                     type="button"
-                    :title="archiveBlockReason || '把整个档案迁入 HDD 仓库（串行写入 + 全量校验）'"
+                    :title="archiveBlockReason || '将此档案移入 HDD 仓库'"
                     :disabled="Boolean(archiveBlockReason)"
                     @click="archiveOpen = true"
                   >

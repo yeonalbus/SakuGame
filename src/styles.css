@@ -9352,7 +9352,7 @@ button.gdet-tag-pill:hover {
 
 .arc-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 15px 18px;
@@ -9379,13 +9379,6 @@ button.gdet-tag-pill:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.arc-hint {
-  margin: 5px 0 0;
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--text-dim);
 }
 
 .arc-x {
@@ -9564,7 +9557,7 @@ button.gdet-tag-pill:hover {
 .arc-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 12px;
   padding: 12px 18px;
   border-top: 1px solid var(--border);
