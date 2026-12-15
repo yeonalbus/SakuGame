@@ -541,15 +541,19 @@ fn supervisor_loop(inner: Arc<MonitorInner>, db: Arc<Db>) {
 // ---------------------------------------------------------------------------
 
 /// 增量累加到版本的游玩统计（`count` = 本次会话是否已够 30s 需要 +1 次）
+///
+/// v0.9.0：与统计增量同一条 UPDATE 刷新 `last_played_at`（心跳 tick 与退出 flush 共用），
+/// 闪退也能保留最近游玩时间；手动编辑 `update_version_play_stats` 不经过此处、不刷新该时间戳。
 pub fn add_play_stats(db: &Db, version_id: i64, secs: i64, count: bool) -> AppResult<()> {
     let add_secs = secs.max(0);
     let add_count = if count { 1i64 } else { 0 };
     db.with(|conn| {
         conn.execute(
             "UPDATE game_versions
-                SET play_count = play_count + ?1, play_duration_secs = play_duration_secs + ?2
-              WHERE id=?3",
-            params![add_count, add_secs, version_id],
+                SET play_count = play_count + ?1, play_duration_secs = play_duration_secs + ?2,
+                    last_played_at = ?3
+              WHERE id=?4",
+            params![add_count, add_secs, Db::now(), version_id],
         )?;
         Ok(())
     })
@@ -614,6 +618,17 @@ mod tests {
                 "SELECT play_count, play_duration_secs FROM game_versions WHERE id=1",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+        .unwrap()
+    }
+
+    fn read_last_played_at(db: &Db) -> Option<String> {
+        db.with(|c| {
+            Ok(c.query_row(
+                "SELECT last_played_at FROM game_versions WHERE id=1",
+                [],
+                |r| r.get(0),
             )?)
         })
         .unwrap()
@@ -802,14 +817,21 @@ mod tests {
         assert_eq!(flushed, s.session_secs - s.pending_secs());
     }
 
-    /// 落库累加：多次 flush 与收尾不重复计时长
+    /// 落库累加：多次 flush 与收尾不重复计时长；同时刷新 last_played_at（防闪退丢时间）
     #[test]
     fn add_play_stats_accumulates_once() {
         let (db, dir) = temp_db("stats");
+        assert!(read_last_played_at(&db).is_none(), "未游玩时 last_played_at 应为 NULL");
         add_play_stats(&db, 1, 15, false).unwrap();
         assert_eq!(read_stats(&db), (0, 15));
+        let first = read_last_played_at(&db).expect("add_play_stats 应刷新 last_played_at");
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(&first).is_ok(),
+            "last_played_at 应为 RFC3339: {first}"
+        );
         add_play_stats(&db, 1, 45, true).unwrap();
         assert_eq!(read_stats(&db), (1, 60));
+        assert!(read_last_played_at(&db).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

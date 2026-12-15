@@ -62,6 +62,7 @@ impl Db {
         ensure_v13_columns(&conn)?;
         ensure_v14_columns(&conn)?;
         ensure_v15_columns(&conn)?;
+        ensure_v17_columns(&conn)?;
         if !table_has_column(&conn, "games", "missing_resolved")? {
             conn.execute(
                 "ALTER TABLE games ADD COLUMN missing_resolved INTEGER NOT NULL DEFAULT 0",
@@ -168,7 +169,9 @@ impl Db {
 /// v15（v0.7.0 v2）：game_versions 追加 launch_mode / launcher_ids_json / steam_appid。
 /// v16（v0.8.0）：transfer_tasks 放宽 version_id 可空、direction 支持 archive，并追加
 ///     target_repository_id / cleanup_mode / keep_version_id / warning_message（整游戏入库任务）。
-pub const SCHEMA_VERSION: i32 = 16;
+/// v17（v0.9.0）：game_versions 追加 last_played_at（最近游玩落盘时间）；
+///     追加 algo_weights / eviction_events / recommend_feedback 三张算法状态表与索引。
+pub const SCHEMA_VERSION: i32 = 17;
 
 /// 仓库根级目录排除名单默认值（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）
 pub const DEFAULT_ROOT_EXCLUDED_DIRS: &str = r##"["#recycle","@eaDir","#snapshot","$RECYCLE.BIN","System Volume Information","lost+found",".Trash*",".DS_Store"]"##;
@@ -248,6 +251,7 @@ CREATE TABLE IF NOT EXISTS game_versions (
     launch_mode   TEXT    NOT NULL DEFAULT 'direct',
     launcher_ids_json TEXT,
     steam_appid   TEXT,
+    last_played_at TEXT,
     UNIQUE (game_id, relative_path)
 );
 
@@ -445,6 +449,33 @@ CREATE TABLE IF NOT EXISTS collection_games (
     added_at      TEXT    NOT NULL,
     PRIMARY KEY (collection_id, game_id)
 );
+
+-- 算法权重（v17；model_key: eviction / rec_instant / rec_immersive）
+CREATE TABLE IF NOT EXISTS algo_weights (
+    model_key    TEXT PRIMARY KEY,
+    weights_json TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
+-- 淘汰与后悔追踪（v17；user_unpicked 不是移出记录，后悔信号只匹配 recommended_accepted / user_picked）
+CREATE TABLE IF NOT EXISTS eviction_events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    version_id    INTEGER NOT NULL,
+    game_id       INTEGER NOT NULL,
+    action        TEXT    NOT NULL CHECK (action IN ('recommended_accepted','user_unpicked','user_picked','re_cached')),
+    features_json TEXT    NOT NULL DEFAULT '[]',
+    created_at    TEXT    NOT NULL
+);
+
+-- 抽卡曝光与反馈（v17；仅 dismissed 写 7 天 cooldown_until）
+CREATE TABLE IF NOT EXISTS recommend_feedback (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id        INTEGER NOT NULL,
+    mode           TEXT    NOT NULL,
+    action         TEXT    NOT NULL CHECK (action IN ('shown','clicked','launched','dismissed')),
+    cooldown_until TEXT,
+    created_at     TEXT    NOT NULL
+);
 "#;
 
 const INDEXES: &str = r#"
@@ -466,6 +497,8 @@ CREATE INDEX IF NOT EXISTS idx_cache_version    ON cache_entries(version_id);
 CREATE INDEX IF NOT EXISTS idx_alter_version    ON alter_files(version_id, scope);
 CREATE INDEX IF NOT EXISTS idx_baseline_version ON mtime_baseline(version_id, scope);
 CREATE INDEX IF NOT EXISTS idx_collection_games_game_id ON collection_games(game_id);
+CREATE INDEX IF NOT EXISTS idx_eviction_version ON eviction_events(version_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_rec_fb_game ON recommend_feedback(game_id, action, cooldown_until);
 "#;
 
 fn table_exists(conn: &Connection, name: &str) -> AppResult<bool> {
@@ -733,6 +766,20 @@ fn ensure_v15_columns(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// v16 → v17 补列：`game_versions.last_played_at`（最近游玩落盘时间，RFC3339；画像与淘汰近期度用）。
+///
+/// 走列探测 + ALTER，新库老库共用一条幂等路径；历史行留 NULL，
+/// 由 `recommend.rs` 按「有历史统计回退 updated_at → created_at，从未玩过按无交互」口径处理。
+fn ensure_v17_columns(conn: &Connection) -> AppResult<()> {
+    if !table_has_column(conn, "game_versions", "last_played_at")? {
+        conn.execute(
+            "ALTER TABLE game_versions ADD COLUMN last_played_at TEXT",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 /// 给缺 UUID 的历史行补 UUID v4（v2.1 首次启动时一次性完成）
 fn backfill_v21_uuids(conn: &Connection) -> AppResult<()> {
     for (table, column) in [("games", "game_uuid"), ("game_versions", "version_uuid")] {
@@ -840,7 +887,7 @@ mod tests {
         let (db, dir) = temp_db("meta");
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("16")
+            Some("17")
         );
         db.with(|c| {
             assert!(table_has_column(c, "games", "missing_resolved")?);
@@ -911,7 +958,7 @@ mod tests {
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("16")
+            Some("17")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -991,7 +1038,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("16")
+            Some("17")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1072,7 +1119,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("16")
+            Some("17")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1432,7 +1479,7 @@ mod tests {
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("16")
+            Some("17")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1493,7 +1540,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("16")
+            Some("17")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1596,7 +1643,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("16")
+            Some("17")
         );
 
         // 二次打开：幂等，不重复迁移、不丢数据
@@ -1657,7 +1704,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("16")
+            Some("17")
         );
 
         // 二次打开：列已存在，不重复 ALTER；已写入的类型原样保留
@@ -1776,7 +1823,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("16")
+            Some("17")
         );
 
         // 二次打开：列已存在，不重复 ALTER；已写入的启动配置原样保留
@@ -1836,6 +1883,125 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v16 旧库（game_versions 无 last_played_at，无三张算法表）
+    /// → v17 迁移：补列（历史行 NULL）、建齐 algo_weights / eviction_events / recommend_feedback
+    ///    与索引、既有数据零丢失、CHECK 生效、二次打开幂等。
+    #[test]
+    fn migrate_v16_adds_last_played_at_and_algo_tables() {
+        let dir = std::env::temp_dir().join(format!("sakugame_db_v17_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v16.db");
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+                 CREATE TABLE repositories(id INTEGER PRIMARY KEY, name TEXT, share_name TEXT,
+                    relative_root TEXT, active_locator TEXT, created_at TEXT, last_scan_at TEXT,
+                    is_offline INTEGER NOT NULL DEFAULT 0, cache_slot INTEGER,
+                    storage_type TEXT NOT NULL DEFAULT 'hdd');
+                 CREATE TABLE games(id INTEGER PRIMARY KEY, repository_id INTEGER,
+                    relative_path TEXT, layout TEXT, display_name TEXT, game_code TEXT,
+                    cover_path TEXT, size_bytes INTEGER, selected_version_id INTEGER,
+                    status TEXT, created_at TEXT, updated_at TEXT,
+                    missing_resolved INTEGER NOT NULL DEFAULT 0,
+                    user_notes_json TEXT NOT NULL DEFAULT '[]', game_uuid TEXT);
+                 CREATE TABLE game_versions(
+                    id INTEGER PRIMARY KEY, game_id INTEGER, relative_path TEXT,
+                    version_label TEXT, display_name TEXT, note TEXT, game_type TEXT,
+                    size_bytes INTEGER, source TEXT, status TEXT, created_at TEXT,
+                    updated_at TEXT, version_uuid TEXT, last_known_path TEXT,
+                    anchor_hash TEXT, user_path TEXT,
+                    play_count INTEGER NOT NULL DEFAULT 0,
+                    play_duration_secs INTEGER NOT NULL DEFAULT 0,
+                    anchor_created_at INTEGER, languages_json TEXT NOT NULL DEFAULT '[]',
+                    launch_mode TEXT NOT NULL DEFAULT 'direct',
+                    launcher_ids_json TEXT, steam_appid TEXT);
+                 INSERT INTO settings(key,value) VALUES('schema_version','16');
+                 INSERT INTO repositories(id,name,relative_root,created_at) VALUES(1,'R','','x');
+                 INSERT INTO games(id,repository_id,relative_path,layout,display_name,size_bytes,
+                    status,created_at,updated_at)
+                    VALUES(1,1,'G','standard','G',0,'ok','x','x');
+                 INSERT INTO game_versions(id,game_id,relative_path,version_label,display_name,
+                    game_type,size_bytes,source,status,created_at,updated_at,
+                    play_count,play_duration_secs)
+                    VALUES(1,1,'G/Ver','Ver','Ver','folder',0,'scan','ok','x','x',3,123);",
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        db.with(|c| {
+            assert!(table_has_column(c, "game_versions", "last_played_at")?);
+            let (lp, count, secs): (Option<String>, i64, i64) = c.query_row(
+                "SELECT last_played_at, play_count, play_duration_secs FROM game_versions WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert!(lp.is_none(), "历史行 last_played_at 应留 NULL");
+            assert_eq!((count, secs), (3, 123), "既有游玩统计不得丢失");
+
+            let tables: i64 = c.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN
+                 ('algo_weights','eviction_events','recommend_feedback')",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(tables, 3, "v17 应建齐三张算法表");
+            let indexes: i64 = c.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN
+                 ('idx_eviction_version','idx_rec_fb_game')",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(indexes, 2, "v17 应建齐两条算法索引");
+
+            c.execute(
+                "INSERT INTO eviction_events(version_id, game_id, action, created_at)
+                 VALUES(1,1,'user_picked','2026-12-01T00:00:00+00:00')",
+                [],
+            )?;
+            assert!(
+                c.execute(
+                    "INSERT INTO eviction_events(version_id, game_id, action, created_at)
+                     VALUES(1,1,'not_an_action','x')",
+                    [],
+                )
+                .is_err(),
+                "eviction_events.action 的 CHECK 约束应生效"
+            );
+            c.execute(
+                "INSERT INTO recommend_feedback(game_id, mode, action, created_at)
+                 VALUES(1,'instant','shown','2026-12-01T00:00:00+00:00')",
+                [],
+            )?;
+            c.execute(
+                "INSERT OR REPLACE INTO algo_weights(model_key, weights_json, updated_at)
+                 VALUES('eviction','[0.32,0.18,0.22,0.18,0.10]','2026-12-01T00:00:00+00:00')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 二次打开：幂等，不重复建表 / 不改写数据
+        let db2 = Db::open(&path).unwrap();
+        db2.with(|c| {
+            let events: i64 = c.query_row("SELECT COUNT(*) FROM eviction_events", [], |r| r.get(0))?;
+            let fb: i64 = c.query_row("SELECT COUNT(*) FROM recommend_feedback", [], |r| r.get(0))?;
+            let weights: i64 = c.query_row("SELECT COUNT(*) FROM algo_weights", [], |r| r.get(0))?;
+            assert_eq!((events, fb, weights), (1, 1, 1), "二次打开不得清空算法表数据");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            db2.get_setting("schema_version").unwrap().as_deref(),
+            Some("17")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
