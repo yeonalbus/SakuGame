@@ -49,6 +49,7 @@ SakuGame/
 | `collectionSortState.ts` | v0.5.0 收藏架书架墙排序状态与比较器 |
 | `collectionPin.ts` | v0.6.0 置顶收藏夹共享判定逻辑（供 Sidebar 与 App 统一消费） |
 | `scrollMemory.ts` | v0.6.0 滚动位置记忆：共享 `.main` 容器注册表与单槽下钻返回位置恢复 |
+| `viewHistoryState.ts` | 详情页浏览历史状态（`localStorage` 持久化，去重置顶，上限 100 条） |
 | `noteMarkdown.ts` | v0.6.0 随笔 Markdown 子集渲染引擎（先转义后解析，防 XSS） |
 | `styles.css` | 全局样式（含无边框暗色标题栏、全局暗色滚动条、进度条、容量环、任务卡片、详情页三区 Hero、编辑档案与元数据/启动项弹窗、侧栏 / 搜索栏 / 筛选面板 / 排序胶囊 / 书架墙 / 随笔 Markdown 与语言多选样式；v0.9.0 新增智能淘汰弹窗与推荐页样式，并清理失效的 `.lang-filter-*` 残留样式） |
 | `vite-env.d.ts` | Vite 类型声明 |
@@ -75,6 +76,8 @@ SakuGame/
 | `views/TransferView.vue` | 搬运页：按状态分组、方向徽章（搬运 / 回写 / v0.8.0 入库）、四步流水线、全局并发池条、进度 / 速率 / ETA、校验失败文件单文件重试与放弃清理、批量操作与返回滚动记忆恢复 |
 | `views/SettingsView.vue` | 设置页：缓存池（双向路径重叠校验）、仓库管理（HDD/SSD 类型选择、编辑仓库与删除预览）、网络代理、扩展插槽（含「启动器 ×N」徽章与 `file`/`select` 控件）、随笔 Markdown 默认开关与格式子集速查、扫描控制、扫描告警明细、黑名单、关于（含 GitHub Releases 手动更新检查） |
 | `views/RecommendView.vue` | v0.9.0 智能抽卡推荐页：顶部一体控制台（候选池计数 / 脏态提示 / 重置筛选 / 六维筛选 / 即时·沉浸模式 / 抽 1·3·5 / 抽卡按钮）、结果卡片网格（存储角标、评分、标签、理由胶囊、直接启动 / 搬运并游玩 / 详情 / 暂不感兴趣）、清空冷却；由 App 以 `v-show` 保活以保留筛选与抽卡结果 |
+| `views/HistoryView.vue` | 浏览历史页：按今天 / 昨天 / 近 7 天 / 更早分组展示最近 100 条详情页浏览记录，支持单条移除与清空 |
+| `views/WordCloudView.vue` | 库藏标签词云页：拱面紧凑螺旋词云（内置 5 大组色系 + 插件 `color` 透传兜底 `#6ca4ff`）、来源与 Top N 过滤、图例聚焦与点击直达主页筛选 |
 | `assets/vue.svg` | Vite 模板图标（可清理） |
 
 ## 三、后端 `src-tauri/`
@@ -137,6 +140,8 @@ SakuGame/
 | 移出缓存（检测 + 勾选回写） | `GameDetailView.vue`、`TransferView.vue`、`WritebackDialog.vue` | `commands.rs`（`start_writeback` / `get_writeback_plan` / `confirm_writeback` / `abort_writeback`）、`alter.rs`、`transfer.rs` |
 | 缓存不足智能淘汰推荐（v0.9.0） | `EvictionRecommendDialog.vue`、`GameDetailView.vue`、`ArchiveToHddDialog.vue` | `recommend.rs`、`commands.rs`（`get_eviction_plan` / `get_eviction_plan_for_bytes` / `submit_eviction_feedback` / `detect_cache_changes`）、`transfer.rs`（回搬后悔信号） |
 | 智能抽卡推荐页（v0.9.0） | `RecommendView.vue`、`App.vue`、`Sidebar.vue`、`DualStateFilterDropdown.vue` | `commands.rs`（`draw_recommendations` / `count_recommend_pool` / `record_recommend_feedback` / `clear_recommend_cooldown`）、`recommend.rs` |
+| 浏览历史 | `HistoryView.vue`、`viewHistoryState.ts`、`App.vue`、`Sidebar.vue` | — |
+| 库藏标签词云 | `WordCloudView.vue`、`App.vue`、`Sidebar.vue`、`homeFilterState.ts` | `plugins.rs`（`GroupInfo.color` 透传） |
 | 用户兴趣画像与在线权重（v0.9.0） | — | `recommend.rs`、`db.rs`（`algo_weights` / `eviction_events` / `recommend_feedback`）、`play_monitor.rs`（`last_played_at`） |
 | 变更组注入与 mtime 基线 | —（搬运阶段自动） | `alter.rs`、`transfer.rs`、事件 `transfer://state` |
 | 用户路径配置 | `GameDetailView.vue` | `commands.rs`（`set_version_user_path`）、`anchor.rs` |

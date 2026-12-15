@@ -72,6 +72,9 @@ pub struct CatalogCapability {
     pub tags_file: String,
     #[serde(default)]
     pub mappings_file: Option<String>,
+    /// 词云展示主色（可选 hex，如 `"#f48fb1"`；缺省由前端使用默认晴空蓝 `#6ca4ff`）
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -467,6 +470,7 @@ pub struct GroupInfo {
     pub scope: String,
     pub plugin_id: Option<String>,
     pub badge: Option<String>,
+    pub color: Option<String>,
     pub tags: Vec<TagInfo>,
 }
 
@@ -1325,6 +1329,7 @@ pub fn active_catalog_dto() -> ActiveCatalogDto {
                     scope: genre.scope.clone(),
                     plugin_id: None,
                     badge: None,
+                    color: None,
                     tags: Vec::new(),
                 },
             );
@@ -1332,13 +1337,16 @@ pub fn active_catalog_dto() -> ActiveCatalogDto {
         let group = group_map.get_mut(&genre.category).unwrap();
         if let Some(plugin_id) = &genre.plugin {
             let badge = plugin_badge(&reg, plugin_id);
+            let color = plugin_color(&reg, plugin_id);
             if group.plugin_id.is_none() {
                 group.plugin_id = Some(plugin_id.clone());
                 group.badge = Some(badge);
+                group.color = color;
             } else if group.plugin_id.as_deref() != Some(plugin_id.as_str()) {
-                // 组内混合来源：不挂单一插件徽章
+                // 组内混合来源：不挂单一插件徽章与颜色
                 group.plugin_id = None;
                 group.badge = None;
+                group.color = None;
             }
         }
         group.tags.push(TagInfo {
@@ -1368,6 +1376,17 @@ fn plugin_badge(reg: &Registry, plugin_id: &str) -> String {
             }
         })
         .unwrap_or_else(|| plugin_name(reg, plugin_id))
+}
+
+fn plugin_color(reg: &Registry, plugin_id: &str) -> Option<String> {
+    reg.plugins
+        .iter()
+        .find(|p| p.id == plugin_id)
+        .and_then(|p| p.manifest.capabilities.catalog.as_ref())
+        .and_then(|c| c.color.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 fn plugin_name(reg: &Registry, plugin_id: &str) -> String {
@@ -2704,5 +2723,20 @@ else:
         assert_eq!(value["ok"], true);
         assert!(parse_last_json("没有 JSON").is_err());
         assert!(parse_last_json("").is_err());
+    }
+
+    #[test]
+    fn catalog_capability_color_deserializes() {
+        let without_color: CatalogCapability = serde_json::from_str(
+            r#"{"badge": "测试", "tags_file": "tags.json"}"#,
+        )
+        .unwrap();
+        assert_eq!(without_color.color, None);
+
+        let with_color: CatalogCapability = serde_json::from_str(
+            r##"{"badge": "测试", "tags_file": "tags.json", "color": "#f48fb1"}"##,
+        )
+        .unwrap();
+        assert_eq!(with_color.color.as_deref(), Some("#f48fb1"));
     }
 }

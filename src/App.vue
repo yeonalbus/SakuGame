@@ -8,12 +8,15 @@ import ConfirmDialog from "./components/ConfirmDialog.vue";
 import HomeView from "./views/HomeView.vue";
 import CollectionWallView from "./views/CollectionWallView.vue";
 import GameDetailView from "./views/GameDetailView.vue";
+import HistoryView from "./views/HistoryView.vue";
 import RecommendView from "./views/RecommendView.vue";
 import TransferView from "./views/TransferView.vue";
 import SettingsView from "./views/SettingsView.vue";
+import WordCloudView from "./views/WordCloudView.vue";
 import { api, errorText, onScanFinished, onTransferState } from "./api";
 import { isPinnedInSidebar } from "./collectionPin";
 import { jumpToSearchNoHistory, jumpToTagFilter, jumpToWorkTypeFilter } from "./homeFilterState";
+import { recordGameView } from "./viewHistoryState";
 import {
   clearScrollMemory,
   homeScopeKey,
@@ -32,8 +35,8 @@ import type {
 
 const view = ref<ViewKey>("home");
 const selectedGameId = ref<number | null>(null);
-/** v0.6.0：详情页来源（决定「← 返回」回到主页 / 搬运页 / 推荐页，以及侧栏高亮） */
-const detailOrigin = ref<"home" | "transfer" | "recommend">("home");
+/** v0.6.0：详情页来源（决定「← 返回」回到主页 / 搬运页 / 推荐页 / 历史页，以及侧栏高亮） */
+const detailOrigin = ref<"home" | "transfer" | "recommend" | "history">("home");
 /** v0.6.0：共享滚动容器 `.main`（搬运页 / 详情页滚动），注册给 scrollMemory */
 const mainEl = ref<HTMLElement | null>(null);
 const toast = ref<{ text: string; error: boolean } | null>(null);
@@ -139,6 +142,7 @@ const sidebarActive = computed(() => {
   if (view.value === "detail") {
     if (detailOrigin.value === "transfer") return "transfer";
     if (detailOrigin.value === "recommend") return "recommend";
+    if (detailOrigin.value === "history") return "history";
     return homeScopeActiveKey(homeScope.value);
   }
   if (view.value === "home") return homeScopeActiveKey(homeScope.value);
@@ -259,7 +263,9 @@ function prepareListEntry(next: ViewKey) {
   const key = targetListKey(next);
   if (key === null) {
     clearScrollMemory();
-    if (next === "recommend") setContainerScrollTop("main", 0);
+    if (next === "recommend" || next === "history" || next === "wordcloud") {
+      setContainerScrollTop("main", 0);
+    }
     return;
   }
   if (peekPendingReturnKey() !== key) {
@@ -293,7 +299,8 @@ function openCollection(id: number) {
   selectedGameId.value = null;
 }
 
-function openGame(id: number, origin: "home" | "transfer" | "recommend" = "home") {
+function openGame(id: number, origin: "home" | "transfer" | "recommend" | "history" = "home") {
+  recordGameView(id);
   detailOrigin.value = origin;
   selectedGameId.value = id;
   view.value = "detail";
@@ -421,6 +428,18 @@ onUnmounted(() => {
         v-else-if="view === 'settings'"
         @toast="showToast"
         @changed="reload"
+      />
+      <HistoryView
+        v-else-if="view === 'history'"
+        :games="games"
+        :loading="loading"
+        @open="(id) => openGame(id, 'history')"
+        @toast="showToast"
+      />
+      <WordCloudView
+        v-else-if="view === 'wordcloud'"
+        :games="games"
+        @jump-tag="onJumpTag"
       />
       <!-- v0.9.0：智能抽卡推荐页（v-show 保活：进详情再返回时不丢抽卡结果与筛选） -->
       <RecommendView

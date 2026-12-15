@@ -4,7 +4,7 @@ import { pinnedCollectionsOf } from "../collectionPin";
 import type { CollectionRow, HomeScope, RepositoryRow } from "../types";
 
 const props = defineProps<{
-  /** 当前高亮项：`all` | `local` | `cache` | `repo:<id>` | `collection:<id>` | `collections` | `transfer` | `settings` | `recommend` */
+  /** 当前高亮项：`all` | `local` | `cache` | `repo:<id>` | `collection:<id>` | `collections` | `transfer` | `settings` | `recommend` | `history` | `wordcloud` */
   active: string;
   repositories: RepositoryRow[];
   /** v0.5.0：收藏夹列表（侧栏仅展示已置顶，最多 5 个） */
@@ -14,7 +14,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  navigate: [key: "collections" | "transfer" | "settings" | "recommend"];
+  navigate: [key: "collections" | "transfer" | "settings" | "recommend" | "history" | "wordcloud"];
   selectScope: [scope: HomeScope];
   createCollection: [];
 }>();
@@ -225,6 +225,31 @@ const pinnedCollections = computed(() => pinnedCollectionsOf(props.collections ?
           <path d="M12 3l2.2 4.8L19 10l-4.8 2.2L12 17l-2.2-4.8L5 10l4.8-2.2z" />
         </svg>
         <span class="nav-label">推荐</span>
+      </button>
+
+      <button
+        type="button"
+        class="nav-item"
+        :class="{ active: active === 'history' }"
+        @click="emit('navigate', 'history')"
+      >
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" />
+        </svg>
+        <span class="nav-label">历史</span>
+      </button>
+
+      <button
+        type="button"
+        class="nav-item"
+        :class="{ active: active === 'wordcloud' }"
+        @click="emit('navigate', 'wordcloud')"
+      >
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M7 18a4.5 4.5 0 0 1-.4-8.98A5.5 5.5 0 0 1 17.3 7.5 4 4 0 0 1 18 15.5H7z" />
+        </svg>
+        <span class="nav-label">词云</span>
       </button>
     </div>
 
