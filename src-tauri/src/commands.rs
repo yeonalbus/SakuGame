@@ -18,13 +18,15 @@ use crate::locator;
 use crate::metadata;
 use crate::plugins;
 use crate::models::{
-    AlterRef, AlterSummary, AppPathsInfo, AppUpdateInfo, BlocklistRow, CacheConfig, CacheUsage,
-    CollectionRow, DeleteCachePreview, ExecutableRow, ExeCandidate, GameDetail, GameMetadataPatch,
-    GameRow, GameVersionRow, LocatorKind, MetaImageKind, MetadataConflictChoice, MetadataCreators,
-    MetadataDetailSection, MetadataFetchOutcome, MetadataSearchItem, MissingGameRow, NetworkConfig,
-    NewRepository, RepositoryDeletePreview, RepositoryLocator, RepositoryRow, ScanPhase,
-    ScanProgress, ScanScope, ScanSummary, SearchHint, TransferPreflight, TransferTaskView,
-    UnblockOutcome, VersionState, VideoAvailability, WritebackCandidates,
+    AlterRef, AlterSummary, AppPathsInfo, AppUpdateInfo, ArchivePlacement, ArchivePreflightResult,
+    ArchiveVersionBrief, ArchiveVersionPlacement, BlocklistRow, CacheConfig, CacheUsage,
+    CollectionRow, DeleteCachePreview, ExecutableRow, ExeCandidate, GameDetail, GameMetadata,
+    GameMetadataPatch, GameRow, GameVersionRow, LocatorKind, MetaImageKind,
+    MetadataConflictChoice, MetadataCreators, MetadataDetailSection, MetadataFetchOutcome,
+    MetadataSearchItem, MissingGameRow, NetworkConfig, NewRepository, RepositoryDeletePreview,
+    RepositoryLocator, RepositoryRow, ScanPhase, ScanProgress, ScanScope, ScanSummary, SearchHint,
+    TransferPreflight, TransferTaskView, UnblockOutcome, VersionState, VideoAvailability,
+    WritebackCandidates,
 };
 use crate::play_monitor;
 use crate::play_monitor::PlayMonitor;
@@ -4578,6 +4580,924 @@ pub fn set_game_collections(
 // v0.5.0：单测（纯函数 + 查询口径；不触发任何系统进程）
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// v0.8.0：SSD → HDD 入库（预检 / SakuCompact 升格 / 落位规划 / DB 与 SakuMeta 提交）
+// ---------------------------------------------------------------------------
+
+/// 静态容量检查的安全余量（100 MiB）
+const ARCHIVE_SAFETY_MARGIN_BYTES: i64 = 100 * 1024 * 1024;
+const ARCHIVE_GAME_COLUMNS: &str = "SELECT id, repository_id, relative_path, layout, \
+    COALESCE(game_uuid,''), cover_path, selected_version_id FROM games";
+
+#[derive(Debug, Clone)]
+struct ArchiveGameRow {
+    id: i64,
+    repository_id: i64,
+    relative_path: String,
+    layout: String,
+    game_uuid: String,
+    cover_path: Option<String>,
+    selected_version_id: Option<i64>,
+}
+
+fn map_archive_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ArchiveGameRow> {
+    Ok(ArchiveGameRow {
+        id: r.get(0)?,
+        repository_id: r.get(1)?,
+        relative_path: r.get(2)?,
+        layout: r.get(3)?,
+        game_uuid: r.get(4)?,
+        cover_path: r.get(5)?,
+        selected_version_id: r.get(6)?,
+    })
+}
+
+fn load_archive_game_row(conn: &Connection, game_id: i64) -> AppResult<ArchiveGameRow> {
+    let sql = format!("{ARCHIVE_GAME_COLUMNS} WHERE id=?1");
+    conn.query_row(&sql, params![game_id], map_archive_game_row)
+        .optional()?
+        .ok_or(AppError::GameNotFound(game_id))
+}
+
+fn last_path_segment(rel: &str) -> &str {
+    rel.rsplit('/').next().unwrap_or(rel)
+}
+
+fn archive_names_equal(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+fn find_target_game_by_name(
+    conn: &Connection,
+    target_repo_id: i64,
+    game_dir_name: &str,
+) -> AppResult<Option<ArchiveGameRow>> {
+    let sql = format!("{ARCHIVE_GAME_COLUMNS} WHERE repository_id=?1");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![target_repo_id], map_archive_game_row)?;
+    for row in rows {
+        let g = row?;
+        if archive_names_equal(last_path_segment(&g.relative_path), game_dir_name) {
+            return Ok(Some(g));
+        }
+    }
+    Ok(None)
+}
+
+fn push_block(slot: &mut Option<String>, msg: impl Into<String>) {
+    if slot.is_none() {
+        *slot = Some(msg.into());
+    }
+}
+
+fn reachable_repo_root(db: &Db, repository_id: i64) -> AppResult<Option<String>> {
+    let locators = db.with(|conn| load_locators(conn, repository_id))?;
+    Ok(locator::resolve(&locators).map(|(_, path)| path))
+}
+
+fn repo_archive_info(db: &Db, repository_id: i64) -> AppResult<Option<(String, bool)>> {
+    db.with(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT storage_type, is_offline FROM repositories WHERE id=?1",
+                params![repository_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0)),
+            )
+            .optional()?)
+    })
+}
+
+fn find_child_entry_ci(dir: &Path, name: &str) -> Option<PathBuf> {
+    let rd = std::fs::read_dir(scanner::extend_path(dir)).ok()?;
+    for entry in rd.flatten() {
+        let n = entry.file_name().to_string_lossy().to_string();
+        if archive_names_equal(&n, name) {
+            return Some(entry.path());
+        }
+    }
+    None
+}
+
+fn archive_versions_brief(db: &Db, game_id: i64) -> AppResult<Vec<ArchiveVersionBrief>> {
+    db.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, version_label, size_bytes, relative_path FROM game_versions
+             WHERE game_id=?1 ORDER BY relative_path COLLATE NOCASE, id",
+        )?;
+        let rows = stmt.query_map(params![game_id], |r| {
+            Ok(ArchiveVersionBrief {
+                version_id: r.get(0)?,
+                version_label: r.get(1)?,
+                size_bytes: r.get(2)?,
+                relative_path: r.get(3)?,
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    })
+}
+
+fn archive_version_ids(db: &Db, game_id: i64) -> AppResult<Vec<i64>> {
+    db.with(|conn| {
+        let mut stmt = conn.prepare("SELECT id FROM game_versions WHERE game_id=?1")?;
+        let rows = stmt.query_map(params![game_id], |r| r.get::<_, i64>(0))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    })
+}
+
+fn archive_has_active_task(db: &Db, game_id: i64) -> AppResult<bool> {
+    db.with(|conn| {
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM transfer_tasks WHERE game_id=?1
+             AND status IN ('queued','running','paused','waiting_confirm')",
+            params![game_id],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    })
+}
+
+fn opt_non_empty<'a>(v: &'a Option<String>) -> Option<&'a str> {
+    v.as_deref().filter(|s| !s.trim().is_empty())
+}
+
+/// 一次性静态前置预检（纯读，不预留空间）。
+pub fn preflight_archive_game_impl(
+    db: &Db,
+    play: &PlayMonitor,
+    game_id: i64,
+    target_repo_id: i64,
+    keep_version_id: Option<i64>,
+) -> AppResult<ArchivePreflightResult> {
+    let src_game = db.with(|conn| load_archive_game_row(conn, game_id))?;
+    let src_repo_id = src_game.repository_id;
+    let src_storage = repo_archive_info(db, src_repo_id)?;
+    let versions = archive_versions_brief(db, game_id)?;
+    let version_ids = archive_version_ids(db, game_id)?;
+    let game_dir_name = last_path_segment(&src_game.relative_path).to_string();
+    let source_is_compact = src_game.layout == "compact";
+
+    let mut block_reason: Option<String> = None;
+
+    // ---- 源侧 ----
+    match &src_storage {
+        None => push_block(&mut block_reason, "源仓库不存在"),
+        Some((storage, offline)) => {
+            if storage != "ssd" {
+                push_block(&mut block_reason, "源游戏不在 SSD 仓库，仅支持 SSD → HDD 入库");
+            }
+            if *offline {
+                push_block(&mut block_reason, "源仓库当前离线");
+            }
+        }
+    }
+    if source_is_compact && versions.len() != 1 {
+        push_block(&mut block_reason, "紧凑型档案版本数据异常（应仅有一个版本）");
+    }
+
+    let mut game_bytes = 0i64;
+    match (reachable_repo_root(db, src_repo_id)?, src_storage.as_ref()) {
+        (Some(root), Some((storage, false))) if storage == "ssd" => {
+            let dir = join_rel(Path::new(&root), &src_game.relative_path);
+            if dir.is_dir() {
+                match cache::sum_tree(&dir) {
+                    Ok((bytes, _)) => game_bytes = bytes,
+                    Err(e) => push_block(&mut block_reason, format!("无法统计源游戏体积：{e}")),
+                }
+            } else {
+                push_block(&mut block_reason, "源游戏目录不存在或不可达");
+            }
+        }
+        (None, Some((storage, false))) if storage == "ssd" => {
+            push_block(&mut block_reason, "源仓库不可达");
+        }
+        _ => {}
+    }
+
+    if version_ids.iter().any(|vid| play.busy(*vid)) {
+        push_block(&mut block_reason, "游戏正在运行，请先退出后再入库");
+    }
+    if archive_has_active_task(db, game_id)? {
+        push_block(&mut block_reason, "该游戏存在排队中 / 进行中的搬运或回写任务");
+    }
+
+    // ---- 目标侧 ----
+    if target_repo_id == src_repo_id {
+        push_block(&mut block_reason, "目标仓库不能与源仓库相同");
+    }
+    let mut target_free_bytes = 0i64;
+    let mut pending_target_bytes = 0i64;
+    let mut has_name_conflict = false;
+    let mut target_is_compact = false;
+
+    let target_repo = repo_archive_info(db, target_repo_id)?;
+    let target_root = reachable_repo_root(db, target_repo_id)?;
+    match &target_repo {
+        None => push_block(&mut block_reason, "目标仓库不存在"),
+        Some((storage, offline)) => {
+            if storage != "hdd" {
+                push_block(&mut block_reason, "目标仓库不是 HDD 存储类型");
+            }
+            if *offline {
+                push_block(&mut block_reason, "目标仓库当前离线");
+            }
+        }
+    }
+    if let Some(root) = target_root.as_deref() {
+        match cache::disk_space(Path::new(root)) {
+            Ok((_, free)) => target_free_bytes = free,
+            Err(e) => push_block(&mut block_reason, format!("无法读取目标仓库可用空间：{e}")),
+        }
+        pending_target_bytes = cache::pending_write_bytes(db, target_repo_id)?;
+
+        let db_target = db.with(|conn| {
+            find_target_game_by_name(conn, target_repo_id, &game_dir_name)
+        })?;
+        let disk_target = find_child_entry_ci(Path::new(root), &game_dir_name);
+        match (&db_target, &disk_target) {
+            (Some(t), Some(dir)) => {
+                has_name_conflict = true;
+                target_is_compact = t.layout == "compact";
+                if !dir.is_dir() {
+                    push_block(&mut block_reason, "目标仓库同名路径不是目录");
+                }
+                let t_versions = archive_version_ids(db, t.id)?;
+                if t_versions.iter().any(|vid| play.busy(*vid)) {
+                    push_block(&mut block_reason, "目标同名游戏正在运行，无法入库");
+                }
+                if archive_has_active_task(db, t.id)? {
+                    push_block(
+                        &mut block_reason,
+                        "目标同名游戏存在活跃的搬运 / 回写任务，请稍后再试",
+                    );
+                }
+            }
+            (Some(_), None) => {
+                has_name_conflict = true;
+                push_block(
+                    &mut block_reason,
+                    "目标同名游戏目录不可达（数据库有记录但磁盘不存在）",
+                );
+            }
+            (None, Some(_)) => {
+                has_name_conflict = true;
+                push_block(
+                    &mut block_reason,
+                    "目标仓库存在同名目录但尚未建入档案，请先扫描或处理后再入库",
+                );
+            }
+            (None, None) => {}
+        }
+    } else if target_repo.is_some() {
+        push_block(&mut block_reason, "目标仓库不可达");
+    }
+
+    if block_reason.is_none() {
+        let required = game_bytes
+            .saturating_add(pending_target_bytes)
+            .saturating_add(ARCHIVE_SAFETY_MARGIN_BYTES);
+        if target_free_bytes < required {
+            let short = required - target_free_bytes;
+            push_block(
+                &mut block_reason,
+                format!(
+                    "目标仓库可用空间不足：需要 {required} 字节，可用 {target_free_bytes} 字节，差 {short} 字节"
+                ),
+            );
+        }
+    }
+
+    // ---- 入池条件 ----
+    let mut can_move_to_cache = false;
+    let mut cache_disabled_reason: Option<String> = None;
+    if versions.is_empty() {
+        cache_disabled_reason = Some("该游戏没有可入池的版本".to_string());
+    } else {
+        let selected_size = match keep_version_id {
+            Some(kid) => versions.iter().find(|v| v.version_id == kid).map(|v| v.size_bytes),
+            None => Some(versions.iter().map(|v| v.size_bytes).max().unwrap_or(0)),
+        };
+        match selected_size {
+            None => cache_disabled_reason = Some("所选入池版本不属于该游戏".to_string()),
+            Some(need) => match cache::pool_capacity_reason(db, need)? {
+                None => can_move_to_cache = true,
+                Some(reason) => cache_disabled_reason = Some(reason),
+            },
+        }
+    }
+
+    Ok(ArchivePreflightResult {
+        can_start: block_reason.is_none(),
+        block_reason,
+        game_bytes,
+        target_free_bytes,
+        pending_target_bytes,
+        has_name_conflict,
+        target_is_compact,
+        source_is_compact,
+        can_move_to_cache,
+        cache_disabled_reason,
+        versions,
+    })
+}
+
+fn unique_archive_dir_name(base: &str, occupied: &mut HashSet<String>) -> String {
+    let mut candidate = base.to_string();
+    let mut n = 2usize;
+    while occupied.contains(&candidate.to_lowercase()) {
+        candidate = format!("{base}_{n}");
+        n += 1;
+    }
+    occupied.insert(candidate.to_lowercase());
+    candidate
+}
+
+/// 计算入库落位计划（含重名后缀；紧凑型目标按「升格后 SakuCompact 已占用」投影）。
+pub fn plan_archive_placement(
+    db: &Db,
+    source_game_id: i64,
+    target_repo_id: i64,
+) -> AppResult<ArchivePlacement> {
+    let src = db.with(|conn| load_archive_game_row(conn, source_game_id))?;
+    if src.repository_id == target_repo_id {
+        return Err(AppError::InvalidInput(
+            "源仓库与目标仓库相同，无法规划入库".into(),
+        ));
+    }
+    let src_compact = src.layout == "compact";
+    let target_root = reachable_repo_root(db, target_repo_id)?
+        .ok_or(AppError::RepositoryUnreachable)?;
+    let target_root_path = PathBuf::from(&target_root);
+    let game_dir_name = last_path_segment(&src.relative_path).to_string();
+    let target_game =
+        db.with(|conn| find_target_game_by_name(conn, target_repo_id, &game_dir_name))?;
+
+    let src_versions: Vec<(i64, String, String)> = db.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, relative_path, version_label FROM game_versions
+             WHERE game_id=?1 ORDER BY relative_path COLLATE NOCASE, id",
+        )?;
+        let rows = stmt.query_map(params![source_game_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    })?;
+    if src_compact && src_versions.len() != 1 {
+        return Err(AppError::InvalidInput(
+            "紧凑型档案版本数据异常（应仅有一个版本）".into(),
+        ));
+    }
+
+    let (is_merge, target_game_id, target_game_rel, mut occupied) = match &target_game {
+        Some(t) => {
+            let game_dir = join_rel(&target_root_path, &t.relative_path);
+            if !game_dir.is_dir() {
+                return Err(AppError::InvalidInput(format!(
+                    "目标同名游戏目录不可达：{}",
+                    game_dir.display()
+                )));
+            }
+            let mut occupied: HashSet<String> = HashSet::new();
+            let t_versions: Vec<String> = db.with(|conn| {
+                let mut stmt =
+                    conn.prepare("SELECT relative_path FROM game_versions WHERE game_id=?1")?;
+                let rows = stmt.query_map(params![t.id], |r| r.get::<_, String>(0))?;
+                Ok(rows.filter_map(|r| r.ok()).collect())
+            })?;
+            for rel in t_versions {
+                let projected = if t.layout == "compact" {
+                    "SakuCompact".to_string()
+                } else {
+                    last_path_segment(&rel).to_string()
+                };
+                occupied.insert(projected.to_lowercase());
+            }
+            if t.layout == "compact" {
+                occupied.insert("sakucompact".to_string());
+            }
+            if let Ok(rd) = std::fs::read_dir(scanner::extend_path(&game_dir)) {
+                for entry in rd.flatten() {
+                    let n = entry.file_name().to_string_lossy().to_string();
+                    if scanner::is_archive_staging_dir(&n) {
+                        continue;
+                    }
+                    occupied.insert(n.to_lowercase());
+                }
+            }
+            (true, Some(t.id), t.relative_path.clone(), occupied)
+        }
+        None => (false, None, game_dir_name.clone(), HashSet::new()),
+    };
+
+    let mut versions = Vec::with_capacity(src_versions.len());
+    for (vid, old_rel, old_label) in src_versions {
+        let old_dir = last_path_segment(&old_rel).to_string();
+        let base = if src_compact {
+            "SakuCompact".to_string()
+        } else {
+            old_dir.clone()
+        };
+        let new_dir = if is_merge {
+            unique_archive_dir_name(&base, &mut occupied)
+        } else {
+            base
+        };
+        let new_version_rel = format!("{target_game_rel}/{new_dir}");
+        let renamed = src_compact || new_dir != old_dir;
+        let new_version_label = if renamed {
+            new_dir.clone()
+        } else {
+            old_label
+        };
+        versions.push(ArchiveVersionPlacement {
+            version_id: vid,
+            new_version_rel,
+            new_dir_name: new_dir,
+            new_version_label,
+            source_staging_subdir: if src_compact { None } else { Some(old_dir) },
+        });
+    }
+
+    Ok(ArchivePlacement {
+        target_repo_id,
+        source_is_compact: src_compact,
+        target_game_id,
+        target_game_rel,
+        is_merge,
+        versions,
+    })
+}
+
+/// v0.8.0：把目标 HDD 仓库中的紧凑型游戏就地升格为 `standard` + `SakuCompact/`。
+/// 已是标准型则幂等返回。
+pub fn promote_compact_target_game(db: &Db, target_game_id: i64) -> AppResult<()> {
+    let game = db.with(|conn| load_archive_game_row(conn, target_game_id))?;
+    if game.layout != "compact" {
+        return Ok(());
+    }
+    let repo_root = reachable_repo_root(db, game.repository_id)?
+        .ok_or(AppError::RepositoryUnreachable)?;
+    let repo_root_path = PathBuf::from(&repo_root);
+    let game_dir = join_rel(&repo_root_path, &game.relative_path);
+    if !game_dir.is_dir() {
+        return Err(AppError::InvalidInput(format!(
+            "目标游戏目录不存在，无法升格：{}",
+            game_dir.display()
+        )));
+    }
+    let new_dir = game_dir.join("SakuCompact");
+    if scanner::extend_path(&new_dir).exists() {
+        return Err(AppError::InvalidInput(
+            "目标紧凑型档案已存在 SakuCompact 目录，无法自动升格".into(),
+        ));
+    }
+
+    let mut entries: Vec<(PathBuf, String)> = Vec::new();
+    for entry in std::fs::read_dir(scanner::extend_path(&game_dir))? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if scanner::is_archive_staging_dir(&name) || archive_names_equal(&name, "SakuCompact") {
+            continue;
+        }
+        entries.push((entry.path(), name));
+    }
+    std::fs::create_dir_all(scanner::extend_path(&new_dir))?;
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut move_err: Option<std::io::Error> = None;
+    for (src, name) in &entries {
+        let dst = new_dir.join(name);
+        match std::fs::rename(scanner::extend_path(src), scanner::extend_path(&dst)) {
+            Ok(()) => moved.push((src.clone(), dst)),
+            Err(e) => {
+                move_err = Some(e);
+                break;
+            }
+        }
+    }
+    if let Some(e) = move_err {
+        for (src, dst) in moved.iter().rev() {
+            let _ = std::fs::rename(scanner::extend_path(dst), scanner::extend_path(src));
+        }
+        let _ = std::fs::remove_dir(scanner::extend_path(&new_dir));
+        return Err(AppError::Io(e));
+    }
+
+    let new_version_abs = new_dir.to_string_lossy().to_string();
+    let new_rel = format!("{}/SakuCompact", game.relative_path);
+    let db_res = db.with_mut(|conn| {
+        let tx = conn.transaction()?;
+        let now = Db::now();
+        let mut ids: Vec<i64> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM game_versions WHERE game_id=?1 AND relative_path=?2",
+            )?;
+            let it = stmt.query_map(params![target_game_id, game.relative_path], |r| {
+                r.get::<_, i64>(0)
+            })?;
+            it.filter_map(|r| r.ok()).collect()
+        };
+        if ids.is_empty() {
+            let mut stmt = tx.prepare("SELECT id FROM game_versions WHERE game_id=?1")?;
+            let it = stmt.query_map(params![target_game_id], |r| r.get::<_, i64>(0))?;
+            let all: Vec<i64> = it.filter_map(|r| r.ok()).collect();
+            if all.len() == 1 {
+                ids = all;
+            }
+        }
+        for vid in ids {
+            tx.execute(
+                "UPDATE game_versions SET relative_path=?1, version_label='SakuCompact',
+                    last_known_path=?2, updated_at=?3 WHERE id=?4",
+                params![new_rel, new_version_abs, now, vid],
+            )?;
+        }
+        tx.execute(
+            "UPDATE games SET layout='standard', updated_at=?1 WHERE id=?2",
+            params![now, target_game_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    });
+    if let Err(e) = db_res {
+        for (src, dst) in moved.iter().rev() {
+            let _ = std::fs::rename(scanner::extend_path(dst), scanner::extend_path(src));
+        }
+        let _ = std::fs::remove_dir(scanner::extend_path(&new_dir));
+        return Err(e);
+    }
+    Ok(())
+}
+
+struct AnchorRewriteUndo {
+    path: PathBuf,
+    old_bytes: Vec<u8>,
+}
+
+fn rewrite_merged_anchors(
+    target_root: &Path,
+    target_game_uuid: &str,
+    placement: &ArchivePlacement,
+) -> AppResult<(HashMap<i64, String>, Vec<AnchorRewriteUndo>)> {
+    let mut hashes = HashMap::new();
+    let mut undo = Vec::new();
+    for pv in &placement.versions {
+        let vroot = join_rel(target_root, &pv.new_version_rel);
+        let apath = anchor::anchor_path(&vroot);
+        let Some(mut a) = anchor::read_anchor(&apath) else {
+            continue;
+        };
+        let old_bytes = std::fs::read(scanner::extend_path(&apath))?;
+        let changed = a.game_uuid != target_game_uuid;
+        if changed {
+            a.game_uuid = target_game_uuid.to_string();
+            anchor::write_anchor(&apath, &a)?;
+        }
+        let new_bytes = std::fs::read(scanner::extend_path(&apath)).unwrap_or_default();
+        hashes.insert(pv.version_id, anchor::hash_bytes(&new_bytes));
+        if changed {
+            undo.push(AnchorRewriteUndo {
+                path: apath,
+                old_bytes,
+            });
+        }
+    }
+    Ok((hashes, undo))
+}
+
+fn restore_anchor_undo(undo: &[AnchorRewriteUndo]) {
+    for u in undo.iter().rev() {
+        if let Some(parent) = u.path.parent() {
+            let _ = std::fs::create_dir_all(scanner::extend_path(parent));
+        }
+        let _ = std::fs::write(scanner::extend_path(&u.path), &u.old_bytes);
+    }
+}
+
+fn archive_move_map(moves: &[(String, String)]) -> HashMap<String, String> {
+    moves
+        .iter()
+        .map(|(old, new)| (metadata::normalize_media_path_key(old), new.clone()))
+        .collect()
+}
+
+fn archive_rewrite_path(
+    path: &str,
+    moves: &HashMap<String, String>,
+    src_repo_id: i64,
+    dst_repo_id: i64,
+    uuid_map: Option<(&str, &str)>,
+) -> String {
+    if let Some(new) = moves.get(&metadata::normalize_media_path_key(path)) {
+        return new.clone();
+    }
+    metadata::rewrite_saku_meta_path_prefix(path, src_repo_id, dst_repo_id, uuid_map)
+}
+
+/// 入库提交：迁移 SakuMeta（含重名归并的数据合并）并在单事务内切换 DB 归属。
+/// 返回最终的游戏档案 ID（无冲突 = 原源游戏 ID；重名归并 = 目标游戏 ID）。
+pub fn commit_archive_to_db_and_meta(
+    db: &Db,
+    source_game_id: i64,
+    target_repo_id: i64,
+    placement: &ArchivePlacement,
+) -> AppResult<i64> {
+    let meta_root = metadata::saku_meta_root()?;
+    commit_archive_to_db_and_meta_in(db, source_game_id, target_repo_id, placement, &meta_root)
+}
+
+pub(crate) fn commit_archive_to_db_and_meta_in(
+    db: &Db,
+    source_game_id: i64,
+    target_repo_id: i64,
+    placement: &ArchivePlacement,
+    meta_root: &Path,
+) -> AppResult<i64> {
+    if placement.target_repo_id != target_repo_id {
+        return Err(AppError::InvalidInput(
+            "入库落位计划与目标仓库不一致".into(),
+        ));
+    }
+    let src = db.with(|conn| load_archive_game_row(conn, source_game_id))?;
+    let src_repo_id = src.repository_id;
+    if src_repo_id == target_repo_id {
+        return Err(AppError::InvalidInput(
+            "源仓库与目标仓库相同，无法入库".into(),
+        ));
+    }
+    if placement.source_is_compact != (src.layout == "compact") {
+        return Err(AppError::InvalidInput(
+            "入库落位计划与源游戏布局不一致".into(),
+        ));
+    }
+    let target_root = reachable_repo_root(db, target_repo_id)?
+        .ok_or(AppError::RepositoryUnreachable)?;
+    let target_root_path = PathBuf::from(&target_root);
+
+    // 计划必须覆盖源游戏全部版本
+    let src_version_ids: HashSet<i64> = archive_version_ids(db, source_game_id)?
+        .into_iter()
+        .collect();
+    let planned_ids: HashSet<i64> = placement.versions.iter().map(|v| v.version_id).collect();
+    if src_version_ids != planned_ids {
+        return Err(AppError::InvalidInput(
+            "入库落位计划未覆盖全部源版本".into(),
+        ));
+    }
+
+    let target_game = match placement.target_game_id {
+        Some(tid) => {
+            let t = db.with(|conn| load_archive_game_row(conn, tid))?;
+            if t.repository_id != target_repo_id {
+                return Err(AppError::InvalidInput("目标游戏不属于目标仓库".into()));
+            }
+            if t.layout != "standard" {
+                return Err(AppError::InvalidInput(
+                    "目标同名游戏尚未完成紧凑型升格，无法归并".into(),
+                ));
+            }
+            if t.relative_path != placement.target_game_rel {
+                return Err(AppError::InvalidInput(
+                    "入库落位计划与目标游戏路径不一致".into(),
+                ));
+            }
+            Some(t)
+        }
+        None => None,
+    };
+    if placement.is_merge != target_game.is_some() {
+        return Err(AppError::InvalidInput("入库落位计划的重名标记不一致".into()));
+    }
+    let target_is_merge = target_game.is_some();
+    let final_game_id = target_game.as_ref().map(|t| t.id).unwrap_or(source_game_id);
+    let target_game_rel = placement.target_game_rel.clone();
+
+    let src_meta = db.with(|conn| metadata::load_game_metadata(conn, source_game_id))?;
+    let mut src_notes = db.with(|conn| load_user_notes(conn, source_game_id))?;
+    let target_meta = match &target_game {
+        Some(t) => db.with(|conn| metadata::load_game_metadata(conn, t.id))?,
+        None => None,
+    };
+    let target_notes = match &target_game {
+        Some(t) => db.with(|conn| load_user_notes(conn, t.id))?,
+        None => Vec::new(),
+    };
+
+    let mut moved_files: Vec<(String, String)> = Vec::new();
+    let mut anchor_undo: Vec<AnchorRewriteUndo> = Vec::new();
+    let mut anchor_hashes: HashMap<i64, String> = HashMap::new();
+    let mut metadata_to_save: Option<GameMetadata> = None;
+    let final_cover_path: Option<String>;
+    let final_user_notes_json: String;
+
+    if target_game.is_none() {
+        // ---------- 无重名冲突：整游戏换仓库（game_uuid 不变） ----------
+        let moves = metadata::migrate_game_meta_repo_in(
+            meta_root,
+            src_repo_id,
+            target_repo_id,
+            &src.game_uuid,
+        )?;
+        moved_files.extend(moves);
+        let move_map = archive_move_map(&moved_files);
+        let rewrite = |p: &str| {
+            archive_rewrite_path(p, &move_map, src_repo_id, target_repo_id, None)
+        };
+        if let Some(mut meta) = src_meta.clone() {
+            metadata::rewrite_game_metadata_paths(&mut meta, &rewrite);
+            metadata_to_save = Some(meta);
+        }
+        final_cover_path = opt_non_empty(&src.cover_path).map(rewrite);
+        metadata::rewrite_detail_section_paths(&mut src_notes, &rewrite);
+        final_user_notes_json = serde_json::to_string(&src_notes).unwrap_or_else(|_| "[]".into());
+    } else {
+        // ---------- 重名归并：合并到目标游戏（珱垣拍板选 A） ----------
+        let target = target_game.as_ref().expect("target exists");
+        let src_uuid = src.game_uuid.clone();
+        let target_uuid = target.game_uuid.clone();
+        let uuid_map = Some((src_uuid.as_str(), target_uuid.as_str()));
+
+        let carry_meta = target_meta.is_none() && src_meta.is_some();
+        let carry_cover = opt_non_empty(&target.cover_path).is_none()
+            && opt_non_empty(&src.cover_path).is_some();
+
+        let mut online_moves: Vec<(String, String)> = Vec::new();
+        if carry_meta || carry_cover {
+            online_moves = metadata::migrate_game_meta_between_in(
+                meta_root,
+                src_repo_id,
+                src_uuid.as_str(),
+                target_repo_id,
+                target_uuid.as_str(),
+            )?;
+            moved_files.extend(online_moves.iter().cloned());
+        }
+        let online_map = archive_move_map(&online_moves);
+        if carry_meta {
+            if let Some(mut meta) = src_meta.clone() {
+                meta.game_id = final_game_id;
+                let rewrite = |p: &str| {
+                    archive_rewrite_path(p, &online_map, src_repo_id, target_repo_id, uuid_map)
+                };
+                metadata::rewrite_game_metadata_paths(&mut meta, &rewrite);
+                metadata_to_save = Some(meta);
+            }
+        }
+        final_cover_path = match (
+            opt_non_empty(&target.cover_path),
+            opt_non_empty(&src.cover_path),
+        ) {
+            (Some(p), _) => Some(p.to_string()),
+            (None, Some(p)) => Some(archive_rewrite_path(
+                p,
+                &online_map,
+                src_repo_id,
+                target_repo_id,
+                uuid_map,
+            )),
+            (None, None) => None,
+        };
+
+        let mut note_moves: Vec<(String, String)> = Vec::new();
+        if !src_notes.is_empty() {
+            note_moves = metadata::migrate_user_notes_between_in(
+                meta_root,
+                src_repo_id,
+                src_uuid.as_str(),
+                target_repo_id,
+                target_uuid.as_str(),
+            )?;
+            moved_files.extend(note_moves.iter().cloned());
+        }
+        let note_map = archive_move_map(&note_moves);
+        let note_rewrite = |p: &str| {
+            archive_rewrite_path(p, &note_map, src_repo_id, target_repo_id, uuid_map)
+        };
+        metadata::rewrite_detail_section_paths(&mut src_notes, &note_rewrite);
+        let mut merged_notes = target_notes.clone();
+        if merged_notes.is_empty() {
+            merged_notes = src_notes;
+        } else {
+            merged_notes.extend(src_notes);
+        }
+        final_user_notes_json =
+            serde_json::to_string(&merged_notes).unwrap_or_else(|_| "[]".into());
+
+        let (hashes, undo) =
+            rewrite_merged_anchors(&target_root_path, &target_uuid, placement)?;
+        anchor_hashes = hashes;
+        anchor_undo = undo;
+    }
+
+    let db_res = db.with_mut(|conn| {
+        let tx = conn.transaction()?;
+        let now = Db::now();
+        for pv in &placement.versions {
+            let last_known = join_rel(&target_root_path, &pv.new_version_rel)
+                .to_string_lossy()
+                .to_string();
+            match anchor_hashes.get(&pv.version_id) {
+                Some(hash) => {
+                    tx.execute(
+                        "UPDATE game_versions SET game_id=?1, relative_path=?2, version_label=?3,
+                            last_known_path=?4, anchor_hash=?5, updated_at=?6 WHERE id=?7",
+                        params![
+                            final_game_id,
+                            pv.new_version_rel,
+                            pv.new_version_label,
+                            last_known,
+                            hash,
+                            now,
+                            pv.version_id
+                        ],
+                    )?;
+                }
+                None => {
+                    tx.execute(
+                        "UPDATE game_versions SET game_id=?1, relative_path=?2, version_label=?3,
+                            last_known_path=?4, updated_at=?5 WHERE id=?6",
+                        params![
+                            final_game_id,
+                            pv.new_version_rel,
+                            pv.new_version_label,
+                            last_known,
+                            now,
+                            pv.version_id
+                        ],
+                    )?;
+                }
+            }
+        }
+        if let Some(meta) = &metadata_to_save {
+            metadata::save_game_metadata_row(&tx, meta)?;
+        }
+        let notes_json = final_user_notes_json.clone();
+        if !target_is_merge {
+            tx.execute(
+                "UPDATE games SET repository_id=?1, relative_path=?2, layout='standard',
+                    cover_path=?3, user_notes_json=?4, updated_at=?5,
+                    size_bytes=COALESCE((SELECT SUM(size_bytes) FROM game_versions WHERE game_id=?6), 0)
+                 WHERE id=?6",
+                params![
+                    target_repo_id,
+                    target_game_rel,
+                    final_cover_path,
+                    notes_json,
+                    now,
+                    source_game_id
+                ],
+            )?;
+        } else {
+            let target_id = final_game_id;
+            tx.execute(
+                "INSERT OR IGNORE INTO collection_games(collection_id, game_id, added_at)
+                 SELECT collection_id, ?1, added_at FROM collection_games WHERE game_id=?2",
+                params![target_id, source_game_id],
+            )?;
+            tx.execute(
+                "DELETE FROM collection_games WHERE game_id=?1",
+                params![source_game_id],
+            )?;
+            tx.execute(
+                "UPDATE transfer_tasks SET game_id=?1 WHERE game_id=?2",
+                params![target_id, source_game_id],
+            )?;
+            let selected = target_game
+                .as_ref()
+                .and_then(|t| t.selected_version_id)
+                .or(src.selected_version_id)
+                .or_else(|| placement.versions.first().map(|v| v.version_id));
+            tx.execute(
+                "UPDATE games SET layout='standard', cover_path=?1, user_notes_json=?2,
+                    selected_version_id=?3, updated_at=?4,
+                    size_bytes=COALESCE((SELECT SUM(size_bytes) FROM game_versions WHERE game_id=?5), 0)
+                 WHERE id=?5",
+                params![final_cover_path, notes_json, selected, now, target_id],
+            )?;
+            tx.execute("DELETE FROM games WHERE id=?1", params![source_game_id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    });
+
+    match db_res {
+        Ok(()) => {
+            if target_is_merge {
+                metadata::cleanup_game_meta_in(meta_root, src_repo_id, &src.game_uuid);
+                metadata::cleanup_game_user_notes_in(meta_root, src_repo_id, &src.game_uuid);
+            }
+            Ok(final_game_id)
+        }
+        Err(e) => {
+            metadata::rollback_tree_moves(&moved_files);
+            restore_anchor_undo(&anchor_undo);
+            Err(e)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6062,5 +6982,909 @@ mod tests {
         assert!(parse_latest_release(r#"{"html_url":"x"}"#, "0.7.0").is_err());
         // 非法 JSON → 网络错误
         assert!(parse_latest_release("not json", "0.7.0").is_err());
+    }
+
+    // -----------------------------------------------------------------------
+    // v0.8.0 Phase 2：SSD → HDD 入库预检 / 升格 / 落位规划 / 提交
+    // -----------------------------------------------------------------------
+
+    fn archive_env(tag: &str) -> (Arc<Db>, PathBuf, i64, i64, PathBuf, PathBuf) {
+        let (db, dir) = temp_db_shared(tag);
+        let ssd_root = dir.join("ssd");
+        let hdd_root = dir.join("hdd");
+        let pool = dir.join("pool");
+        for d in [&ssd_root, &hdd_root, &pool] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let ssd_id = seed_repository(&db, "ssd", &ssd_root.to_string_lossy());
+        let hdd_id = seed_repository(&db, "hdd", &hdd_root.to_string_lossy());
+        db.set_setting("cache_pool_root", &pool.to_string_lossy())
+            .unwrap();
+        db.set_setting("cache_pool_quota_bytes", &(10i64 << 30).to_string())
+            .unwrap();
+        (db, dir, ssd_id, hdd_id, ssd_root, hdd_root)
+    }
+
+    fn archive_insert_game(
+        db: &Db,
+        repo_id: i64,
+        game_rel: &str,
+        layout: &str,
+        game_uuid: &str,
+        display_name: &str,
+    ) -> i64 {
+        db.with(|c| -> AppResult<i64> {
+            c.execute(
+                "INSERT INTO games(repository_id, relative_path, layout, display_name, size_bytes,
+                    status, created_at, updated_at, game_uuid)
+                 VALUES(?1,?2,?3,?4,0,'ok','now','now',?5)",
+                params![repo_id, game_rel, layout, display_name, game_uuid],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+        .unwrap()
+    }
+
+    fn archive_insert_version(
+        db: &Db,
+        game_id: i64,
+        version_rel: &str,
+        label: &str,
+        size: i64,
+    ) -> i64 {
+        db.with(|c| -> AppResult<i64> {
+            let uuid = format!("ver-uuid-{game_id}-{label}");
+            c.execute(
+                "INSERT INTO game_versions(game_id, relative_path, version_label, display_name,
+                    game_type, size_bytes, source, status, created_at, updated_at, version_uuid)
+                 VALUES(?1,?2,?3,?3,'folder',?4,'scan','ok','now','now',?5)",
+                params![game_id, version_rel, label, size, uuid],
+            )?;
+            let vid = c.last_insert_rowid();
+            c.execute(
+                "UPDATE games SET selected_version_id=COALESCE(selected_version_id, ?1) WHERE id=?2",
+                params![vid, game_id],
+            )?;
+            Ok(vid)
+        })
+        .unwrap()
+    }
+
+    fn archive_put_file(path: &Path, bytes: &[u8]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// 最小入库环境：SSD 源游戏（紧凑型默认）+ 同名 hdd 目标仓库
+    fn archive_min_source(
+        tag: &str,
+    ) -> (Arc<Db>, PathBuf, i64, i64, i64, i64, PathBuf, PathBuf) {
+        let (db, dir, ssd_id, hdd_id, ssd_root, hdd_root) = archive_env(tag);
+        let gid = archive_insert_game(&db, ssd_id, "GameA", "compact", "src-uuid", "源档案");
+        let vid = archive_insert_version(&db, gid, "GameA", "GameA", 100);
+        archive_put_file(&ssd_root.join("GameA").join("game.exe"), b"hello");
+        archive_put_file(
+            &ssd_root
+                .join("GameA")
+                .join("SakuAlter")
+                .join("BG")
+                .join("save.dat"),
+            b"12",
+        );
+        (db, dir, ssd_id, hdd_id, gid, vid, ssd_root, hdd_root)
+    }
+
+    #[test]
+    fn archive_preflight_happy_and_conflict_flags() {
+        let (db, dir, _ssd_id, hdd_id, gid, vid, _ssd_root, hdd_root) =
+            archive_min_source("ap_ok");
+        let play = PlayMonitor::new(Arc::clone(&db));
+        let r = preflight_archive_game_impl(&db, &play, gid, hdd_id, None).unwrap();
+        assert!(r.can_start, "无冲突应可启动: {:?}", r.block_reason);
+        assert_eq!(r.game_bytes, 7, "源目录 5+2 字节");
+        assert!(r.source_is_compact);
+        assert!(!r.has_name_conflict);
+        assert!(!r.target_is_compact);
+        assert!(r.target_free_bytes > 0);
+        assert_eq!(r.pending_target_bytes, 0);
+        // 入池条件与宿主卷剩余相关（安全线 = 卷容量 10%）：按实际 usage 断言预期
+        let usage = cache::usage(&db).unwrap();
+        let quota_room = usage.quota_bytes - usage.used_bytes;
+        let expected_ok = 100 <= quota_room && 100 <= usage.available_bytes;
+        assert_eq!(
+            r.can_move_to_cache, expected_ok,
+            "缓存判定应与 usage_with 口径一致: {:?}",
+            r.cache_disabled_reason
+        );
+        if !expected_ok {
+            assert!(r.cache_disabled_reason.is_some());
+        }
+        assert_eq!(r.versions.len(), 1);
+        assert_eq!(r.versions[0].version_id, vid);
+
+        // 目标仓库出现同名紧凑型游戏 → 冲突 + target_is_compact
+        let hdd_gid = archive_insert_game(&db, hdd_id, "GameA", "compact", "dst-uuid", "目标档案");
+        archive_insert_version(&db, hdd_gid, "GameA", "GameA", 50);
+        archive_put_file(&hdd_root.join("GameA").join("game.exe"), b"h");
+        let r = preflight_archive_game_impl(&db, &play, gid, hdd_id, None).unwrap();
+        assert!(r.can_start, "同名 HDD 游戏可归并: {:?}", r.block_reason);
+        assert!(r.has_name_conflict);
+        assert!(r.target_is_compact);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn archive_preflight_cache_capacity_and_selected_version() {
+        let (db, dir, ssd_id, hdd_id, ssd_root, _hdd_root) = archive_env("ap_cache");
+        let gid = archive_insert_game(&db, ssd_id, "GameA", "standard", "src-uuid", "源档案");
+        let v1 = archive_insert_version(&db, gid, "GameA/Ver1", "Ver1", 100);
+        let v2 = archive_insert_version(&db, gid, "GameA/Ver2", "Ver2", 500);
+        archive_put_file(&ssd_root.join("GameA").join("Ver1").join("game.exe"), b"a");
+        archive_put_file(&ssd_root.join("GameA").join("Ver2").join("game.exe"), b"b");
+        db.set_setting("cache_pool_quota_bytes", "300").unwrap();
+        let play = PlayMonitor::new(Arc::clone(&db));
+
+        // 未指定入池版本 → 按最大版本 500 判定 → 配额不足
+        let r = preflight_archive_game_impl(&db, &play, gid, hdd_id, None).unwrap();
+        assert!(!r.can_move_to_cache);
+        assert!(
+            r.cache_disabled_reason
+                .as_deref()
+                .map(|s| s.contains("配额不足"))
+                .unwrap_or(false),
+            "应按最大版本触发配额不足: {:?}",
+            r.cache_disabled_reason
+        );
+
+        // 明确选中较小版本 Ver1(100) → 可入池（磁盘安全线不满足时仅允许磁盘原因）
+        let r = preflight_archive_game_impl(&db, &play, gid, hdd_id, Some(v1)).unwrap();
+        assert!(
+            r.can_move_to_cache
+                || r.cache_disabled_reason
+                    .as_deref()
+                    .map(|s| s.contains("卷可用空间不足"))
+                    .unwrap_or(false),
+            "选中 Ver1 应可入池: {:?}",
+            r.cache_disabled_reason
+        );
+        assert_eq!(r.versions.len(), 2);
+        assert!(r.versions.iter().any(|v| v.version_id == v1));
+        assert!(r.versions.iter().any(|v| v.version_id == v2));
+
+        // 不存在的版本 ID → 明确原因
+        let r = preflight_archive_game_impl(&db, &play, gid, hdd_id, Some(999_999)).unwrap();
+        assert!(!r.can_move_to_cache);
+        assert!(r
+            .cache_disabled_reason
+            .as_deref()
+            .map(|s| s.contains("不属于该游戏"))
+            .unwrap_or(false));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn archive_preflight_blocks_source_and_target_states() {
+        // a) 源仓库不是 SSD
+        let (db, dir, ssd_id, hdd_id, gid, _vid, _ssd_root, _hdd_root) =
+            archive_min_source("ap_blk_a");
+        db.with(|c| {
+            c.execute("UPDATE repositories SET storage_type='hdd' WHERE id=?1", params![ssd_id])?;
+            Ok(())
+        })
+        .unwrap();
+        let play = PlayMonitor::new(Arc::clone(&db));
+        let r = preflight_archive_game_impl(&db, &play, gid, hdd_id, None).unwrap();
+        assert!(!r.can_start);
+        assert!(r.block_reason.as_deref().unwrap_or("").contains("SSD"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // b) 目标仓库离线
+        let (db, dir, _ssd_id, hdd_id, gid, _vid, _ssd_root, _hdd_root) = archive_min_source("ap_blk_b");
+        db.with(|c| {
+            c.execute("UPDATE repositories SET is_offline=1 WHERE id=?1", params![hdd_id])?;
+            Ok(())
+        })
+        .unwrap();
+        let play = PlayMonitor::new(Arc::clone(&db));
+        let r = preflight_archive_game_impl(&db, &play, gid, hdd_id, None).unwrap();
+        assert!(!r.can_start);
+        assert!(r.block_reason.as_deref().unwrap_or("").contains("离线"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // c) 源仓库与目标仓库相同
+        let (db, dir, ssd_id, _hdd_id, gid, _vid, _ssd_root, _hdd_root) = archive_min_source("ap_blk_c");
+        let play = PlayMonitor::new(Arc::clone(&db));
+        let r = preflight_archive_game_impl(&db, &play, gid, ssd_id, None).unwrap();
+        assert!(!r.can_start);
+        assert!(r
+            .block_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("不能与源仓库相同"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // d) 源游戏目录不存在
+        let (db, dir, _ssd_id, hdd_id, gid, _vid, ssd_root, _hdd_root) = archive_min_source("ap_blk_d");
+        std::fs::remove_dir_all(ssd_root.join("GameA")).unwrap();
+        let play = PlayMonitor::new(Arc::clone(&db));
+        let r = preflight_archive_game_impl(&db, &play, gid, hdd_id, None).unwrap();
+        assert!(!r.can_start);
+        assert!(r
+            .block_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("源游戏目录不存在"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // e) 源游戏存在活跃搬运任务
+        let (db, dir, ssd_id, hdd_id, gid, vid, _ssd_root, _hdd_root) = archive_min_source("ap_blk_e");
+        insert_active_task(&db, ssd_id, gid, vid, "queued");
+        let play = PlayMonitor::new(Arc::clone(&db));
+        let r = preflight_archive_game_impl(&db, &play, gid, hdd_id, None).unwrap();
+        assert!(!r.can_start);
+        assert!(r
+            .block_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("搬运或回写任务"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // f) 源游戏正在运行
+        let (db, dir, _ssd_id, hdd_id, gid, vid, ssd_root, _hdd_root) = archive_min_source("ap_blk_f");
+        let play = PlayMonitor::new(Arc::clone(&db));
+        play.start(vid, &ssd_root.join("GameA"));
+        let r = preflight_archive_game_impl(&db, &play, gid, hdd_id, None).unwrap();
+        assert!(!r.can_start);
+        assert!(r.block_reason.as_deref().unwrap_or("").contains("正在运行"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn archive_preflight_blocks_name_and_space_states() {
+        // g) 目标仓库存在同名目录但 DB 未建档
+        let (db, dir, _ssd_id, hdd_id, gid, _vid, _ssd_root, hdd_root) =
+            archive_min_source("ap_name_g");
+        archive_put_file(&hdd_root.join("GameA").join("game.exe"), b"h");
+        let play = PlayMonitor::new(Arc::clone(&db));
+        let r = preflight_archive_game_impl(&db, &play, gid, hdd_id, None).unwrap();
+        assert!(!r.can_start);
+        assert!(r.has_name_conflict);
+        assert!(r
+            .block_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("尚未建入档案"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // h) 目标同名游戏有 DB 记录但目录不可达
+        let (db, dir, _ssd_id, hdd_id, gid, _vid, _ssd_root, _hdd_root) =
+            archive_min_source("ap_name_h");
+        let hdd_gid = archive_insert_game(&db, hdd_id, "GameA", "standard", "dst-uuid", "目标");
+        archive_insert_version(&db, hdd_gid, "GameA/Ver1", "Ver1", 10);
+        let play = PlayMonitor::new(Arc::clone(&db));
+        let r = preflight_archive_game_impl(&db, &play, gid, hdd_id, None).unwrap();
+        assert!(!r.can_start);
+        assert!(r
+            .block_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("目录不可达"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // i) 同目标仓库在途写入（writeback）导致容量不足
+        let (db, dir, _ssd_id, hdd_id, gid, _vid, _ssd_root, _hdd_root) =
+            archive_min_source("ap_space");
+        let hdd_gid = archive_insert_game(&db, hdd_id, "Dummy", "standard", "dummy-uuid", "Dummy");
+        let dummy_vid = archive_insert_version(&db, hdd_gid, "Dummy/Ver1", "Ver1", 10);
+        let huge: i64 = 1_i64 << 60;
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO transfer_tasks(repository_id, game_id, version_id, repo_no, source_rel,
+                    dest_rel, total_bytes, total_files, written_bytes, written_files, concurrency,
+                    direction, stage, status, created_at, updated_at)
+                 VALUES(?1,?2,?3,'R02','Dummy/Ver1','R02/Dummy/Ver1',?4,1,0,0,4,'writeback',
+                    'detect','queued','now','now')",
+                params![hdd_id, hdd_gid, dummy_vid, huge],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let play = PlayMonitor::new(Arc::clone(&db));
+        let r = preflight_archive_game_impl(&db, &play, gid, hdd_id, None).unwrap();
+        assert!(!r.can_start);
+        assert_eq!(r.pending_target_bytes, huge, "应计入同目标仓库的 writeback 任务");
+        assert!(r.block_reason.as_deref().unwrap_or("").contains("可用空间不足"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_archive_placement_adds_suffix_for_standard_conflicts() {
+        let (db, dir, ssd_id, hdd_id, ssd_root, hdd_root) = archive_env("ap_prefix");
+        let src_gid = archive_insert_game(&db, ssd_id, "GameA", "standard", "src-uuid", "源");
+        let sv1 = archive_insert_version(&db, src_gid, "GameA/Ver1", "Ver1", 10);
+        let sv2 = archive_insert_version(&db, src_gid, "GameA/Ver2", "Ver2", 20);
+
+        let hdd_gid = archive_insert_game(&db, hdd_id, "GameA", "standard", "dst-uuid", "目标");
+        archive_insert_version(&db, hdd_gid, "GameA/Ver1", "Ver1", 5);
+        archive_put_file(&hdd_root.join("GameA").join("Ver1").join("game.exe"), b"a");
+        archive_put_file(&hdd_root.join("GameA").join("Ver1_2").join("game.exe"), b"b");
+        archive_put_file(&ssd_root.join("GameA").join("Ver1").join("game.exe"), b"a");
+        archive_put_file(&ssd_root.join("GameA").join("Ver2").join("game.exe"), b"b");
+
+        let p = plan_archive_placement(&db, src_gid, hdd_id).unwrap();
+        assert!(p.is_merge);
+        assert_eq!(p.target_game_id, Some(hdd_gid));
+        assert_eq!(p.target_game_rel, "GameA");
+        let p1 = p.versions.iter().find(|v| v.version_id == sv1).unwrap();
+        assert_eq!(p1.new_dir_name, "Ver1_3", "Ver1 与 Ver1_2 都已被占用 → 顺延到 _3");
+        assert_eq!(p1.new_version_rel, "GameA/Ver1_3");
+        assert_eq!(p1.new_version_label, "Ver1_3");
+        assert_eq!(p1.source_staging_subdir.as_deref(), Some("Ver1"));
+        let p2 = p.versions.iter().find(|v| v.version_id == sv2).unwrap();
+        assert_eq!(p2.new_dir_name, "Ver2");
+        assert_eq!(p2.new_version_rel, "GameA/Ver2");
+        assert_eq!(p2.new_version_label, "Ver2");
+        assert_eq!(p2.source_staging_subdir.as_deref(), Some("Ver2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commit_archive_no_conflict_moves_meta_and_rewrites_paths() {
+        let (db, dir, ssd_id, hdd_id, gid, vid, _ssd_root, _hdd_root) =
+            archive_min_source("ap_commit_plain");
+        let meta_root = dir.join("SakuMeta");
+        let src_uuid = "src-uuid";
+        let old_meta = meta_root.join(ssd_id.to_string()).join(src_uuid);
+        let old_notes_images = meta_root
+            .join(ssd_id.to_string())
+            .join("user_notes")
+            .join(src_uuid)
+            .join("images");
+        archive_put_file(&old_meta.join("cover.jpg"), b"cover");
+        archive_put_file(&old_meta.join("samples").join("s1.jpg"), b"sample");
+        archive_put_file(&old_notes_images.join("n1.png"), b"note");
+
+        let cover_local = old_meta.join("cover.jpg").to_string_lossy().to_string();
+        let sample_local = old_meta.join("samples").join("s1.jpg").to_string_lossy().to_string();
+        let note_local = old_notes_images.join("n1.png").to_string_lossy().to_string();
+        let notes_json = serde_json::json!([{
+            "heading": null,
+            "body": "随笔",
+            "images": [{"url": "", "local_path": note_local}]
+        }])
+        .to_string();
+        db.with(|c| -> AppResult<()> {
+            metadata::save_game_metadata_row(
+                c,
+                &crate::models::GameMetadata {
+                    game_id: gid,
+                    source: "manual".into(),
+                    title: Some("源标题".into()),
+                    cover_local: Some(cover_local.clone()),
+                    thumb_local: Some(cover_local.clone()),
+                    details: vec![crate::models::MetadataDetailSection {
+                        heading: None,
+                        body: "详情".into(),
+                        images: vec![crate::models::MetadataImageAsset {
+                            url: String::new(),
+                            local_path: Some(cover_local.clone()),
+                        }],
+                        markdown: false,
+                    }],
+                    samples: vec![crate::models::MetadataImageAsset {
+                        url: String::new(),
+                        local_path: Some(sample_local.clone()),
+                    }],
+                    videos: vec![crate::models::MetadataVideoAsset {
+                        url: String::new(),
+                        local_path: None,
+                        title: None,
+                        thumb_url: None,
+                        thumb_local: Some(sample_local.clone()),
+                    }],
+                    updated_at: "now".into(),
+                    ..Default::default()
+                },
+            )?;
+            c.execute(
+                "UPDATE games SET cover_path=?1, user_notes_json=?2 WHERE id=?3",
+                params![cover_local, notes_json, gid],
+            )?;
+            let cid = {
+                c.execute(
+                    "INSERT INTO collections(name, sort_order, created_at, updated_at)
+                     VALUES('C',0,'now','now')",
+                    [],
+                )?;
+                c.last_insert_rowid()
+            };
+            c.execute(
+                "INSERT INTO collection_games(collection_id, game_id, added_at) VALUES(?1,?2,'now')",
+                params![cid, gid],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let placement = plan_archive_placement(&db, gid, hdd_id).unwrap();
+        assert!(!placement.is_merge);
+        assert_eq!(placement.target_game_id, None);
+        assert_eq!(placement.versions.len(), 1);
+        let pv = &placement.versions[0];
+        assert_eq!(pv.new_dir_name, "SakuCompact");
+        assert_eq!(pv.new_version_rel, "GameA/SakuCompact");
+        assert_eq!(pv.new_version_label, "SakuCompact");
+        assert_eq!(pv.source_staging_subdir, None);
+
+        let final_gid =
+            commit_archive_to_db_and_meta_in(&db, gid, hdd_id, &placement, &meta_root).unwrap();
+        assert_eq!(final_gid, gid, "无冲突保持源游戏 ID");
+
+        let new_meta = meta_root.join(hdd_id.to_string()).join(src_uuid);
+        let new_notes_images = meta_root
+            .join(hdd_id.to_string())
+            .join("user_notes")
+            .join(src_uuid)
+            .join("images");
+        assert!(!old_meta.exists() && !old_notes_images.exists(), "源 SakuMeta 目录应迁出");
+        assert_eq!(std::fs::read(new_meta.join("cover.jpg")).unwrap(), b"cover");
+        assert!(new_meta.join("samples").join("s1.jpg").exists());
+        assert!(new_notes_images.join("n1.png").exists());
+        let new_cover_local = new_meta.join("cover.jpg").to_string_lossy().to_string();
+        let new_sample_local = new_meta.join("samples").join("s1.jpg").to_string_lossy().to_string();
+        let new_note_local = new_notes_images.join("n1.png").to_string_lossy().to_string();
+
+        db.with(|c| -> AppResult<()> {
+            let g = load_archive_game_row(c, gid)?;
+            assert_eq!(g.repository_id, hdd_id);
+            assert_eq!(g.layout, "standard", "紧凑型源 → 目标标准型");
+            assert_eq!(g.cover_path.as_deref(), Some(new_cover_local.as_str()));
+            let meta = metadata::load_game_metadata(c, gid)?.expect("meta exists");
+            assert_eq!(meta.cover_local.as_deref(), Some(new_cover_local.as_str()));
+            assert_eq!(meta.thumb_local.as_deref(), Some(new_cover_local.as_str()));
+            assert_eq!(
+                meta.details[0].images[0].local_path.as_deref(),
+                Some(new_cover_local.as_str())
+            );
+            assert_eq!(meta.samples[0].local_path.as_deref(), Some(new_sample_local.as_str()));
+            assert_eq!(meta.videos[0].thumb_local.as_deref(), Some(new_sample_local.as_str()));
+            let notes = load_user_notes(c, gid)?;
+            assert_eq!(notes[0].images[0].local_path.as_deref(), Some(new_note_local.as_str()));
+            let (vrel, vlabel, last_known): (String, String, Option<String>) = c.query_row(
+                "SELECT relative_path, version_label, last_known_path FROM game_versions WHERE id=?1",
+                params![vid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(vrel, "GameA/SakuCompact");
+            assert_eq!(vlabel, "SakuCompact");
+            assert_eq!(
+                last_known.as_deref(),
+                Some(
+                    dir.join("hdd")
+                        .join("GameA")
+                        .join("SakuCompact")
+                        .to_string_lossy()
+                        .as_ref()
+                )
+            );
+            let coll: i64 = c.query_row(
+                "SELECT COUNT(*) FROM collection_games WHERE game_id=?1",
+                params![gid],
+                |r| r.get(0),
+            )?;
+            assert_eq!(coll, 1, "收藏归属不变");
+            Ok(())
+        })
+        .unwrap();
+
+        // 模拟删除原 SSD 仓库（清理整个源 repo SakuMeta 目录）：已迁出媒体不得受影响
+        let _ = std::fs::remove_dir_all(meta_root.join(ssd_id.to_string()));
+        assert_eq!(std::fs::read(new_meta.join("cover.jpg")).unwrap(), b"cover");
+        assert!(new_notes_images.join("n1.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 准备合并场景：SSD 紧凑型源 + HDD 紧凑型目标（先升格）；返回关键 id 与路径
+    struct MergeFixture {
+        db: Arc<Db>,
+        dir: PathBuf,
+        ssd_id: i64,
+        hdd_id: i64,
+        src_gid: i64,
+        src_vid: i64,
+        target_gid: i64,
+        target_vid: i64,
+        meta_root: PathBuf,
+        hdd_root: PathBuf,
+        placement: ArchivePlacement,
+    }
+
+    fn archive_merge_fixture(tag: &str) -> MergeFixture {
+        let (db, dir, ssd_id, hdd_id, ssd_root, hdd_root) = archive_env(tag);
+        let src_gid = archive_insert_game(&db, ssd_id, "GameA", "compact", "src-uuid", "源档案");
+        let src_vid = archive_insert_version(&db, src_gid, "GameA", "GameA", 100);
+        archive_put_file(&ssd_root.join("GameA").join("game.exe"), b"src");
+
+        let target_gid = archive_insert_game(&db, hdd_id, "GameA", "compact", "dst-uuid", "目标档案");
+        let target_vid = archive_insert_version(&db, target_gid, "GameA", "GameA", 50);
+        // 目标紧凑型游戏待升格
+        archive_put_file(&hdd_root.join("GameA").join("game.exe"), b"dst");
+        archive_put_file(
+            &hdd_root.join("GameA").join("SakuAlter").join("BG").join("keep.dat"),
+            b"keep",
+        );
+        db.with(|c| {
+            c.execute(
+                "UPDATE game_versions SET anchor_created_at=222, anchor_hash='old-anchor'
+                 WHERE id=?1",
+                params![target_vid],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let target_uuid: String = db
+            .with(|c| Ok(c.query_row("SELECT version_uuid FROM game_versions WHERE id=?1", params![target_vid], |r| r.get(0))?))
+            .unwrap();
+        anchor::write_anchor(
+            &anchor::anchor_path(&hdd_root.join("GameA")),
+            &crate::models::SakuAnchor {
+                schema_version: "test".into(),
+                game_uuid: "dst-uuid".into(),
+                version_uuid: target_uuid,
+                created_at: 222,
+            },
+        )
+        .unwrap();
+
+        promote_compact_target_game(&db, target_gid).unwrap();
+        let placement = plan_archive_placement(&db, src_gid, hdd_id).unwrap();
+        let meta_root = dir.join("SakuMeta");
+        MergeFixture {
+            db,
+            dir,
+            ssd_id,
+            hdd_id,
+            src_gid,
+            src_vid,
+            target_gid,
+            target_vid,
+            meta_root,
+            hdd_root,
+            placement,
+        }
+    }
+
+    #[test]
+    fn promote_compact_target_then_plan_merge_suffix() {
+        let f = archive_merge_fixture("ap_promote");
+        // 升格结果：文件移入 SakuCompact，DB 改为 standard + SakuCompact，锚点随移且 created_at 保留
+        let saku = f.hdd_root.join("GameA").join("SakuCompact");
+        assert!(saku.join("game.exe").exists());
+        assert!(saku.join("SakuAlter").join("BG").join("keep.dat").exists());
+        assert!(!f.hdd_root.join("GameA").join("game.exe").exists());
+        assert!(anchor::anchor_path(&saku).exists(), "锚点应随 SakuAlter 移动");
+        f.db.with(|c| -> AppResult<()> {
+            let g = load_archive_game_row(c, f.target_gid)?;
+            assert_eq!(g.layout, "standard");
+            let (rel, label, last_known): (String, String, Option<String>) = c.query_row(
+                "SELECT relative_path, version_label, last_known_path FROM game_versions WHERE id=?1",
+                params![f.target_vid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(rel, "GameA/SakuCompact");
+            assert_eq!(label, "SakuCompact");
+            assert_eq!(last_known.as_deref(), Some(saku.to_string_lossy().as_ref()));
+            let created: Option<i64> = c.query_row(
+                "SELECT anchor_created_at FROM game_versions WHERE id=?1",
+                params![f.target_vid],
+                |r| r.get(0),
+            )?;
+            assert_eq!(created, Some(222), "升格不得改锚点创建时间");
+            Ok(())
+        })
+        .unwrap();
+
+        // 源紧凑型并入 → SakuCompact 已被占用 → SakuCompact_2
+        assert!(f.placement.is_merge);
+        assert_eq!(f.placement.target_game_id, Some(f.target_gid));
+        let pv = f
+            .placement
+            .versions
+            .iter()
+            .find(|v| v.version_id == f.src_vid)
+            .unwrap();
+        assert_eq!(pv.new_dir_name, "SakuCompact_2");
+        assert_eq!(pv.new_version_rel, "GameA/SakuCompact_2");
+        assert_eq!(pv.new_version_label, "SakuCompact_2");
+        assert_eq!(pv.source_staging_subdir, None);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn commit_archive_merge_carries_source_when_target_empty() {
+        let f = archive_merge_fixture("ap_merge_carry");
+        let src_uuid = "src-uuid";
+        let target_uuid = "dst-uuid";
+        // 源在线元数据 + 随笔配图 + 随笔内容；目标无元数据、无随笔（→ 承接）
+        let old_src_meta = f.meta_root.join(f.ssd_id.to_string()).join(src_uuid);
+        archive_put_file(&old_src_meta.join("cover.jpg"), b"src-cover");
+        let old_src_notes = f
+            .meta_root
+            .join(f.ssd_id.to_string())
+            .join("user_notes")
+            .join(src_uuid)
+            .join("images");
+        archive_put_file(&old_src_notes.join("n1.png"), b"src-note");
+        let src_cover = old_src_meta.join("cover.jpg").to_string_lossy().to_string();
+        let src_note_path = old_src_notes.join("n1.png").to_string_lossy().to_string();
+        let src_notes_json = serde_json::json!([{
+            "heading": null, "body": "源随笔", "images": [{"url": "", "local_path": src_note_path}]
+        }]).to_string();
+        f.db.with(|c| -> AppResult<()> {
+            metadata::save_game_metadata_row(
+                c,
+                &crate::models::GameMetadata {
+                    game_id: f.src_gid,
+                    source: "manual".into(),
+                    title: Some("源标题".into()),
+                    cover_local: Some(src_cover.clone()),
+                    updated_at: "now".into(),
+                    ..Default::default()
+                },
+            )?;
+            c.execute(
+                "UPDATE games SET cover_path=?1, user_notes_json=?2, selected_version_id=?3 WHERE id=?4",
+                params![src_cover, src_notes_json, f.src_vid, f.src_gid],
+            )?;
+            c.execute(
+                "UPDATE games SET selected_version_id=NULL, user_notes_json='[]' WHERE id=?1",
+                params![f.target_gid],
+            )?;
+            c.execute("UPDATE game_versions SET play_count=7, play_duration_secs=420 WHERE id=?1", params![f.src_vid])?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 收藏架：目标在 C1；源在 C1 + C2
+        let (c1, c2) = f
+            .db
+            .with(|c| -> AppResult<(i64, i64)> {
+                c.execute("INSERT INTO collections(name, sort_order, created_at, updated_at) VALUES('C1',0,'now','now')", [])?;
+                let c1 = c.last_insert_rowid();
+                c.execute("INSERT INTO collections(name, sort_order, created_at, updated_at) VALUES('C2',1,'now','now')", [])?;
+                let c2 = c.last_insert_rowid();
+                c.execute("INSERT INTO collection_games(collection_id, game_id, added_at) VALUES(?1,?2,'now')", params![c1, f.target_gid])?;
+                c.execute("INSERT INTO collection_games(collection_id, game_id, added_at) VALUES(?1,?2,'now')", params![c1, f.src_gid])?;
+                c.execute("INSERT INTO collection_games(collection_id, game_id, added_at) VALUES(?1,?2,'now')", params![c2, f.src_gid])?;
+                Ok((c1, c2))
+            })
+            .unwrap();
+
+        // 当前 archive 任务行（先挂源游戏）
+        let task_id = f
+            .db
+            .with(|c| -> AppResult<i64> {
+                c.execute(
+                    "INSERT INTO transfer_tasks(repository_id, game_id, version_id, repo_no, source_rel,
+                        dest_rel, total_bytes, total_files, concurrency, direction, stage, status,
+                        created_at, updated_at, target_repository_id, cleanup_mode, keep_version_id)
+                     VALUES(?1,?2,NULL,'R01','GameA','GameA',100,1,1,'archive','committing',
+                        'running','now','now',?3,'delete',NULL)",
+                    params![f.ssd_id, f.src_gid, f.hdd_id],
+                )?;
+                Ok(c.last_insert_rowid())
+            })
+            .unwrap();
+
+        // 模拟 Phase 3 已把源版本目录移到正式位置：建锚点供提交改写
+        let pv = &f.placement.versions[0];
+        let moved_vroot = cache::join_rel(&f.hdd_root, &pv.new_version_rel);
+        let src_ver_uuid: String = f
+            .db
+            .with(|c| Ok(c.query_row("SELECT version_uuid FROM game_versions WHERE id=?1", params![f.src_vid], |r| r.get(0))?))
+            .unwrap();
+        anchor::write_anchor(
+            &anchor::anchor_path(&moved_vroot),
+            &crate::models::SakuAnchor {
+                schema_version: "test".into(),
+                game_uuid: src_uuid.into(),
+                version_uuid: src_ver_uuid.clone(),
+                created_at: 111,
+            },
+        )
+        .unwrap();
+        f.db.with(|c| {
+            c.execute(
+                "UPDATE game_versions SET anchor_created_at=111, anchor_hash='old-anchor' WHERE id=?1",
+                params![f.src_vid],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let final_gid =
+            commit_archive_to_db_and_meta_in(&f.db, f.src_gid, f.hdd_id, &f.placement, &f.meta_root)
+                .unwrap();
+        assert_eq!(final_gid, f.target_gid, "归并后游戏 ID 为目标游戏");
+
+        let new_meta = f.meta_root.join(f.hdd_id.to_string()).join(target_uuid);
+        let new_notes = f
+            .meta_root
+            .join(f.hdd_id.to_string())
+            .join("user_notes")
+            .join(target_uuid)
+            .join("images");
+        assert!(!old_src_meta.exists() && !old_src_notes.exists(), "源元数据 / 随笔目录应迁出并清理");
+        assert_eq!(std::fs::read(new_meta.join("cover.jpg")).unwrap(), b"src-cover");
+        assert_eq!(std::fs::read(new_notes.join("n1.png")).unwrap(), b"src-note");
+        let new_cover = new_meta.join("cover.jpg").to_string_lossy().to_string();
+        let new_note = new_notes.join("n1.png").to_string_lossy().to_string();
+
+        f.db.with(|c| -> AppResult<()> {
+            // 源 games 行已删除；任务行改挂目标游戏且仍存在
+            let src_rows: i64 = c.query_row("SELECT COUNT(*) FROM games WHERE id=?1", params![f.src_gid], |r| r.get(0))?;
+            assert_eq!(src_rows, 0);
+            let (task_game, task_status): (i64, String) = c.query_row(
+                "SELECT game_id, status FROM transfer_tasks WHERE id=?1",
+                params![task_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(task_game, f.target_gid, "当前任务行应在删除源 games 前改挂");
+            assert_eq!(task_status, "running");
+
+            // 目标游戏：元数据 / 封面承接源并被改写；随笔承接源
+            let g = load_archive_game_row(c, f.target_gid)?;
+            assert_eq!(g.cover_path.as_deref(), Some(new_cover.as_str()));
+            let meta = metadata::load_game_metadata(c, f.target_gid)?.expect("carried meta");
+            assert_eq!(meta.title.as_deref(), Some("源标题"));
+            assert_eq!(meta.cover_local.as_deref(), Some(new_cover.as_str()));
+            let notes = load_user_notes(c, f.target_gid)?;
+            assert_eq!(notes.len(), 1);
+            assert_eq!(notes[0].body, "源随笔");
+            assert_eq!(notes[0].images[0].local_path.as_deref(), Some(new_note.as_str()));
+
+            // 版本迁挂 + 统计保留 + 路径 / 锚点改写
+            let (vgame, vrel, vlabel, play_count, duration, anchor_created, anchor_hash): (i64, String, String, i64, i64, Option<i64>, String) = c.query_row(
+                "SELECT game_id, relative_path, version_label, play_count, play_duration_secs,
+                        anchor_created_at, COALESCE(anchor_hash,'')
+                 FROM game_versions WHERE id=?1",
+                params![f.src_vid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            )?;
+            assert_eq!(vgame, f.target_gid);
+            assert_eq!(vrel, "GameA/SakuCompact_2");
+            assert_eq!(vlabel, "SakuCompact_2");
+            assert_eq!(play_count, 7, "游玩次数随版本保留");
+            assert_eq!(duration, 420, "游玩时长随版本保留");
+            assert_eq!(anchor_created, Some(111), "锚点创建时间保留");
+            let anchor_path = anchor::anchor_path(&moved_vroot);
+            let anchor = anchor::read_anchor(&anchor_path).expect("anchor exists");
+            assert_eq!(anchor.game_uuid, target_uuid, "锚点 game_uuid 改写为目标游戏");
+            assert_eq!(anchor.version_uuid, src_ver_uuid);
+            assert_eq!(anchor.created_at, 111, "锚点 created_at 保留");
+            assert_eq!(anchor_hash, anchor::hash_bytes(&std::fs::read(&anchor_path)?));
+
+            // 目标选中版本补全（优先源选中版本）
+            let selected: Option<i64> = c.query_row("SELECT selected_version_id FROM games WHERE id=?1", params![f.target_gid], |r| r.get(0))?;
+            assert_eq!(selected, Some(f.src_vid));
+
+            // 收藏并集：C1 去重、C2 并入
+            let mut cols: Vec<i64> = c
+                .prepare("SELECT collection_id FROM collection_games WHERE game_id=?1 ORDER BY collection_id")?
+                .query_map(params![f.target_gid], |r| r.get(0))?
+                .filter_map(|r| r.ok())
+                .collect();
+            cols.dedup();
+            assert_eq!(cols, vec![c1, c2]);
+            let src_colls: i64 = c.query_row("SELECT COUNT(*) FROM collection_games WHERE game_id=?1", params![f.src_gid], |r| r.get(0))?;
+            assert_eq!(src_colls, 0);
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn commit_archive_merge_keeps_target_metadata_and_appends_source_notes() {
+        let f = archive_merge_fixture("ap_merge_keep");
+        let src_uuid = "src-uuid";
+        let target_uuid = "dst-uuid";
+        let target_meta_dir = f.meta_root.join(f.hdd_id.to_string()).join(target_uuid);
+        archive_put_file(&target_meta_dir.join("cover.jpg"), b"dst-cover");
+        let target_cover = target_meta_dir.join("cover.jpg").to_string_lossy().to_string();
+
+        let src_meta_dir = f.meta_root.join(f.ssd_id.to_string()).join(src_uuid);
+        archive_put_file(&src_meta_dir.join("cover.jpg"), b"src-cover");
+        let src_cover = src_meta_dir.join("cover.jpg").to_string_lossy().to_string();
+
+        let src_notes_dir = f
+            .meta_root
+            .join(f.ssd_id.to_string())
+            .join("user_notes")
+            .join(src_uuid)
+            .join("images");
+        archive_put_file(&src_notes_dir.join("n1.png"), b"src-note");
+        let src_note_path = src_notes_dir.join("n1.png").to_string_lossy().to_string();
+        let src_notes_json = serde_json::json!([{
+            "heading": null, "body": "源随笔", "images": [{"url": "", "local_path": src_note_path}]
+        }]).to_string();
+        let target_notes_json = serde_json::json!([{
+            "heading": null, "body": "目标随笔", "images": []
+        }]).to_string();
+
+        f.db.with(|c| -> AppResult<()> {
+            metadata::save_game_metadata_row(
+                c,
+                &crate::models::GameMetadata {
+                    game_id: f.src_gid,
+                    source: "manual".into(),
+                    title: Some("源标题".into()),
+                    cover_local: Some(src_cover.clone()),
+                    updated_at: "now".into(),
+                    ..Default::default()
+                },
+            )?;
+            metadata::save_game_metadata_row(
+                c,
+                &crate::models::GameMetadata {
+                    game_id: f.target_gid,
+                    source: "manual".into(),
+                    title: Some("目标标题".into()),
+                    cover_local: Some(target_cover.clone()),
+                    updated_at: "now".into(),
+                    ..Default::default()
+                },
+            )?;
+            c.execute(
+                "UPDATE games SET cover_path=?1, user_notes_json=?2 WHERE id=?3",
+                params![target_cover, target_notes_json, f.target_gid],
+            )?;
+            c.execute(
+                "UPDATE games SET cover_path=?1, user_notes_json=?2 WHERE id=?3",
+                params![src_cover, src_notes_json, f.src_gid],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let final_gid =
+            commit_archive_to_db_and_meta_in(&f.db, f.src_gid, f.hdd_id, &f.placement, &f.meta_root)
+                .unwrap();
+        assert_eq!(final_gid, f.target_gid);
+
+        // 目标元数据 / 封面保留；源在线元数据目录被清理
+        assert!(!src_meta_dir.exists(), "源在线元数据目录应清理");
+        assert_eq!(std::fs::read(target_meta_dir.join("cover.jpg")).unwrap(), b"dst-cover");
+        // 源随笔配图迁到目标 uuid 目录并改写路径
+        let new_notes_dir = f
+            .meta_root
+            .join(f.hdd_id.to_string())
+            .join("user_notes")
+            .join(target_uuid)
+            .join("images");
+        assert!(new_notes_dir.join("n1.png").exists());
+        let new_note_path = new_notes_dir.join("n1.png").to_string_lossy().to_string();
+
+        f.db.with(|c| -> AppResult<()> {
+            let g = load_archive_game_row(c, f.target_gid)?;
+            assert_eq!(g.cover_path.as_deref(), Some(target_cover.as_str()), "封面目标优先");
+            let meta = metadata::load_game_metadata(c, f.target_gid)?.expect("target meta");
+            assert_eq!(meta.title.as_deref(), Some("目标标题"), "元数据目标优先");
+            assert_eq!(meta.cover_local.as_deref(), Some(target_cover.as_str()));
+            let notes = load_user_notes(c, f.target_gid)?;
+            assert_eq!(notes.len(), 2, "两边都有随笔 → 源分段追加到目标尾部");
+            assert_eq!(notes[0].body, "目标随笔");
+            assert_eq!(notes[1].body, "源随笔");
+            assert_eq!(notes[1].images[0].local_path.as_deref(), Some(new_note_path.as_str()));
+            let src_meta_rows: i64 = c.query_row("SELECT COUNT(*) FROM game_metadata WHERE game_id=?1", params![f.src_gid], |r| r.get(0))?;
+            assert_eq!(src_meta_rows, 0, "源元数据行随源 games 行级联清理");
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&f.dir);
     }
 }

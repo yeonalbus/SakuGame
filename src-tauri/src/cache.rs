@@ -188,6 +188,52 @@ pub fn usage(db: &Db) -> AppResult<CacheUsage> {
 }
 
 // ---------------------------------------------------------------------------
+// v0.8.0：入库（archive）容量口径
+// ---------------------------------------------------------------------------
+
+/// 汇总同一目标 HDD 仓库的在途写入体积：
+/// `archive`（`target_repository_id = 目标仓库`）与 `writeback`（`repository_id = 目标仓库`），
+/// 状态包含 `queued` / `running` / `paused` / `waiting_confirm`，
+/// 按 `max(total_bytes - written_bytes, 0)` 求和。
+pub fn pending_write_bytes(db: &Db, target_repo_id: i64) -> AppResult<i64> {
+    db.with(|conn| {
+        let pending: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(MAX(total_bytes - written_bytes, 0)), 0)
+             FROM transfer_tasks
+             WHERE status IN ('queued','running','paused','waiting_confirm')
+               AND ((direction='archive' AND target_repository_id=?1)
+                 OR (direction='writeback' AND repository_id=?1))",
+            params![target_repo_id],
+            |r| r.get(0),
+        )?;
+        Ok(pending.max(0))
+    })
+}
+
+/// 判断缓存池是否足以容纳 `required_bytes`：`None` = 可容纳；`Some(原因)` = 不可容纳。
+/// 同时考虑配额余量与卷可用空间（含安全线），与 `usage_with` 口径一致。
+pub fn pool_capacity_reason(db: &Db, required_bytes: i64) -> AppResult<Option<String>> {
+    let cfg = load_config(db)?;
+    if cfg.root.is_none() {
+        return Ok(Some("未配置缓存池，无法选择「移入缓存池」".into()));
+    }
+    let u = usage_with(db, &cfg)?;
+    let quota_room = u.quota_bytes - u.used_bytes;
+    if required_bytes > quota_room {
+        return Ok(Some(format!(
+            "缓存池配额不足：需要 {required_bytes} 字节，剩余配额 {quota_room} 字节"
+        )));
+    }
+    if required_bytes > u.available_bytes {
+        return Ok(Some(format!(
+            "缓存池所在卷可用空间不足：需要 {required_bytes} 字节，可用 {} 字节",
+            u.available_bytes
+        )));
+    }
+    Ok(None)
+}
+
+// ---------------------------------------------------------------------------
 // 预检
 // ---------------------------------------------------------------------------
 

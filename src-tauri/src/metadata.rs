@@ -292,14 +292,20 @@ pub fn cleanup_repo_meta(repo_id: i64) {
     }
 }
 
-pub fn cleanup_game_meta(repo_id: i64, game_uuid: &str) {
+/// 指定 meta_root 下清理某游戏的在线元数据目录（v0.8.0：供入库提交与单测复用）
+pub(crate) fn cleanup_game_meta_in(meta_root: &Path, repo_id: i64, game_uuid: &str) {
     if game_uuid.trim().is_empty() {
         return;
     }
-    if let Ok(dir) = game_meta_dir(repo_id, game_uuid) {
-        if dir.exists() {
-            let _ = fs::remove_dir_all(scanner::extend_path(&dir));
-        }
+    let dir = meta_root.join(repo_id.to_string()).join(game_uuid);
+    if scanner::extend_path(&dir).exists() {
+        let _ = fs::remove_dir_all(scanner::extend_path(&dir));
+    }
+}
+
+pub fn cleanup_game_meta(repo_id: i64, game_uuid: &str) {
+    if let Ok(root) = saku_meta_root() {
+        cleanup_game_meta_in(&root, repo_id, game_uuid);
     }
 }
 
@@ -384,16 +390,312 @@ pub fn cleanup_unused_user_note_images(
 }
 
 /// 删除某游戏的全部随笔配图目录（`delete_game` 用；删仓库时由 `cleanup_repo_meta` 连带清理）。
-pub fn cleanup_game_user_notes(repo_id: i64, game_uuid: &str) {
+pub(crate) fn cleanup_game_user_notes_in(meta_root: &Path, repo_id: i64, game_uuid: &str) {
     if game_uuid.trim().is_empty() {
         return;
     }
-    if let Ok(dir) = repo_user_notes_dir(repo_id) {
-        let game_dir = dir.join(game_uuid);
-        if game_dir.exists() {
-            let _ = fs::remove_dir_all(scanner::extend_path(&game_dir));
+    let game_dir = meta_root
+        .join(repo_id.to_string())
+        .join(USER_NOTES_DIR)
+        .join(game_uuid);
+    if scanner::extend_path(&game_dir).exists() {
+        let _ = fs::remove_dir_all(scanner::extend_path(&game_dir));
+    }
+}
+
+pub fn cleanup_game_user_notes(repo_id: i64, game_uuid: &str) {
+    if let Ok(root) = saku_meta_root() {
+        cleanup_game_user_notes_in(&root, repo_id, game_uuid);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v0.8.0：SakuMeta 仓库层迁移 / 随笔配图合并迁移 / 路径前缀重写
+// ---------------------------------------------------------------------------
+
+/// 递归收集目录下所有文件的相对路径。
+fn collect_rel_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), PathBuf::new())];
+    while let Some((dir, rel)) = stack.pop() {
+        let Ok(rd) = fs::read_dir(scanner::extend_path(&dir)) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            let child_rel = rel.join(&name);
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push((entry.path(), child_rel));
+            } else {
+                out.push(child_rel);
+            }
         }
     }
+    out
+}
+
+/// 目标已存在同名文件时生成 `stem_2.ext` / `stem_3.ext` ...
+fn unique_dest_path(dst: &Path) -> PathBuf {
+    let parent = dst.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = dst
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file")
+        .to_string();
+    let ext = dst.extension().and_then(|s| s.to_str()).map(str::to_string);
+    let mut n = 2usize;
+    loop {
+        let name = match ext.as_deref() {
+            Some(e) if !e.is_empty() => format!("{stem}_{n}.{e}"),
+            _ => format!("{stem}_{n}"),
+        };
+        let candidate = parent.join(name);
+        if !scanner::extend_path(&candidate).exists() {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// 迁移一个目录树到目标（同盘 `rename`）：
+/// - `dst` 不存在：整目录 `rename` 后收集文件映射；
+/// - `dst` 已存在：逐项合并，重名文件自动改名，保证不覆盖。
+/// 返回实际移动的每个文件 `(old_abs, new_abs)`，用于 DB 路径改写与失败回滚。
+fn move_tree_with_map(src: &Path, dst: &Path) -> AppResult<Vec<(String, String)>> {
+    let mut map = Vec::new();
+    if !scanner::extend_path(src).exists() {
+        return Ok(map);
+    }
+    if !scanner::extend_path(dst).exists() {
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(scanner::extend_path(parent))?;
+        }
+        fs::rename(scanner::extend_path(src), scanner::extend_path(dst))?;
+        for rel in collect_rel_files(dst) {
+            map.push((
+                src.join(&rel).to_string_lossy().to_string(),
+                dst.join(&rel).to_string_lossy().to_string(),
+            ));
+        }
+        return Ok(map);
+    }
+
+    let entries = fs::read_dir(scanner::extend_path(src))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let s = src.join(&name);
+        let mut d = dst.join(&name);
+        let meta = entry.metadata()?;
+        if meta.is_dir() {
+            map.extend(move_tree_with_map(&s, &d)?);
+        } else {
+            if scanner::extend_path(&d).exists() {
+                d = unique_dest_path(&d);
+            } else if let Some(parent) = d.parent() {
+                fs::create_dir_all(scanner::extend_path(parent))?;
+            }
+            if let Err(e) = fs::rename(scanner::extend_path(&s), scanner::extend_path(&d)) {
+                return Err(AppError::Io(e));
+            }
+            map.push((
+                s.to_string_lossy().to_string(),
+                d.to_string_lossy().to_string(),
+            ));
+        }
+    }
+    let _ = fs::remove_dir(scanner::extend_path(src));
+    Ok(map)
+}
+
+/// 按 `move_tree_with_map` 的映射把文件搬回原路径（DB 事务失败时的补偿，尽力而为）。
+pub(crate) fn rollback_tree_moves(map: &[(String, String)]) {
+    for (old, new) in map.iter().rev() {
+        let old_p = Path::new(old);
+        let new_p = Path::new(new);
+        if scanner::extend_path(new_p).exists() {
+            if let Some(parent) = old_p.parent() {
+                let _ = fs::create_dir_all(scanner::extend_path(parent));
+            }
+            let _ = fs::rename(scanner::extend_path(new_p), scanner::extend_path(old_p));
+        }
+    }
+}
+
+/// 指定 meta_root 下完成「在线元数据目录 + 随笔配图目录」的换仓库迁移（同 game_uuid）。
+pub(crate) fn migrate_game_meta_repo_in(
+    meta_root: &Path,
+    src_repo_id: i64,
+    dst_repo_id: i64,
+    game_uuid: &str,
+) -> AppResult<Vec<(String, String)>> {
+    let mut map = Vec::new();
+    map.extend(move_tree_with_map(
+        &meta_root.join(src_repo_id.to_string()).join(game_uuid),
+        &meta_root.join(dst_repo_id.to_string()).join(game_uuid),
+    )?);
+    map.extend(move_tree_with_map(
+        &meta_root
+            .join(src_repo_id.to_string())
+            .join(USER_NOTES_DIR)
+            .join(game_uuid),
+        &meta_root
+            .join(dst_repo_id.to_string())
+            .join(USER_NOTES_DIR)
+            .join(game_uuid),
+    )?);
+    Ok(map)
+}
+
+/// 新增接口：将某游戏的 `SakuMeta` 在线元数据与随笔配图从源仓库迁移到目标仓库。
+///
+/// 同盘 `fs::rename`（目标父目录不存在时先创建），源不存在静默跳过。
+pub fn migrate_game_meta_repo(
+    src_repo_id: i64,
+    dst_repo_id: i64,
+    game_uuid: &str,
+) -> AppResult<()> {
+    let root = saku_meta_root()?;
+    migrate_game_meta_repo_in(&root, src_repo_id, dst_repo_id, game_uuid)?;
+    Ok(())
+}
+
+/// 指定 meta_root 下迁移源游戏的在线元数据目录到目标游戏的 uuid 目录（归并承接源元数据用）。
+pub(crate) fn migrate_game_meta_between_in(
+    meta_root: &Path,
+    src_repo_id: i64,
+    src_uuid: &str,
+    dst_repo_id: i64,
+    dst_uuid: &str,
+) -> AppResult<Vec<(String, String)>> {
+    move_tree_with_map(
+        &meta_root.join(src_repo_id.to_string()).join(src_uuid),
+        &meta_root.join(dst_repo_id.to_string()).join(dst_uuid),
+    )
+}
+
+/// 指定 meta_root 下迁移源游戏的随笔配图目录到目标游戏 uuid 目录（归并用）。
+pub(crate) fn migrate_user_notes_between_in(
+    meta_root: &Path,
+    src_repo_id: i64,
+    src_uuid: &str,
+    dst_repo_id: i64,
+    dst_uuid: &str,
+) -> AppResult<Vec<(String, String)>> {
+    move_tree_with_map(
+        &meta_root
+            .join(src_repo_id.to_string())
+            .join(USER_NOTES_DIR)
+            .join(src_uuid),
+        &meta_root
+            .join(dst_repo_id.to_string())
+            .join(USER_NOTES_DIR)
+            .join(dst_uuid),
+    )
+}
+
+/// 把一个路径段拆分出首段（以 `/` 分隔）
+fn split_first_segment(s: &str) -> Option<(&str, &str)> {
+    let idx = s.find('/')?;
+    Some((&s[..idx], &s[idx + 1..]))
+}
+
+/// 重写存储在 DB 中的 SakuMeta 绝对路径：
+/// `.../SakuMeta/<src_repo_id>/...` → `.../SakuMeta/<dst_repo_id>/...`；
+/// 若给出 `uuid_map = Some((src_uuid, dst_uuid))`，同时替换紧随其后的游戏 UUID 段
+/// （含 `user_notes/<uuid>` 形式）。未命中 SakuMeta 前缀时原样返回。
+pub(crate) fn rewrite_saku_meta_path_prefix(
+    path: &str,
+    src_repo_id: i64,
+    dst_repo_id: i64,
+    uuid_map: Option<(&str, &str)>,
+) -> String {
+    let backslash = path.contains('\\');
+    let normalized = path.replace('\\', "/");
+    let lower = normalized.to_ascii_lowercase();
+    let repo_pat = format!("sakumeta/{src_repo_id}/");
+    let Some(pos) = lower.find(&repo_pat) else {
+        return path.to_string();
+    };
+    // 必须是完整路径段（SakuMeta 前为 `/` 或路径起点）
+    if pos > 0 && normalized.as_bytes().get(pos - 1) != Some(&b'/') {
+        return path.to_string();
+    }
+
+    let mut out = String::with_capacity(normalized.len() + 16);
+    out.push_str(&normalized[..pos]);
+    out.push_str(&normalized[pos..pos + "SakuMeta".len()]);
+    out.push('/');
+    out.push_str(&dst_repo_id.to_string());
+    out.push('/');
+    let mut rest = &normalized[pos + repo_pat.len()..];
+
+    if let Some((src_uuid, dst_uuid)) = uuid_map {
+        let rest_lower = rest.to_ascii_lowercase();
+        if rest_lower.starts_with("user_notes/") {
+            let prefix_len = "user_notes/".len();
+            out.push_str(&rest[..prefix_len]);
+            rest = &rest[prefix_len..];
+            if let Some((head, tail)) = split_first_segment(rest) {
+                if head.eq_ignore_ascii_case(src_uuid) {
+                    out.push_str(dst_uuid);
+                } else {
+                    out.push_str(head);
+                }
+                out.push('/');
+                rest = tail;
+            }
+        } else if let Some((head, tail)) = split_first_segment(rest) {
+            if head.eq_ignore_ascii_case(src_uuid) {
+                out.push_str(dst_uuid);
+            } else {
+                out.push_str(head);
+            }
+            out.push('/');
+            rest = tail;
+        }
+    }
+    out.push_str(rest);
+    if backslash {
+        out.replace('/', "\\")
+    } else {
+        out
+    }
+}
+
+fn rewrite_section_images<F: Fn(&str) -> String>(
+    sections: &mut [MetadataDetailSection],
+    f: &F,
+) {
+    for sec in sections {
+        for img in &mut sec.images {
+            img.local_path = img.local_path.take().map(|p| f(&p));
+        }
+    }
+}
+
+/// 改写元数据中所有本地媒体路径（封面 / 缩略图 / 样本 / 视频 / 详情配图）。
+pub fn rewrite_game_metadata_paths<F: Fn(&str) -> String>(meta: &mut GameMetadata, f: &F) {
+    meta.cover_local = meta.cover_local.take().map(|p| f(&p));
+    meta.thumb_local = meta.thumb_local.take().map(|p| f(&p));
+    rewrite_section_images(&mut meta.details, f);
+    for s in &mut meta.samples {
+        s.local_path = s.local_path.take().map(|p| f(&p));
+    }
+    for v in &mut meta.videos {
+        v.local_path = v.local_path.take().map(|p| f(&p));
+        v.thumb_local = v.thumb_local.take().map(|p| f(&p));
+    }
+}
+
+/// 改写「我的随笔」等 `MetadataDetailSection` 列表内的图片本地路径。
+pub fn rewrite_detail_section_paths<F: Fn(&str) -> String>(
+    sections: &mut [MetadataDetailSection],
+    f: &F,
+) {
+    rewrite_section_images(sections, f);
 }
 
 fn write_meta_anchor(dir: &Path, game_uuid: &str, workno: Option<&str>) -> AppResult<()> {
@@ -1244,7 +1546,8 @@ pub fn load_game_metadata(conn: &Connection, game_id: i64) -> AppResult<Option<G
     Ok(row)
 }
 
-pub fn save_game_metadata(conn: &Connection, meta: &GameMetadata) -> AppResult<()> {
+/// 仅写 `game_metadata` 表（不联动 `games` 主显示字段）。
+pub fn save_game_metadata_row(conn: &Connection, meta: &GameMetadata) -> AppResult<()> {
     conn.execute(
         "INSERT OR REPLACE INTO game_metadata(
             game_id, source, workno, title, work_type, age_category, series_name, maker_name, maker_id,
@@ -1277,6 +1580,11 @@ pub fn save_game_metadata(conn: &Connection, meta: &GameMetadata) -> AppResult<(
             meta.updated_at,
         ],
     )?;
+    Ok(())
+}
+
+pub fn save_game_metadata(conn: &Connection, meta: &GameMetadata) -> AppResult<()> {
+    save_game_metadata_row(conn, meta)?;
     // 同步 games 表的主显示字段（封面/编号/标题），确保主页卡片与现有列表立即可用
     conn.execute(
         "UPDATE games SET
@@ -1495,7 +1803,7 @@ pub fn import_meta_image(
 }
 
 /// 将媒体路径归一化为可比对的白名单键（剥离 Windows `\\?\` / `\\?\UNC\` 长路径前缀并统一大小写与分隔符）。
-fn normalize_media_path_key(p: &str) -> String {
+pub(crate) fn normalize_media_path_key(p: &str) -> String {
     #[cfg(windows)]
     {
         let normalized = p.replace('/', "\\");
@@ -3922,5 +4230,116 @@ $J( function() {
 
         let _ = std::fs::remove_dir_all(game_meta_dir(repo_id, &game_uuid).expect("meta dir"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- v0.8.0：SakuMeta 仓库层迁移与路径前缀重写 ----
+
+    #[test]
+    fn migrate_game_meta_repo_moves_both_subtrees() {
+        let base = std::env::temp_dir().join(format!("sakugame_meta_mig_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("SakuMeta");
+        let src_meta = root.join("1").join("g-uuid");
+        std::fs::create_dir_all(src_meta.join("samples")).unwrap();
+        std::fs::write(src_meta.join("cover.jpg"), b"cover").unwrap();
+        std::fs::write(src_meta.join("samples").join("s1.jpg"), b"sample").unwrap();
+        let src_notes = root
+            .join("1")
+            .join("user_notes")
+            .join("g-uuid")
+            .join("images");
+        std::fs::create_dir_all(&src_notes).unwrap();
+        std::fs::write(src_notes.join("n1.png"), b"note").unwrap();
+
+        let map = migrate_game_meta_repo_in(&root, 1, 2, "g-uuid").unwrap();
+        assert_eq!(map.len(), 3, "在线元数据 2 个文件 + 随笔配图 1 个文件都应记入映射");
+        assert!(!root.join("1").join("g-uuid").exists());
+        assert!(!root.join("1").join("user_notes").join("g-uuid").exists());
+        assert_eq!(
+            std::fs::read(root.join("2").join("g-uuid").join("cover.jpg")).unwrap(),
+            b"cover"
+        );
+        assert_eq!(
+            std::fs::read(
+                root.join("2")
+                    .join("g-uuid")
+                    .join("samples")
+                    .join("s1.jpg")
+            )
+            .unwrap(),
+            b"sample"
+        );
+        assert_eq!(
+            std::fs::read(
+                root.join("2")
+                    .join("user_notes")
+                    .join("g-uuid")
+                    .join("images")
+                    .join("n1.png")
+            )
+            .unwrap(),
+            b"note"
+        );
+
+        // 再次迁移（源不存在）静默跳过
+        migrate_game_meta_repo_in(&root, 1, 2, "g-uuid").unwrap();
+
+        // 目标已存在时合并，且重名文件不覆盖、自动改名
+        let src2 = root.join("1").join("g-uuid");
+        std::fs::create_dir_all(&src2).unwrap();
+        std::fs::write(src2.join("cover.jpg"), b"new-cover").unwrap();
+        let moved = migrate_game_meta_repo_in(&root, 1, 2, "g-uuid").unwrap();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(
+            std::fs::read(root.join("2").join("g-uuid").join("cover.jpg")).unwrap(),
+            b"cover",
+            "既有目标文件不得被覆盖"
+        );
+        let (old_path, new_path) = moved[0].clone();
+        assert_eq!(std::fs::read(&new_path).unwrap(), b"new-cover");
+        assert!(Path::new(&new_path)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("cover_"));
+
+        // 回滚映射把文件搬回原路径
+        rollback_tree_moves(&[(old_path.clone(), new_path.clone())]);
+        assert_eq!(std::fs::read(&old_path).unwrap(), b"new-cover");
+        assert!(!Path::new(&new_path).exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rewrite_saku_meta_path_prefix_cases() {
+        assert_eq!(
+            rewrite_saku_meta_path_prefix(r"G:\App\SakuMeta\1\abc-uuid\cover.jpg", 1, 2, None),
+            r"G:\App\SakuMeta\2\abc-uuid\cover.jpg"
+        );
+        assert_eq!(
+            rewrite_saku_meta_path_prefix(
+                r"G:\App\SakuMeta\1\user_notes\abc-uuid\images\n1.png",
+                1,
+                2,
+                Some(("abc-uuid", "dst-uuid"))
+            ),
+            r"G:\App\SakuMeta\2\user_notes\dst-uuid\images\n1.png"
+        );
+        assert_eq!(
+            rewrite_saku_meta_path_prefix("/x/SakuMeta/1/u/cover.jpg", 1, 2, None),
+            "/x/SakuMeta/2/u/cover.jpg"
+        );
+        // 不误伤编号前缀：repo 12 不等于 repo 1
+        let other = r"G:\App\SakuMeta\12\abc\cover.jpg";
+        assert_eq!(
+            rewrite_saku_meta_path_prefix(other, 1, 2, None),
+            other
+        );
+        // 非 SakuMeta 路径原样返回
+        assert_eq!(
+            rewrite_saku_meta_path_prefix(r"C:\pics\cover.jpg", 1, 2, None),
+            r"C:\pics\cover.jpg"
+        );
     }
 }

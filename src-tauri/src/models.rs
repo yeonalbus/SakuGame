@@ -705,6 +705,61 @@ pub struct TransferProgressEvent {
     pub status: TransferStatus,
 }
 
+// ---------------------------------------------------------------------------
+// v0.8.0：SSD → HDD 入库（archive）
+// ---------------------------------------------------------------------------
+
+/// 入库版本摘要（预检弹窗与后端落位共用）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArchiveVersionBrief {
+    pub version_id: i64,
+    pub version_label: String,
+    pub size_bytes: i64,
+    pub relative_path: String,
+}
+
+/// 入库前置预检结果（一次性静态检查，不预留空间）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchivePreflightResult {
+    pub can_start: bool,
+    pub block_reason: Option<String>,
+    pub game_bytes: i64,
+    pub target_free_bytes: i64,
+    pub pending_target_bytes: i64,
+    pub has_name_conflict: bool,
+    pub target_is_compact: bool,
+    pub source_is_compact: bool,
+    pub can_move_to_cache: bool,
+    pub cache_disabled_reason: Option<String>,
+    pub versions: Vec<ArchiveVersionBrief>,
+}
+
+/// 入库落位计划（后端规划与提交阶段共用）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchivePlacement {
+    pub target_repo_id: i64,
+    pub source_is_compact: bool,
+    /// 有重名冲突时为既有目标游戏 ID；无冲突时为 None（整游戏换仓库）
+    pub target_game_id: Option<i64>,
+    /// 目标仓库内游戏标识层相对路径
+    pub target_game_rel: String,
+    pub is_merge: bool,
+    pub versions: Vec<ArchiveVersionPlacement>,
+}
+
+/// 单个入库版本的落位计划
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchiveVersionPlacement {
+    pub version_id: i64,
+    /// 目标仓库内版本相对路径（`<game_rel>/<new_dir_name>`）
+    pub new_version_rel: String,
+    /// 目标版本目录名（原版本名 / SakuCompact / 追加 `_2` 后缀）
+    pub new_dir_name: String,
+    pub new_version_label: String,
+    /// 源暂存布局：标准型 = `Some(源版本目录名)`；紧凑型 = `None`（整个暂存根内容）
+    pub source_staging_subdir: Option<String>,
+}
+
 /// 删除仓库前的预览（前端二次确认用）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RepositoryDeletePreview {
