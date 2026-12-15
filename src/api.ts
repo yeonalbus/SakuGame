@@ -232,6 +232,9 @@ export const api = {
   startWriteback: (versionId: number) => invoke<number>("start_writeback", { versionId }),
   getWritebackPlan: (taskId: number) =>
     invoke<WritebackCandidates>("get_writeback_plan", { taskId }),
+  /** v0.9.0：移出缓存前预检存档变更（纯读，不建任务） */
+  detectCacheChanges: (versionId: number) =>
+    invoke<WritebackCandidates>("detect_cache_changes", { versionId }),
   confirmWriteback: (taskId: number, selection: AlterRef[]) =>
     invoke<void>("confirm_writeback", { taskId, selection }),
   abortWriteback: (taskId: number) => invoke<void>("abort_writeback", { taskId }),

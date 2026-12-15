@@ -108,6 +108,7 @@ pub fn run() {
             commands::remove_cache,
             commands::start_writeback,
             commands::get_writeback_plan,
+            commands::detect_cache_changes,
             commands::confirm_writeback,
             commands::abort_writeback,
             commands::set_version_user_path,

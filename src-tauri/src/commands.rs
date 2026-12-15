@@ -2906,6 +2906,15 @@ pub fn get_writeback_plan(
     alter::plan_view(&state.db, task_id)
 }
 
+/// v0.9.0：移出缓存前预检是否存在需要回写的存档变更（封装 `alter::detect`，纯读不落任务）
+#[tauri::command]
+pub fn detect_cache_changes(
+    state: State<'_, AppState>,
+    version_id: i64,
+) -> AppResult<WritebackCandidates> {
+    alter::detect(&state.db, version_id)
+}
+
 /// 确认回写：`selection` 必须覆盖全部 `required`（缺失时后端自动补上）
 #[tauri::command]
 pub fn confirm_writeback(
