@@ -657,14 +657,16 @@ pub struct TransferTaskView {
     pub task_id: i64,
     pub repository_id: i64,
     pub game_id: i64,
-    pub version_id: i64,
+    /// v0.8.0：pull / writeback 必填；archive（整游戏入库）固定为 None
+    pub version_id: Option<i64>,
     /// 仓库编号快照（如 R01）
     pub repo_no: String,
     pub game_name: String,
     pub version_label: String,
-    /// 方向：pull（仓库→池）/ writeback（池→仓库 SakuAlter）
+    /// 方向：pull（仓库→池）/ writeback（池→仓库 SakuAlter）/ archive（SSD 仓库→HDD 仓库）
     pub direction: String,
-    /// 阶段键（v2.1）：transfer / inject / baseline / detect / waiting_confirm / extract / clean / store
+    /// 阶段键（v2.1）：transfer / inject / baseline / detect / waiting_confirm / extract / clean / store；
+    /// v0.8.0 archive：writing / verifying / committing / cleaning
     pub stage: Option<String>,
     /// 该任务占用的并发额度（v2.1 并发池展示）
     pub concurrency: i64,
@@ -678,6 +680,18 @@ pub struct TransferTaskView {
     pub eta_secs: Option<i64>,
     pub error: Option<String>,
     pub failed_files: Vec<String>,
+    /// v0.8.0：archive 任务的目标 HDD 仓库
+    #[serde(default)]
+    pub target_repository_id: Option<i64>,
+    /// v0.8.0：archive 源端清理方式（delete / move_to_cache）
+    #[serde(default)]
+    pub cleanup_mode: Option<String>,
+    /// v0.8.0：archive 入池选定版本
+    #[serde(default)]
+    pub keep_version_id: Option<i64>,
+    /// v0.8.0：非致命警告（如源目录被占用未删净）
+    #[serde(default)]
+    pub warning_message: Option<String>,
 }
 
 /// 进度事件负载（节流 200ms）

@@ -42,6 +42,12 @@ impl Db {
         {
             migrate_transfer_tasks_v5(&conn)?;
         }
+        // v15 → v16：transfer_tasks 需放开 version_id 可空并支持 archive 方向，重建表保留历史行
+        if table_exists(&conn, "transfer_tasks")?
+            && !table_has_column(&conn, "transfer_tasks", "target_repository_id")?
+        {
+            migrate_transfer_tasks_v16(&mut conn)?;
+        }
         conn.execute_batch(TABLE_TRANSFER_TASKS)?;
         conn.execute_batch(SCHEMA_TAIL)?;
         conn.execute_batch(INDEXES)?;
@@ -160,7 +166,9 @@ impl Db {
 ///     games 追加 user_notes_json（「我的随笔」分段手写内容）；settings 初始化 custom_languages。
 /// v14（v0.7.0）：repositories 追加 storage_type（'hdd'/'ssd'，默认 'hdd'）。
 /// v15（v0.7.0 v2）：game_versions 追加 launch_mode / launcher_ids_json / steam_appid。
-pub const SCHEMA_VERSION: i32 = 15;
+/// v16（v0.8.0）：transfer_tasks 放宽 version_id 可空、direction 支持 archive，并追加
+///     target_repository_id / cleanup_mode / keep_version_id / warning_message（整游戏入库任务）。
+pub const SCHEMA_VERSION: i32 = 16;
 
 /// 仓库根级目录排除名单默认值（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）
 pub const DEFAULT_ROOT_EXCLUDED_DIRS: &str = r##"["#recycle","@eaDir","#snapshot","$RECYCLE.BIN","System Volume Information","lost+found",".Trash*",".DS_Store"]"##;
@@ -329,13 +337,15 @@ CREATE TABLE IF NOT EXISTS mtime_baseline (
 );
 "#;
 
-/// 搬运任务（v2 建立；v2.1 追加 direction / stage，状态放开 waiting_confirm 与 cancelled）
+/// 搬运任务（v2 建立；v2.1 追加 direction / stage，状态放开 waiting_confirm 与 cancelled；
+/// v16 追加 archive 方向与 target_repository_id / cleanup_mode / keep_version_id / warning_message，
+/// 且 version_id 可空：pull / writeback 必填，archive 固定 NULL、入池选定版本记在 keep_version_id）
 const TABLE_TRANSFER_TASKS: &str = r#"
 CREATE TABLE IF NOT EXISTS transfer_tasks (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     repository_id  INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
     game_id        INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
-    version_id     INTEGER NOT NULL REFERENCES game_versions(id) ON DELETE CASCADE,
+    version_id     INTEGER REFERENCES game_versions(id) ON DELETE CASCADE,
     repo_no        TEXT    NOT NULL,
     source_rel     TEXT    NOT NULL,
     dest_rel       TEXT    NOT NULL,
@@ -344,7 +354,7 @@ CREATE TABLE IF NOT EXISTS transfer_tasks (
     written_bytes  INTEGER NOT NULL DEFAULT 0,
     written_files  INTEGER NOT NULL DEFAULT 0,
     concurrency    INTEGER NOT NULL,
-    direction      TEXT    NOT NULL DEFAULT 'pull' CHECK (direction IN ('pull','writeback')),
+    direction      TEXT    NOT NULL DEFAULT 'pull' CHECK (direction IN ('pull','writeback','archive')),
     stage          TEXT,
     status         TEXT    NOT NULL DEFAULT 'queued'
                    CHECK (status IN ('queued','running','paused','waiting_confirm','error','done','cancelled')),
@@ -353,7 +363,12 @@ CREATE TABLE IF NOT EXISTS transfer_tasks (
     created_at     TEXT    NOT NULL,
     started_at     TEXT,
     finished_at    TEXT,
-    updated_at     TEXT    NOT NULL
+    updated_at     TEXT    NOT NULL,
+    target_repository_id INTEGER REFERENCES repositories(id) ON DELETE CASCADE,
+    cleanup_mode   TEXT CHECK (cleanup_mode IS NULL OR cleanup_mode IN ('delete','move_to_cache')),
+    keep_version_id INTEGER,
+    warning_message TEXT,
+    CHECK (direction = 'archive' OR version_id IS NOT NULL)
 );
 "#;
 
@@ -440,7 +455,11 @@ CREATE INDEX IF NOT EXISTS idx_exes_version       ON game_version_executables(ve
 CREATE INDEX IF NOT EXISTS idx_vfiles_version     ON game_version_files(version_id);
 CREATE INDEX IF NOT EXISTS idx_blocklist_repo     ON blocklist(repository_id, kind);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_transfer_active
-    ON transfer_tasks(version_id) WHERE status IN ('queued','running','paused','waiting_confirm');
+    ON transfer_tasks(version_id)
+    WHERE version_id IS NOT NULL AND status IN ('queued','running','paused','waiting_confirm');
+CREATE UNIQUE INDEX IF NOT EXISTS uq_archive_active
+    ON transfer_tasks(game_id)
+    WHERE direction = 'archive' AND status IN ('queued','running','paused','waiting_confirm');
 CREATE INDEX IF NOT EXISTS idx_transfer_state   ON transfer_tasks(status);
 CREATE INDEX IF NOT EXISTS idx_cache_repo       ON cache_entries(repository_id, status);
 CREATE INDEX IF NOT EXISTS idx_cache_version    ON cache_entries(version_id);
@@ -536,6 +555,58 @@ fn migrate_transfer_tasks_v5(conn: &Connection) -> AppResult<()> {    conn.execu
          DROP TABLE _transfer_tasks_v4;",
     )?;
     Ok(())
+}
+
+/// v15 → v16：`transfer_tasks` 重建（`version_id` 放空、`direction` 支持 `archive`、新增 4 列）。
+///
+/// `writeback_packages.task_id` 通过外键引用 `transfer_tasks(id)`，且 `Db::open` 时
+/// `foreign_keys=ON`。因此不能照搬 v5 的「重命名旧表 → 建新表 → 插行 → 删旧表」——
+/// 那会把子表外键重写到临时表名。这里按 SQLite 官方重建流程：
+/// 事务外关闭外键 → 建新表 → 搬运行 → 替换旧表 → `foreign_key_check` → 恢复外键。
+fn migrate_transfer_tasks_v16(conn: &mut Connection) -> AppResult<()> {
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    let result = (|| -> AppResult<()> {
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "DROP INDEX IF EXISTS uq_transfer_active;
+             DROP INDEX IF EXISTS uq_archive_active;
+             DROP INDEX IF EXISTS idx_transfer_state;",
+        )?;
+        let ddl = TABLE_TRANSFER_TASKS.replacen(
+            "CREATE TABLE IF NOT EXISTS transfer_tasks",
+            "CREATE TABLE transfer_tasks__v16_new",
+            1,
+        );
+        tx.execute_batch(&ddl)?;
+        tx.execute_batch(
+            "INSERT INTO transfer_tasks__v16_new(id, repository_id, game_id, version_id, repo_no, source_rel,
+                 dest_rel, total_bytes, total_files, written_bytes, written_files, concurrency,
+                 direction, stage, status, error_message, failed_files, created_at, started_at,
+                 finished_at, updated_at, target_repository_id, cleanup_mode, keep_version_id, warning_message)
+             SELECT id, repository_id, game_id, version_id, repo_no, source_rel,
+                 dest_rel, total_bytes, total_files, written_bytes, written_files, concurrency,
+                 direction, stage, status, error_message, failed_files, created_at, started_at,
+                 finished_at, updated_at, NULL, NULL, NULL, NULL
+             FROM transfer_tasks;
+             DROP TABLE transfer_tasks;
+             ALTER TABLE transfer_tasks__v16_new RENAME TO transfer_tasks;",
+        )?;
+        // 历史脏数据不得被带进新库：外键一致性先查再提交
+        {
+            let mut stmt = tx.prepare("PRAGMA foreign_key_check")?;
+            let mut rows = stmt.query([])?;
+            if let Some(row) = rows.next()? {
+                let table: String = row.get(0).unwrap_or_default();
+                return Err(AppError::Internal(format!(
+                    "v16 迁移失败：{table} 存在外键约束不一致"
+                )));
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    })();
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    result
 }
 
 /// v2.1 补列：`games.game_uuid`、`game_versions.version_uuid / last_known_path / anchor_hash / user_path`
@@ -769,7 +840,7 @@ mod tests {
         let (db, dir) = temp_db("meta");
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("15")
+            Some("16")
         );
         db.with(|c| {
             assert!(table_has_column(c, "games", "missing_resolved")?);
@@ -840,7 +911,7 @@ mod tests {
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("15")
+            Some("16")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -920,7 +991,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("15")
+            Some("16")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1001,7 +1072,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("15")
+            Some("16")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1074,6 +1145,137 @@ mod tests {
                     'waiting_confirm','x','x')",
                 [],
             )?;
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v15 旧库（transfer_tasks 无 target_repository_id 等 v16 列）→ v16 迁移：
+    /// 历史任务行完整保留、writeback_packages 外键仍指向 transfer_tasks、archive 任务可落库、二次打开幂等
+    #[test]
+    fn migrate_v15_transfer_tasks_to_v16_keeps_rows_and_fks() {
+        let dir = std::env::temp_dir().join(format!("sakugame_db_v16_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v15.db");
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+                 CREATE TABLE repositories(id INTEGER PRIMARY KEY, name TEXT, share_name TEXT,
+                    relative_root TEXT, active_locator TEXT, created_at TEXT, last_scan_at TEXT,
+                    is_offline INTEGER NOT NULL DEFAULT 0, cache_slot INTEGER,
+                    storage_type TEXT NOT NULL DEFAULT 'hdd');
+                 CREATE TABLE games(id INTEGER PRIMARY KEY, repository_id INTEGER,
+                    relative_path TEXT, layout TEXT, display_name TEXT, game_code TEXT,
+                    cover_path TEXT, size_bytes INTEGER, selected_version_id INTEGER,
+                    status TEXT, created_at TEXT, updated_at TEXT,
+                    missing_resolved INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE game_versions(id INTEGER PRIMARY KEY, game_id INTEGER,
+                    relative_path TEXT, version_label TEXT, display_name TEXT, note TEXT, game_type TEXT,
+                    size_bytes INTEGER, source TEXT, status TEXT, created_at TEXT, updated_at TEXT);
+                 CREATE TABLE transfer_tasks(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    repository_id INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+                    game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+                    version_id INTEGER NOT NULL REFERENCES game_versions(id) ON DELETE CASCADE,
+                    repo_no TEXT NOT NULL, source_rel TEXT NOT NULL, dest_rel TEXT NOT NULL,
+                    total_bytes INTEGER NOT NULL, total_files INTEGER NOT NULL,
+                    written_bytes INTEGER NOT NULL DEFAULT 0, written_files INTEGER NOT NULL DEFAULT 0,
+                    concurrency INTEGER NOT NULL,
+                    direction TEXT NOT NULL DEFAULT 'pull' CHECK (direction IN ('pull','writeback')),
+                    stage TEXT,
+                    status TEXT NOT NULL DEFAULT 'queued'
+                      CHECK (status IN ('queued','running','paused','waiting_confirm','error','done','cancelled')),
+                    error_message TEXT, failed_files TEXT, created_at TEXT NOT NULL,
+                    started_at TEXT, finished_at TEXT, updated_at TEXT NOT NULL);
+                 CREATE TABLE writeback_packages(
+                    task_id INTEGER PRIMARY KEY REFERENCES transfer_tasks(id) ON DELETE CASCADE,
+                    version_id INTEGER NOT NULL REFERENCES game_versions(id) ON DELETE CASCADE,
+                    stage TEXT NOT NULL, manifest TEXT NOT NULL,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE UNIQUE INDEX uq_transfer_active ON transfer_tasks(version_id)
+                    WHERE status IN ('queued','running','paused','waiting_confirm');
+                 INSERT INTO repositories(id,name,relative_root,created_at) VALUES(1,'R','','x');
+                 INSERT INTO games(id,repository_id,relative_path,layout,display_name,size_bytes,
+                    status,created_at,updated_at) VALUES(1,1,'G','standard','G',0,'ok','x','x');
+                 INSERT INTO game_versions(id,game_id,relative_path,version_label,display_name,
+                    game_type,size_bytes,source,status,created_at,updated_at)
+                    VALUES(1,1,'G/Ver','Ver','Ver','folder',0,'scan','ok','x','x');
+                 INSERT INTO transfer_tasks(id,repository_id,game_id,version_id,repo_no,source_rel,
+                    dest_rel,total_bytes,total_files,concurrency,status,direction,created_at,updated_at)
+                    VALUES(7,1,1,1,'R01','G/Ver','R01/G/Ver',10,1,4,'done','pull','x','x');
+                 INSERT INTO transfer_tasks(id,repository_id,game_id,version_id,repo_no,source_rel,
+                    dest_rel,total_bytes,total_files,concurrency,status,direction,stage,created_at,updated_at)
+                    VALUES(8,1,1,1,'R01','G/Ver','R01/G/Ver',10,1,4,'paused','writeback','extract','x','x');
+                 INSERT INTO writeback_packages(task_id,version_id,stage,manifest,created_at,updated_at)
+                    VALUES(8,1,'detected','{}','x','x');",
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        db.with(|c| {
+            assert!(table_has_column(c, "transfer_tasks", "target_repository_id")?);
+            assert!(table_has_column(c, "transfer_tasks", "cleanup_mode")?);
+            assert!(table_has_column(c, "transfer_tasks", "keep_version_id")?);
+            assert!(table_has_column(c, "transfer_tasks", "warning_message")?);
+            let n: i64 = c.query_row("SELECT COUNT(*) FROM transfer_tasks", [], |r| r.get(0))?;
+            assert_eq!(n, 2, "历史行必须完整保留");
+            let pkg: i64 = c.query_row(
+                "SELECT COUNT(*) FROM writeback_packages WHERE task_id=8",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(pkg, 1, "回写包行必须保留");
+            // writeback_packages 外键仍生效（引用不存在的任务应被拒绝）
+            let bad = c.execute(
+                "INSERT INTO writeback_packages(task_id,version_id,stage,manifest,created_at,updated_at)
+                 VALUES(999,1,'detected','{}','x','x')",
+                [],
+            );
+            assert!(bad.is_err(), "writeback_packages 外键必须仍指向 transfer_tasks");
+            // 删除任务应级联清 writeback_packages
+            c.execute("DELETE FROM transfer_tasks WHERE id=8", [])?;
+            let left: i64 = c.query_row("SELECT COUNT(*) FROM writeback_packages", [], |r| r.get(0))?;
+            assert_eq!(left, 0, "删除任务应级联清理回写包");
+            // archive 任务：version_id 为 NULL 可插入
+            c.execute(
+                "INSERT INTO transfer_tasks(repository_id,game_id,version_id,repo_no,source_rel,dest_rel,
+                    total_bytes,total_files,concurrency,direction,status,created_at,updated_at,
+                    cleanup_mode,keep_version_id)
+                 VALUES(1,1,NULL,'R01','G','G',100,2,1,'archive','queued','x','x','delete',1)",
+                [],
+            )?;
+            // pull / writeback 缺 version_id 必须被 CHECK 拦住
+            let bad_pull = c.execute(
+                "INSERT INTO transfer_tasks(repository_id,game_id,version_id,repo_no,source_rel,dest_rel,
+                    total_bytes,total_files,concurrency,direction,status,created_at,updated_at)
+                 VALUES(1,1,NULL,'R01','G','G',1,1,4,'pull','queued','x','x')",
+                [],
+            );
+            assert!(bad_pull.is_err(), "pull 任务 version_id 不得为空");
+            let idx: i64 = c.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='uq_archive_active'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(idx, 1, "archive 活跃唯一索引应存在");
+            Ok(())
+        })
+        .unwrap();
+
+        // 二次打开幂等
+        let db2 = Db::open(&path).unwrap();
+        db2.with(|c| {
+            let n: i64 = c.query_row(
+                "SELECT COUNT(*) FROM transfer_tasks WHERE direction='archive'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(n, 1, "二次打开不得丢失历史行");
             Ok(())
         })
         .unwrap();
@@ -1230,7 +1432,7 @@ mod tests {
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("15")
+            Some("16")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1291,7 +1493,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("15")
+            Some("16")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1394,7 +1596,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("15")
+            Some("16")
         );
 
         // 二次打开：幂等，不重复迁移、不丢数据
@@ -1455,7 +1657,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("15")
+            Some("16")
         );
 
         // 二次打开：列已存在，不重复 ALTER；已写入的类型原样保留
@@ -1574,7 +1776,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("15")
+            Some("16")
         );
 
         // 二次打开：列已存在，不重复 ALTER；已写入的启动配置原样保留

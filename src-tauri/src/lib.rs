@@ -6,6 +6,7 @@ pub mod catalog;
 pub mod commands;
 pub mod db;
 pub mod error;
+pub mod hdd_writer;
 pub mod locator;
 pub mod metadata;
 pub mod models;

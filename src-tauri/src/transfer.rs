@@ -1,7 +1,7 @@
 //! 搬运机：任务创建、调度、复制、进度、校验、rename、暂停/恢复/取消、崩溃恢复。
 //! 依据：DSPlans/Specs/MVPv2技术规格.md §6
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Row};
 use tauri::{AppHandle, Emitter};
 
 use crate::cache::{self, join_rel};
@@ -68,11 +68,13 @@ impl TransferEngine {
 }
 
 /// 任务行（内部）
+#[derive(Debug, Clone)]
 pub struct TaskRow {
     pub id: i64,
     pub repository_id: i64,
     pub game_id: i64,
-    pub version_id: i64,
+    /// pull / writeback 必填；archive（整游戏入库）固定为 None
+    pub version_id: Option<i64>,
     pub repo_no: String,
     pub source_rel: String,
     pub dest_rel: String,
@@ -80,10 +82,18 @@ pub struct TaskRow {
     pub total_files: i64,
     pub concurrency: i64,
     pub status: String,
-    /// pull / writeback
+    /// pull / writeback / archive
     pub direction: String,
     /// 阶段键（v2.1）
     pub stage: Option<String>,
+    /// v0.8.0：archive 目标 HDD 仓库
+    pub target_repository_id: Option<i64>,
+    /// v0.8.0：archive 源端清理方式
+    pub cleanup_mode: Option<String>,
+    /// v0.8.0：archive 入池选定版本
+    pub keep_version_id: Option<i64>,
+    /// v0.8.0：非致命警告
+    pub warning_message: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -200,16 +210,25 @@ pub fn spawn_scheduler(engine: Arc<TransferEngine>, app: AppHandle) {
     });
 }
 
-/// 一轮调度：回写（writeback）优先，额度不足时抢占 running 的搬运任务（复用 paused）。
+/// 一轮调度：writeback > archive > pull。
+///
+/// v0.8.0：
+/// - 同一目标 HDD 仓库同一时刻只允许 1 个写任务（writeback 取 repository_id，archive 取 target_repository_id）；
+/// - writeback 最高优先级，沿用抢占 pull 的机制；
+/// - archive 占 1 个并发槽位、不抢占 pull（槽位不足时等待）；
+/// - pull 维持并发搬运。
 fn schedule_once(engine: &Arc<TransferEngine>, app: &AppHandle) {
     let queued = load_by_status(&engine.db, "queued").unwrap_or_default();
-    let (writebacks, pulls): (Vec<TaskRow>, Vec<TaskRow>) = queued
-        .into_iter()
-        .partition(|t| t.direction.as_str() == "writeback");
+    if queued.is_empty() {
+        return;
+    }
+    let occupied = running_write_repos(&engine.db);
+    let picks = plan_schedule(&queued, &occupied, engine.slots_used.load(Ordering::SeqCst));
 
-    for task in writebacks {
-        let need = task.concurrency.max(1) as usize;
-        if !ensure_capacity(engine.as_ref(), need) {
+    for pick in picks {
+        let task = pick.task;
+        let need = pick.need;
+        if task.direction == "writeback" && !ensure_capacity(engine.as_ref(), need) {
             continue;
         }
         if mark_running(&engine.db, task.id).is_err() {
@@ -219,20 +238,130 @@ fn schedule_once(engine: &Arc<TransferEngine>, app: &AppHandle) {
         engine.slots_used.fetch_add(need, Ordering::SeqCst);
         spawn_task_thread(Arc::clone(engine), app.clone(), task);
     }
+}
 
-    for task in pulls {
-        let need = task.concurrency.max(1) as usize;
-        let used = engine.slots_used.load(Ordering::SeqCst);
+/// 单任务占用的并发槽位数：archive 固定 1（不抢占 pull），其余沿用任务登记额度。
+fn slot_cost(task: &TaskRow) -> usize {
+    if task.direction == "archive" {
+        1
+    } else {
+        task.concurrency.max(1) as usize
+    }
+}
+
+/// 写任务占用的目标 HDD 仓库 ID
+fn target_repo_of(task: &TaskRow) -> i64 {
+    if task.direction == "archive" {
+        task.target_repository_id.unwrap_or(task.repository_id)
+    } else {
+        task.repository_id
+    }
+}
+
+/// 正在运行的写任务占用的目标仓库集合（启动调度前取快照）
+fn running_write_repos(db: &Db) -> HashSet<i64> {
+    db.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT direction, repository_id, target_repository_id FROM transfer_tasks
+             WHERE status='running' AND direction IN ('writeback','archive')",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+            ))
+        })?;
+        let mut set = HashSet::new();
+        for row in rows.flatten() {
+            let (direction, repo, target) = row;
+            set.insert(if direction == "archive" {
+                target.unwrap_or(repo)
+            } else {
+                repo
+            });
+        }
+        Ok(set)
+    })
+    .unwrap_or_default()
+}
+
+/// 调度计划（纯决策，不落库不启线程，便于单测）：
+/// 输入按 created_at/id 已排序的 queued 任务、已占用仓库集合与当前已用槽位；
+/// 返回按优先级排列、满足「同目标仓库串行 + 槽位上限」的启动清单。
+fn plan_schedule(
+    queued: &[TaskRow],
+    occupied_repos: &HashSet<i64>,
+    slots_used: usize,
+) -> Vec<SchedulePick> {
+    let mut picks = Vec::new();
+    let mut occupied = occupied_repos.clone();
+    let mut used = slots_used;
+    let mut writebacks: Vec<&TaskRow> = Vec::new();
+    let mut archives: Vec<&TaskRow> = Vec::new();
+    let mut pulls: Vec<&TaskRow> = Vec::new();
+    for task in queued {
+        match task.direction.as_str() {
+            "writeback" => writebacks.push(task),
+            "archive" => archives.push(task),
+            _ => pulls.push(task),
+        }
+    }
+
+    // 1) writeback：最高优先级，同仓库空闲才可启动（额度不足由 ensure_capacity 抢占 pull）
+    for task in writebacks {
+        let repo = target_repo_of(task);
+        if occupied.contains(&repo) {
+            continue;
+        }
+        let need = slot_cost(task);
+        occupied.insert(repo);
+        used = used.saturating_add(need).min(MAX_SLOTS);
+        picks.push(SchedulePick {
+            task: task.clone(),
+            need,
+        });
+    }
+
+    // 2) archive：占 1 槽、不抢占 pull，同目标仓库串行
+    for task in archives {
+        let repo = target_repo_of(task);
+        if occupied.contains(&repo) {
+            continue;
+        }
+        let need = slot_cost(task);
         if used + need > MAX_SLOTS {
             continue;
         }
-        if mark_running(&engine.db, task.id).is_err() {
+        occupied.insert(repo);
+        used += need;
+        picks.push(SchedulePick {
+            task: task.clone(),
+            need,
+        });
+    }
+
+    // 3) pull：并发搬运（沿用既有额度规则）
+    for task in pulls {
+        let need = slot_cost(task);
+        if used + need > MAX_SLOTS {
             continue;
         }
-        emit_state(Some(app), task_view(&engine.db, task.id));
-        engine.slots_used.fetch_add(need, Ordering::SeqCst);
-        spawn_task_thread(Arc::clone(engine), app.clone(), task);
+        used += need;
+        picks.push(SchedulePick {
+            task: task.clone(),
+            need,
+        });
     }
+
+    picks
+}
+
+/// 调度计划条目
+#[derive(Debug, Clone)]
+struct SchedulePick {
+    task: TaskRow,
+    need: usize,
 }
 
 /// 为回写腾出 `need` 个额度：按「占用最大、创建最晚」抢占 running 的搬运任务。
@@ -301,7 +430,8 @@ fn load_by_status(db: &Db, status: &str) -> AppResult<Vec<TaskRow>> {
     db.with(|conn| {
         let mut stmt = conn.prepare(
             "SELECT id, repository_id, game_id, version_id, repo_no, source_rel, dest_rel,
-                    total_bytes, total_files, concurrency, status, direction, stage
+                    total_bytes, total_files, concurrency, status, direction, stage,
+                    target_repository_id, cleanup_mode, keep_version_id, warning_message
              FROM transfer_tasks WHERE status=?1 ORDER BY created_at ASC, id ASC",
         )?;
         let rows = stmt.query_map(params![status], |r| {
@@ -319,6 +449,10 @@ fn load_by_status(db: &Db, status: &str) -> AppResult<Vec<TaskRow>> {
                 status: r.get(10)?,
                 direction: r.get(11)?,
                 stage: r.get(12)?,
+                target_repository_id: r.get(13)?,
+                cleanup_mode: r.get(14)?,
+                keep_version_id: r.get(15)?,
+                warning_message: r.get(16)?,
             })
         })?;
         Ok(rows.filter_map(|r| r.ok()).collect())
@@ -330,7 +464,8 @@ pub fn load_task(db: &Db, task_id: i64) -> AppResult<Option<TaskRow>> {
         let row = conn
             .query_row(
                 "SELECT id, repository_id, game_id, version_id, repo_no, source_rel, dest_rel,
-                        total_bytes, total_files, concurrency, status, direction, stage
+                        total_bytes, total_files, concurrency, status, direction, stage,
+                        target_repository_id, cleanup_mode, keep_version_id, warning_message
                  FROM transfer_tasks WHERE id=?1",
                 params![task_id],
                 |r| {
@@ -348,6 +483,10 @@ pub fn load_task(db: &Db, task_id: i64) -> AppResult<Option<TaskRow>> {
                         status: r.get(10)?,
                         direction: r.get(11)?,
                         stage: r.get(12)?,
+                        target_repository_id: r.get(13)?,
+                        cleanup_mode: r.get(14)?,
+                        keep_version_id: r.get(15)?,
+                        warning_message: r.get(16)?,
                     })
                 },
             )
@@ -364,6 +503,7 @@ fn spawn_task_thread(engine: Arc<TransferEngine>, app: AppHandle, task: TaskRow)
     let pause = Arc::new(AtomicBool::new(false));
     let cancel = Arc::new(AtomicBool::new(false));
     let concurrency = task.concurrency.max(1) as usize;
+    let slots = slot_cost(&task);
 
     {
         let mut map = engine.running.lock().unwrap();
@@ -378,13 +518,15 @@ fn spawn_task_thread(engine: Arc<TransferEngine>, app: AppHandle, task: TaskRow)
     }
 
     std::thread::spawn(move || {
-        let result = if task.direction.as_str() == "writeback" {
-            run_writeback_task(&engine, &app, &task)
-        } else {
-            run_task(&engine, Some(&app), &task, &pause, &cancel, concurrency)
+        let result = match task.direction.as_str() {
+            "writeback" => run_writeback_task(&engine, &app, &task),
+            "pull" => run_task(&engine, Some(&app), &task, &pause, &cancel, concurrency),
+            other => Err(AppError::InvalidInput(format!(
+                "暂不支持的任务方向：{other}"
+            ))),
         };
         // 释放通道 + 注销
-        engine.slots_used.fetch_sub(concurrency, Ordering::SeqCst);
+        engine.slots_used.fetch_sub(slots, Ordering::SeqCst);
         engine.running.lock().unwrap().remove(&task.id);
         if let Err(e) = &result {
             set_error(&engine.db, task.id, &e.to_string(), None);
@@ -403,11 +545,14 @@ fn run_writeback_task(
 ) -> AppResult<()> {
     let db = &engine.db;
     let stage = task.stage.clone().unwrap_or_default();
+    let Some(version_id) = task.version_id else {
+        return Err(AppError::InvalidInput("回写任务缺少版本 ID".into()));
+    };
     if stage.is_empty() || stage == "detect" {
-        let candidates = crate::alter::detect(db, task.version_id)?;
+        let candidates = crate::alter::detect(db, version_id)?;
         let total_files = candidates.files.len() as i64;
         let total_bytes: i64 = candidates.files.iter().map(|f| f.size_bytes).sum();
-        crate::alter::save_plan(db, task.id, task.version_id, &candidates)?;
+        crate::alter::save_plan(db, task.id, version_id, &candidates)?;
         db.with(|conn| {
             conn.execute(
                 "UPDATE transfer_tasks SET status='waiting_confirm', stage='waiting_confirm',
@@ -433,8 +578,11 @@ fn run_task(
     concurrency: usize,
 ) -> AppResult<()> {
     let db = &engine.db;
+    let Some(version_id) = task.version_id else {
+        return Err(AppError::InvalidInput("搬运任务缺少版本 ID".into()));
+    };
     let pool_root = cache::pool_root(db)?;
-    let src = resolve_source_root(db, task.version_id)?;
+    let src = resolve_source_root(db, version_id)?;
     let staging = pool_root.join(".staging").join(task.id.to_string());
     std::fs::create_dir_all(extend_path(&staging))?;
 
@@ -591,9 +739,9 @@ fn run_task(
 
     // ---- v2.1：变更组注入 + 初始 mtime 记录 ----
     // 失败则回滚（删掉刚落地的缓存目录与半成品记录），回到「未搬运」状态可重试
-    if let Err(e) = post_process(db, app, task.id, task.version_id, &dest) {
+    if let Err(e) = post_process(db, app, task.id, version_id, &dest) {
         let _ = std::fs::remove_dir_all(extend_path(&dest));
-        clear_alter_state(db, task.version_id);
+        clear_alter_state(db, version_id);
         let msg = format!("变更组注入 / 初始记录失败：{e}");
         set_error(db, task.id, &msg, None);
         emit_state(app, task_view(db, task.id));
@@ -614,7 +762,7 @@ fn run_task(
             params![
                 task.repository_id,
                 task.game_id,
-                task.version_id,
+                version_id,
                 task.repo_no,
                 task.dest_rel,
                 total_bytes,
@@ -802,6 +950,10 @@ fn collect_files(root: &Path) -> AppResult<Vec<(String, u64)>> {
         for entry in std::fs::read_dir(extend_path(&dir))? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().to_string();
+            // v0.8.0：内部临时目录（.SakuMoving_*）不进入搬运文件清单
+            if name.to_ascii_lowercase().starts_with(".sakumoving_") {
+                continue;
+            }
             let meta = entry.metadata()?;
             let rel_path = if rel.is_empty() {
                 name.clone()
@@ -883,47 +1035,62 @@ pub fn resolve_repo_root(db: &Db, repository_id: i64) -> AppResult<PathBuf> {
 // 视图 / 状态操作 / 恢复
 // ---------------------------------------------------------------------------
 
+const TASK_VIEW_SELECT: &str = "SELECT t.id, t.repository_id, t.game_id, t.version_id, t.repo_no, g.display_name,
+        v.version_label, t.total_bytes, t.written_bytes, t.total_files,
+        t.written_files, t.status, t.error_message, t.failed_files, t.direction, t.stage,
+        t.concurrency, t.target_repository_id, t.cleanup_mode, t.keep_version_id, t.warning_message
+ FROM transfer_tasks t
+ JOIN games g ON g.id = t.game_id
+ LEFT JOIN game_versions v ON v.id = t.version_id";
+
+/// archive 任务 version_id 恒为 NULL；LEFT JOIN 后版本标签缺失时回退为「整游戏入库」/ 游戏名
+fn task_view_from_row(r: &Row<'_>) -> rusqlite::Result<TransferTaskView> {
+    let status: String = r.get(11)?;
+    let failed_json: Option<String> = r.get(13)?;
+    let direction: String = r.get(14)?;
+    let game_name: String = r.get(5)?;
+    let label: Option<String> = r.get(6)?;
+    let version_label = label.unwrap_or_else(|| {
+        if direction == "archive" {
+            "整游戏入库".to_string()
+        } else {
+            game_name.clone()
+        }
+    });
+    Ok(TransferTaskView {
+        task_id: r.get(0)?,
+        repository_id: r.get(1)?,
+        game_id: r.get(2)?,
+        version_id: r.get(3)?,
+        repo_no: r.get(4)?,
+        game_name,
+        version_label,
+        direction,
+        stage: r.get(15)?,
+        concurrency: r.get(16)?,
+        total_bytes: r.get(7)?,
+        written_bytes: r.get(8)?,
+        total_files: r.get(9)?,
+        written_files: r.get(10)?,
+        status: TransferStatus::parse(&status).unwrap_or(TransferStatus::Queued),
+        speed_bps: 0,
+        eta_secs: None,
+        error: r.get(12)?,
+        failed_files: failed_json
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .unwrap_or_default(),
+        target_repository_id: r.get(17)?,
+        cleanup_mode: r.get(18)?,
+        keep_version_id: r.get(19)?,
+        warning_message: r.get(20)?,
+    })
+}
+
 pub fn task_view(db: &Db, task_id: i64) -> Option<TransferTaskView> {
     db.with(|conn| {
+        let sql = format!("{TASK_VIEW_SELECT} WHERE t.id=?1");
         Ok(conn
-            .query_row(
-                "SELECT t.id, t.repository_id, t.game_id, t.version_id, t.repo_no, g.display_name,
-                        v.version_label, t.total_bytes, t.written_bytes, t.total_files,
-                        t.written_files, t.status, t.error_message, t.failed_files, t.direction, t.stage,
-                        t.concurrency
-                 FROM transfer_tasks t
-                 JOIN games g ON g.id = t.game_id
-                 JOIN game_versions v ON v.id = t.version_id
-                 WHERE t.id=?1",
-                params![task_id],
-                |r| {
-                    let status: String = r.get(11)?;
-                    let failed_json: Option<String> = r.get(13)?;
-                    Ok(TransferTaskView {
-                        task_id: r.get(0)?,
-                        repository_id: r.get(1)?,
-                        game_id: r.get(2)?,
-                        version_id: r.get(3)?,
-                        repo_no: r.get(4)?,
-                        game_name: r.get(5)?,
-                        version_label: r.get(6)?,
-                        direction: r.get(14)?,
-                        stage: r.get(15)?,
-                        concurrency: r.get(16)?,
-                        total_bytes: r.get(7)?,
-                        written_bytes: r.get(8)?,
-                        total_files: r.get(9)?,
-                        written_files: r.get(10)?,
-                        status: TransferStatus::parse(&status).unwrap_or(TransferStatus::Queued),
-                        speed_bps: 0,
-                        eta_secs: None,
-                        error: r.get(12)?,
-                        failed_files: failed_json
-                            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-                            .unwrap_or_default(),
-                    })
-                },
-            )
+            .query_row(&sql, params![task_id], task_view_from_row)
             .optional()?)
     })
     .ok()
@@ -932,43 +1099,9 @@ pub fn task_view(db: &Db, task_id: i64) -> Option<TransferTaskView> {
 
 pub fn list_tasks(db: &Db) -> AppResult<Vec<TransferTaskView>> {
     db.with(|conn| {
-        let mut stmt = conn.prepare(
-            "SELECT t.id, t.repository_id, t.game_id, t.version_id, t.repo_no, g.display_name,
-                    v.version_label, t.total_bytes, t.written_bytes, t.total_files,
-                    t.written_files, t.status, t.error_message, t.failed_files, t.direction, t.stage,
-                    t.concurrency
-             FROM transfer_tasks t
-             JOIN games g ON g.id = t.game_id
-             JOIN game_versions v ON v.id = t.version_id
-             ORDER BY t.created_at ASC, t.id ASC",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            let status: String = r.get(11)?;
-            let failed_json: Option<String> = r.get(13)?;
-            Ok(TransferTaskView {
-                task_id: r.get(0)?,
-                repository_id: r.get(1)?,
-                game_id: r.get(2)?,
-                version_id: r.get(3)?,
-                repo_no: r.get(4)?,
-                game_name: r.get(5)?,
-                version_label: r.get(6)?,
-                direction: r.get(14)?,
-                stage: r.get(15)?,
-                concurrency: r.get(16)?,
-                total_bytes: r.get(7)?,
-                written_bytes: r.get(8)?,
-                total_files: r.get(9)?,
-                written_files: r.get(10)?,
-                status: TransferStatus::parse(&status).unwrap_or(TransferStatus::Queued),
-                speed_bps: 0,
-                eta_secs: None,
-                error: r.get(12)?,
-                failed_files: failed_json
-                    .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-                    .unwrap_or_default(),
-            })
-        })?;
+        let sql = format!("{TASK_VIEW_SELECT} ORDER BY t.created_at ASC, t.id ASC");
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], task_view_from_row)?;
         Ok(rows.filter_map(|r| r.ok()).collect())
     })
 }
@@ -1110,6 +1243,14 @@ pub fn cancel_task(engine: &TransferEngine, task_id: i64) -> AppResult<()> {
 pub fn retry_task(engine: &TransferEngine, task_id: i64) -> AppResult<i64> {
     let db = &engine.db;
     let task = load_task(db, task_id)?.ok_or(AppError::TransferNotFound(task_id))?;
+    if task.direction.as_str() == "archive" {
+        return Err(AppError::InvalidInput(
+            "整游戏入库任务请使用「仅重试失败文件」".into(),
+        ));
+    }
+    let Some(version_id) = task.version_id else {
+        return Err(AppError::InvalidInput("任务缺少版本 ID，无法重试".into()));
+    };
     db.with(|conn| {
         conn.execute(
             "DELETE FROM transfer_tasks WHERE id=?1 AND status='error'",
@@ -1118,9 +1259,9 @@ pub fn retry_task(engine: &TransferEngine, task_id: i64) -> AppResult<i64> {
         Ok(())
     })?;
     if task.direction.as_str() == "writeback" {
-        return start_writeback(engine, task.version_id);
+        return start_writeback(engine, version_id);
     }
-    start_transfer(engine, task.version_id)
+    start_transfer(engine, version_id)
 }
 
 /// 崩溃恢复：running → paused（启动时调用）
@@ -1310,6 +1451,151 @@ mod tests {
             matches!(err, AppError::InvalidInput(ref m) if m == "SSD 仓库直接原地启动，无需缓存池操作"),
             "回写入口应拒绝 SSD 仓库，实际: {err}"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ---- v0.8.0：调度规则与 archive 视图 ----
+
+    fn fake_task(
+        id: i64,
+        direction: &str,
+        repo: i64,
+        target: Option<i64>,
+        concurrency: i64,
+    ) -> TaskRow {
+        TaskRow {
+            id,
+            repository_id: repo,
+            game_id: 1,
+            version_id: if direction == "archive" {
+                None
+            } else {
+                Some(1)
+            },
+            repo_no: "R01".into(),
+            source_rel: "G/Ver".into(),
+            dest_rel: "R01/G/Ver".into(),
+            total_bytes: 0,
+            total_files: 0,
+            concurrency,
+            status: "queued".into(),
+            direction: direction.into(),
+            stage: None,
+            target_repository_id: target,
+            cleanup_mode: None,
+            keep_version_id: None,
+            warning_message: None,
+        }
+    }
+
+    /// writeback > archive > pull；同一目标仓库同一时刻只允许一个写任务
+    #[test]
+    fn schedule_priority_and_same_target_repo_serial() {
+        let queued = vec![
+            fake_task(1, "writeback", 10, None, 4),
+            fake_task(2, "archive", 20, Some(10), 1),
+            fake_task(3, "archive", 20, Some(30), 1),
+            fake_task(4, "pull", 20, None, 8),
+        ];
+        let picks = plan_schedule(&queued, &HashSet::new(), 0);
+        let ids: Vec<i64> = picks.iter().map(|p| p.task.id).collect();
+        assert_eq!(
+            ids,
+            vec![1, 3, 4],
+            "writeback 最优先；同仓库的 archive(2) 被串行阻塞；archive 先于 pull"
+        );
+        assert_eq!(picks[0].need, 4);
+        assert_eq!(picks[1].need, 1, "archive 固定占 1 槽");
+        assert_eq!(picks[2].need, 8);
+    }
+
+    /// archive 占 1 槽、不抢占 pull；槽位不足时等待
+    #[test]
+    fn archive_waits_when_slots_full_and_does_not_preempt_pull() {
+        let queued = vec![
+            fake_task(1, "archive", 20, Some(30), 1),
+            fake_task(2, "pull", 20, None, 4),
+        ];
+        let picks = plan_schedule(&queued, &HashSet::new(), MAX_SLOTS);
+        assert!(
+            picks.is_empty(),
+            "槽位已满时 archive/pull 均不得启动: {:?}",
+            picks.iter().map(|p| p.task.id).collect::<Vec<_>>()
+        );
+
+        let picks = plan_schedule(&queued, &HashSet::new(), MAX_SLOTS - 1);
+        let ids: Vec<i64> = picks.iter().map(|p| p.task.id).collect();
+        assert_eq!(ids, vec![1], "只剩 1 槽时 archive 占 1 槽启动，pull(4 槽) 等待");
+    }
+
+    /// 已运行的写任务占用目标仓库时，其他写任务（含 writeback）必须等待
+    #[test]
+    fn running_write_on_target_repo_blocks_both_directions() {
+        let queued = vec![
+            fake_task(1, "writeback", 10, None, 4),
+            fake_task(2, "archive", 20, Some(30), 1),
+        ];
+        let occupied: HashSet<i64> = [10].into_iter().collect();
+        let picks = plan_schedule(&queued, &occupied, 0);
+        let ids: Vec<i64> = picks.iter().map(|p| p.task.id).collect();
+        assert_eq!(
+            ids,
+            vec![2],
+            "目标仓库 10 正在写时，writeback 与指向 10 的 archive 必须等待"
+        );
+    }
+
+    /// archive 任务 version_id 为 NULL 时，视图查询仍能返回并带出回退版本标签
+    #[test]
+    fn archive_task_view_works_with_null_version_id() {
+        let (base, _pool, engine, _task_id) = setup("archive_view");
+        let task_id = engine
+            .db
+            .with(|conn| {
+                conn.execute(
+                    "INSERT INTO transfer_tasks(repository_id, game_id, version_id, repo_no, source_rel,
+                        dest_rel, total_bytes, total_files, concurrency, direction, stage, status,
+                        created_at, updated_at, target_repository_id, cleanup_mode)
+                     VALUES(1,1,NULL,'R01','G001','G001',100,2,1,'archive','writing','queued','x','x',1,'delete')",
+                    [],
+                )?;
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap();
+        let view = task_view(&engine.db, task_id).expect("archive 任务视图应可查到");
+        assert_eq!(view.version_id, None);
+        assert_eq!(view.version_label, "整游戏入库");
+        assert_eq!(view.target_repository_id, Some(1));
+        assert_eq!(view.cleanup_mode.as_deref(), Some("delete"));
+        assert!(list_tasks(&engine.db)
+            .unwrap()
+            .iter()
+            .any(|v| v.task_id == task_id));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// archive 错误任务不得走 pull 的重试入口，且任务行不得被误删
+    #[test]
+    fn archive_retry_is_rejected_and_row_kept() {
+        let (base, _pool, engine, _task_id) = setup("archive_retry");
+        let task_id = engine
+            .db
+            .with(|conn| {
+                conn.execute(
+                    "INSERT INTO transfer_tasks(repository_id, game_id, version_id, repo_no, source_rel,
+                        dest_rel, total_bytes, total_files, concurrency, direction, stage, status,
+                        error_message, created_at, updated_at, target_repository_id, cleanup_mode)
+                     VALUES(1,1,NULL,'R01','G001','G001',100,2,1,'archive','verifying','error',
+                        '校验失败','x','x',1,'delete')",
+                    [],
+                )?;
+                Ok(conn.last_insert_rowid())
+            })
+            .unwrap();
+        let err = retry_task(&engine, task_id).unwrap_err();
+        assert!(matches!(err, AppError::InvalidInput(_)), "实际: {err}");
+        let row = load_task(&engine.db, task_id).unwrap().expect("任务行不得被删除");
+        assert_eq!(row.status, "error");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

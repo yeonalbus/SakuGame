@@ -32,6 +32,18 @@ use crate::models::{
 /// 启动项候选扩展名（0.3.0 写死在代码里，不进设置页）
 pub const LAUNCH_EXTS: [&str; 3] = ["exe", "bat", "cmd"];
 
+/// v0.8.0：入库 / 回写临时目录前缀。
+/// 扫描器硬编码忽略（大小写不敏感），不依赖用户可编辑的 `root_excluded_dirs`，
+/// 确保掉线 / 断电后残留在仓库根或游戏目录下的临时目录永远不会被误扫入库。
+pub const ARCHIVE_STAGING_PREFIX: &str = ".SakuMoving_";
+
+const ARCHIVE_STAGING_PREFIX_LOWER: &str = ".sakumoving_";
+
+/// 名称是否以入库临时目录前缀开头（大小写不敏感）
+pub fn is_archive_staging_dir(name: &str) -> bool {
+    name.to_ascii_lowercase().starts_with(ARCHIVE_STAGING_PREFIX_LOWER)
+}
+
 #[derive(Debug, Clone)]
 pub struct ScanConfig {
     /// 压缩文件白名单（Q-I：不含 bin/cue；.bin 实测为数据文件）
@@ -328,8 +340,11 @@ pub fn scan_repository(
         }
 
         if de.is_dir {
-            // 不跟随符号链接 / junction；系统目录排除
-            if !de.reparse && !config.is_root_excluded(&de.name) {
+            // 不跟随符号链接 / junction；系统目录排除；入库临时目录永久硬编码忽略
+            if !de.reparse
+                && !config.is_root_excluded(&de.name)
+                && !is_archive_staging_dir(&de.name)
+            {
                 let game = classify_game(&de.path, &de.name, config, &mut report.warnings);
                 report.games.push(game);
             }
@@ -416,7 +431,9 @@ fn classify_game(
         };
 
         // 截断可见性：子目录里还藏着 exe / 压缩包 → 计一条 warning（判定结果不变）
-        for sub in entries.iter().filter(|e| e.is_dir && !e.reparse) {
+        for sub in entries.iter().filter(|e| {
+            e.is_dir && !e.reparse && !is_archive_staging_dir(&e.name)
+        }) {
             let sub_rel = format!("{}/{}", rel, sub.name);
             if dir_has_content(&sub.path, &sub_rel, config) {
                 warnings.truncated_with_version_dirs += 1;
@@ -436,7 +453,9 @@ fn classify_game(
 
     // ---- 标准型：逐个直接子目录判定是否为版本（不递归） ----
     let mut versions = Vec::new();
-    for sub in entries.iter().filter(|e| e.is_dir && !e.reparse) {
+    for sub in entries.iter().filter(|e| {
+        e.is_dir && !e.reparse && !is_archive_staging_dir(&e.name)
+    }) {
         let sub_rel = format!("{}/{}", rel, sub.name);
         // v2.1 增量跳过：DB 已有该版本，且锚点 version_uuid 一致 → 只占位，不重扫客观字段
         if let Some(uuid) = config.known_anchors.get(&sub_rel) {
@@ -869,6 +888,45 @@ mod tests {
         let report = scan(&root);
         assert_eq!(report.games.len(), 1, "只有 G001 应建档");
         assert_eq!(report.games[0].display_name, "G001");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    // ---- v0.8.0：入库临时目录硬编码忽略（不依赖 root_excluded_dirs）----
+    #[test]
+    fn archive_staging_dirs_are_ignored_even_with_empty_exclusions() {
+        let root = tmp_root("staging");
+        // 仓库根下的临时目录（含大小写变体）即便有可执行文件也不得建档
+        for name in [".SakuMoving_1_Game1", ".sakumoving_2_Game2"] {
+            let d = root.join(name);
+            fs::create_dir_all(&d).unwrap();
+            write(&d, "game.exe");
+        }
+        // 正常游戏：标准型版本目录下混入 .SakuMoving_ 子目录 → 不得作为版本
+        let g = root.join("G001");
+        let v = g.join("Ver1");
+        fs::create_dir_all(v.join(".SakuMoving_9_tmp")).unwrap();
+        write(&v, "game.exe");
+        write(&v.join(".SakuMoving_9_tmp"), "junk.exe");
+
+        let mut cfg = ScanConfig::default();
+        cfg.root_excluded_dirs.clear();
+        let ctl = ScanControl::new();
+        let report = scan_repository(&root, &cfg, &ctl, 0, |_| {}).report;
+        assert_eq!(
+            report.games.len(),
+            1,
+            "临时目录不得建档: {:?}",
+            report.games.iter().map(|g| &g.display_name).collect::<Vec<_>>()
+        );
+        let game = &report.games[0];
+        assert_eq!(game.display_name, "G001");
+        assert_eq!(
+            game.versions.len(),
+            1,
+            "临时子目录不得成为版本: {:?}",
+            game.versions.iter().map(|v| &v.version_label).collect::<Vec<_>>()
+        );
+        assert_eq!(game.versions[0].version_label, "Ver1");
         let _ = fs::remove_dir_all(&root);
     }
 

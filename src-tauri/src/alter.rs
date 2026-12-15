@@ -1,7 +1,7 @@
 //! 变更组：注入 / 检测 / 存储（含 `.waiting` 回写包与崩溃恢复）。
 //! 依据：DSPlans/Specs/MVPv2.1技术规格.md §6 / §7 / §8
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, OptionalExtension};
@@ -11,6 +11,7 @@ use crate::anchor::{self, ALTER_DIR, BG_DIR, UD_DIR};
 use crate::cache::{self, join_rel};
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
+use crate::hdd_writer;
 use crate::models::{
     AlterRef, AlterSummary, CandidateFile, ManifestFile, TransferProgressEvent, TransferStatus,
     WritebackCandidates, WritebackManifest,
@@ -51,6 +52,10 @@ pub fn scan_files(root: &Path, exclude_top: Option<&str>) -> AppResult<Vec<Scann
         };
         for entry in rd.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
+            // v0.8.0：入库 / 回写临时目录（.SakuMoving_*）永不进入基线与变更检测
+            if name.to_ascii_lowercase().starts_with(".sakumoving_") {
+                continue;
+            }
             if rel.is_empty() {
                 if let Some(ex) = exclude_top {
                     if name.eq_ignore_ascii_case(ex) {
@@ -766,7 +771,27 @@ pub fn run_writeback(app: Option<&AppHandle>, db: &Db, task_id: i64) -> AppResul
     write_manifest(&wdir, &final_manifest)?;
     set_package_stage(db, task_id, "extracted")?;
 
-    // ---- ② 从缓存池移除游戏副本 ----
+    // ---- ② 写回 HDD SakuAlter：合并既有内容 → 全量 Blake3 校验 → 整体原子换入 ----
+    // 校验通过前绝不清理缓存池副本；校验失败也不触碰原 SakuAlter
+    set_stage(app, db, task_id, "store")?;
+    if let Err(e) = apply_manifest(db, &final_manifest) {
+        if let AppError::VerifyMismatch { failed_files } = &e {
+            let failed_json = serde_json::to_string(failed_files).unwrap_or_default();
+            let _ = db.with(|conn| {
+                conn.execute(
+                    "UPDATE transfer_tasks SET status='error', error_message=?1,
+                        failed_files=?2, updated_at=?3 WHERE id=?4",
+                    params![e.to_string(), failed_json, Db::now(), task_id],
+                )?;
+                Ok(())
+            });
+            crate::transfer::emit_task_state(app, db, task_id);
+            return Ok(());
+        }
+        return Err(e);
+    }
+
+    // ---- ③ 落位成功后再清理缓存池副本与记账 ----
     set_stage(app, db, task_id, "clean")?;
     let dest_rel = dest_rel_of(db, version_id)?;
     let pool_version_root = join_rel(&pool, &dest_rel);
@@ -777,10 +802,6 @@ pub fn run_writeback(app: Option<&AppHandle>, db: &Db, task_id: i64) -> AppResul
         conn.execute("DELETE FROM cache_entries WHERE version_id=?1", params![version_id])?;
         Ok(())
     })?;
-
-    // ---- ③ 写回 HDD SakuAlter ----
-    set_stage(app, db, task_id, "store")?;
-    apply_manifest(db, &final_manifest)?;
 
     // 收尾：删包 + 任务完成
     let _ = std::fs::remove_dir_all(extend_path(&wdir));
@@ -802,7 +823,12 @@ fn manifest_total(m: &WritebackManifest) -> i64 {
     m.files.iter().map(|f| f.size_bytes).sum()
 }
 
-/// 把回写包内容写回仓库层的 SakuAlter（BG/UD），并更新 alter_files 的 hash
+/// v0.8.0：把回写包内容写回仓库层的 `SakuAlter`（BG/UD）。
+///
+/// 流程：复制既有 `SakuAlter` 到同盘临时区 → 覆写本次变更 → 全量 Blake3 回读校验 →
+/// 整体原子换入 → 更新 `alter_files` / 锚点 / `last_known_path`。
+/// 校验失败返回 `VerifyMismatch`，原 `SakuAlter` 与缓存池副本均不被破坏；
+/// 缓存池清理由调用方在本函数成功之后执行。
 pub fn apply_manifest(db: &Db, manifest: &WritebackManifest) -> AppResult<()> {
     let repo_root = crate::transfer::resolve_repo_root(db, manifest.repository_id)?;
     let version_root = join_rel(&repo_root, &manifest.version_rel);
@@ -812,17 +838,163 @@ pub fn apply_manifest(db: &Db, manifest: &WritebackManifest) -> AppResult<()> {
             version_root.display()
         )));
     }
-    let alter = anchor::alter_dir(&version_root);
     let staged_root = manifest_staged_root(db, manifest.task_id)?;
 
+    let (tmp, entries) = match build_merged_alter_temp(manifest.task_id, &version_root, &staged_root)
+    {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(extend_path(&alter_tmp_path(
+                &version_root,
+                manifest.task_id,
+            )));
+            return Err(e);
+        }
+    };
+    let files: Vec<hdd_writer::CopiedFile> = entries.into_values().collect();
+    if let Err(e) = hdd_writer::verify_tree_full(&tmp, &files, None) {
+        let _ = std::fs::remove_dir_all(extend_path(&tmp));
+        return Err(e);
+    }
+
+    swap_alter_temp(&version_root, manifest.task_id, &tmp)?;
+    record_applied_manifest(db, manifest, &version_root)?;
+    Ok(())
+}
+
+fn alter_tmp_path(version_root: &Path, task_id: i64) -> PathBuf {
+    version_root.join(format!(
+        "{}SakuAlter_tmp_{task_id}",
+        crate::scanner::ARCHIVE_STAGING_PREFIX
+    ))
+}
+
+fn alter_bak_path(version_root: &Path, task_id: i64) -> PathBuf {
+    version_root.join(format!(
+        "{}SakuAlter_bak_{task_id}",
+        crate::scanner::ARCHIVE_STAGING_PREFIX
+    ))
+}
+
+/// 收尾上次中断的临时 / 备份目录：
+/// - 旧 `SakuAlter` 已挪走、新目录尚未换入 → 先恢复旧目录；
+/// - 残留临时目录 / 备份目录清理掉。
+fn recover_alter_swap(version_root: &Path, task_id: i64) -> AppResult<()> {
+    let alter = anchor::alter_dir(version_root);
+    let tmp = alter_tmp_path(version_root, task_id);
+    let bak = alter_bak_path(version_root, task_id);
+    if !extend_path(&alter).exists() && extend_path(&bak).is_dir() {
+        std::fs::rename(extend_path(&bak), extend_path(&alter))?;
+    }
+    if extend_path(&tmp).exists() {
+        let _ = std::fs::remove_dir_all(extend_path(&tmp));
+    }
+    if extend_path(&bak).exists() {
+        let _ = std::fs::remove_dir_all(extend_path(&bak));
+    }
+    Ok(())
+}
+
+/// 构建「既有 SakuAlter + 本次变更」的临时合并树，返回 (临时目录, 全量清单)。
+fn build_merged_alter_temp(
+    task_id: i64,
+    version_root: &Path,
+    staged_root: &Path,
+) -> AppResult<(PathBuf, BTreeMap<String, hdd_writer::CopiedFile>)> {
+    recover_alter_swap(version_root, task_id)?;
+    let alter = anchor::alter_dir(version_root);
+    let tmp = alter_tmp_path(version_root, task_id);
+    let mut opts = hdd_writer::WriteOptions::default();
+    opts.overwrite = true;
+    let mut noop = |_p: hdd_writer::WriteProgress| {};
+
+    if extend_path(&alter).is_dir() {
+        // 1) 复制既有 SakuAlter：未勾选 / 未变更的既有文件原样保留
+        let outcome = hdd_writer::copy_tree_serial(&alter, &tmp, &opts, &mut noop, None, None)?;
+        if !outcome.is_completed() {
+            return Err(AppError::Internal("复制 SakuAlter 到临时区被中断".into()));
+        }
+        let mut entries = BTreeMap::new();
+        for f in outcome.files() {
+            entries.insert(f.rel_path.clone(), f);
+        }
+        return overlay_staged_alter(entries, &tmp, staged_root, &opts, &mut noop);
+    }
+
+    // 2) 原 SakuAlter 不存在：仅由本次变更建临时区
+    std::fs::create_dir_all(extend_path(&tmp))?;
+    overlay_staged_alter(BTreeMap::new(), &tmp, staged_root, &opts, &mut noop)
+}
+
+fn overlay_staged_alter(
+    mut entries: BTreeMap<String, hdd_writer::CopiedFile>,
+    tmp: &Path,
+    staged_root: &Path,
+    opts: &hdd_writer::WriteOptions,
+    progress: &mut dyn FnMut(hdd_writer::WriteProgress),
+) -> AppResult<(PathBuf, BTreeMap<String, hdd_writer::CopiedFile>)> {
+    for scope in ["bg", "ud"] {
+        let src_scope = staged_root.join(scope);
+        if !extend_path(&src_scope).is_dir() {
+            continue;
+        }
+        let dst_name = if scope == "bg" { BG_DIR } else { UD_DIR };
+        let dst_scope = tmp.join(dst_name);
+        let outcome =
+            hdd_writer::copy_tree_serial(&src_scope, &dst_scope, opts, progress, None, None)?;
+        if !outcome.is_completed() {
+            return Err(AppError::Internal("覆写临时 SakuAlter 被中断".into()));
+        }
+        for f in outcome.files() {
+            let rel = format!("{dst_name}/{}", f.rel_path);
+            entries.insert(
+                rel.clone(),
+                hdd_writer::CopiedFile {
+                    rel_path: rel,
+                    size_bytes: f.size_bytes,
+                    src_hash: f.src_hash,
+                },
+            );
+        }
+    }
+    Ok((tmp.to_path_buf(), entries))
+}
+
+/// 整体原子换入临时 SakuAlter；失败时回滚旧目录（旧目录先挪为备份）。
+fn swap_alter_temp(version_root: &Path, task_id: i64, tmp: &Path) -> AppResult<()> {
+    let alter = anchor::alter_dir(version_root);
+    let bak = alter_bak_path(version_root, task_id);
+    if extend_path(&bak).exists() {
+        let _ = std::fs::remove_dir_all(extend_path(&bak));
+    }
+    let had_alter = extend_path(&alter).exists();
+    if had_alter {
+        std::fs::rename(extend_path(&alter), extend_path(&bak))?;
+    }
+    match std::fs::rename(extend_path(tmp), extend_path(&alter)) {
+        Ok(()) => {
+            if had_alter {
+                let _ = std::fs::remove_dir_all(extend_path(&bak));
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if had_alter {
+                let _ = std::fs::rename(extend_path(&bak), extend_path(&alter));
+            }
+            let _ = std::fs::remove_dir_all(extend_path(tmp));
+            Err(AppError::Io(e))
+        }
+    }
+}
+
+/// 落位成功后更新 alter_files 与锚点 / last_known_path
+fn record_applied_manifest(
+    db: &Db,
+    manifest: &WritebackManifest,
+    version_root: &Path,
+) -> AppResult<()> {
     for f in &manifest.files {
-        let src = staged_root.join(&f.scope).join(rel_to_path(&f.rel_path));
-        let dst = if f.scope == "bg" {
-            join_rel(&alter.join(BG_DIR), &f.rel_path)
-        } else {
-            join_rel(&alter.join(UD_DIR), &f.rel_path)
-        };
-        copy_one(&src, &dst)?;
         upsert_alter_file(db, manifest.version_id, &f.scope, &f.rel_path, f.size_bytes, &f.hash)?;
     }
 
@@ -836,7 +1008,7 @@ pub fn apply_manifest(db: &Db, manifest: &WritebackManifest) -> AppResult<()> {
         )?)
     })?;
     if let (Some(gu), Some(vu)) = (game_uuid, version_uuid) {
-        let sync = anchor::ensure_anchor(&version_root, &gu, &vu)?;
+        let sync = anchor::ensure_anchor(version_root, &gu, &vu)?;
         if sync.state != "skipped" {
             db.with(|conn| {
                 conn.execute(
@@ -1377,5 +1549,297 @@ mod tests {
         assert_eq!(bg, 1);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ---- v0.8.0：writeback 串行写入 + 全量校验 + 原子换入 ----
+
+    /// 建一个最小回写场景：HDD 仓库版本目录 + 缓存池副本 + 任务 + 已确认清单
+    fn seed_writeback_task(tag: &str) -> (Db, PathBuf, i64, PathBuf, PathBuf) {
+        let (db, base) = seed_db(tag);
+        let repo = base.join("repo");
+        let vroot_repo = repo.join("G").join("Ver");
+        let pool_vroot = base.join("pool").join("R01").join("G").join("Ver");
+        std::fs::create_dir_all(vroot_repo.join(ALTER_DIR).join(BG_DIR)).unwrap();
+        std::fs::create_dir_all(vroot_repo.join(ALTER_DIR).join(UD_DIR)).unwrap();
+        std::fs::write(
+            vroot_repo.join(ALTER_DIR).join(BG_DIR).join("untouched.dat"),
+            b"KEEP",
+        )
+        .unwrap();
+        std::fs::write(
+            vroot_repo.join(ALTER_DIR).join(BG_DIR).join("save.dat"),
+            b"OLDSAVE",
+        )
+        .unwrap();
+        std::fs::write(
+            vroot_repo.join(ALTER_DIR).join(UD_DIR).join("old.txt"),
+            b"OLDUD",
+        )
+        .unwrap();
+        std::fs::create_dir_all(&pool_vroot).unwrap();
+        std::fs::write(pool_vroot.join("save.dat"), b"NEWSAVE").unwrap();
+        std::fs::write(pool_vroot.join("new.dat"), b"NEWFILE").unwrap();
+
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO repository_locators(repository_id,kind,path_template) VALUES(1,'drive',?1)",
+                params![repo.to_string_lossy().to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let task_id = db
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO transfer_tasks(repository_id,game_id,version_id,repo_no,source_rel,
+                        dest_rel,total_bytes,total_files,written_bytes,written_files,concurrency,
+                        direction,stage,status,created_at,updated_at)
+                     VALUES(1,1,1,'R01','G/Ver','R01/G/Ver',0,0,0,0,4,'writeback','extract','running','x','x')",
+                    [],
+                )?;
+                Ok(c.last_insert_rowid())
+            })
+            .unwrap();
+        let manifest = crate::models::WritebackManifest {
+            schema: MANIFEST_SCHEMA,
+            task_id,
+            version_id: 1,
+            repository_id: 1,
+            game_rel: "G".into(),
+            version_rel: "G/Ver".into(),
+            user_path: None,
+            created_at: "x".into(),
+            files: vec![
+                crate::models::ManifestFile {
+                    scope: "bg".into(),
+                    rel_path: "save.dat".into(),
+                    hash: String::new(),
+                    size_bytes: 0,
+                },
+                crate::models::ManifestFile {
+                    scope: "bg".into(),
+                    rel_path: "new.dat".into(),
+                    hash: String::new(),
+                    size_bytes: 0,
+                },
+            ],
+        };
+        let json = serde_json::to_string(&manifest).unwrap();
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO writeback_packages(task_id,version_id,stage,manifest,created_at,updated_at)
+                 VALUES(?1,1,'confirmed',?2,'x','x')",
+                params![task_id, json],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        (db, base, task_id, vroot_repo, pool_vroot)
+    }
+
+    /// 回写成功：既有未选文件保留、本次变更覆写、校验通过后原子换入、最后才清缓存池
+    #[test]
+    fn run_writeback_merges_existing_alter_with_verified_pipeline() {
+        let (db, base, task_id, vroot_repo, pool_vroot) = seed_writeback_task("wb_ok");
+        run_writeback(None, &db, task_id).unwrap();
+
+        let alter = anchor::alter_dir(&vroot_repo);
+        assert_eq!(
+            std::fs::read(alter.join(BG_DIR).join("save.dat")).unwrap(),
+            b"NEWSAVE",
+            "本次变更文件应被覆写"
+        );
+        assert_eq!(
+            std::fs::read(alter.join(BG_DIR).join("new.dat")).unwrap(),
+            b"NEWFILE",
+            "新增变更文件应落位"
+        );
+        assert_eq!(
+            std::fs::read(alter.join(BG_DIR).join("untouched.dat")).unwrap(),
+            b"KEEP",
+            "未勾选 / 未变更的既有 SakuAlter 文件必须保留"
+        );
+        assert_eq!(
+            std::fs::read(alter.join(UD_DIR).join("old.txt")).unwrap(),
+            b"OLDUD",
+            "既有 UD 文件必须保留"
+        );
+        assert!(
+            !std::fs::read_dir(&vroot_repo)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with(".SakuMoving_")),
+            "换入后不得残留临时 / 备份目录"
+        );
+        assert!(!pool_vroot.exists(), "成功后缓存池副本应被清理");
+        let (status, store_status, cache_count, pkg_count): (String, i64, i64, i64) = db
+            .with(|c| {
+                Ok((
+                    c.query_row(
+                        "SELECT status FROM transfer_tasks WHERE id=?1",
+                        params![task_id],
+                        |r| r.get(0),
+                    )?,
+                    c.query_row("SELECT COUNT(*) FROM alter_files WHERE version_id=1", [], |r| r.get(0))?,
+                    c.query_row("SELECT COUNT(*) FROM cache_entries WHERE version_id=1", [], |r| r.get(0))?,
+                    c.query_row(
+                        "SELECT COUNT(*) FROM writeback_packages WHERE task_id=?1",
+                        params![task_id],
+                        |r| r.get(0),
+                    )?,
+                ))
+            })
+            .unwrap();
+        assert_eq!(status, "done");
+        assert_eq!(store_status, 2, "两条变更文件应写入 alter_files");
+        assert_eq!(cache_count, 0, "cache_entries 应被清理");
+        assert_eq!(pkg_count, 0, "writeback_packages 应被清理");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 临时区校验失败：原 SakuAlter 与缓存池副本保持不动
+    #[test]
+    fn verify_failure_leaves_original_alter_untouched() {
+        let (_db, base, task_id, vroot_repo, pool_vroot) = seed_writeback_task("wb_fail");
+        let staged = base
+            .join("pool")
+            .join(WAITING_DIR)
+            .join(task_id.to_string())
+            .join("staged");
+        std::fs::create_dir_all(staged.join("bg")).unwrap();
+        std::fs::write(staged.join("bg").join("save.dat"), b"NEWSAVE").unwrap();
+
+        let (tmp, entries) = build_merged_alter_temp(task_id, &vroot_repo, &staged).unwrap();
+        // 模拟临时区文件损坏 → 全量校验必败
+        std::fs::write(tmp.join(BG_DIR).join("save.dat"), b"BROKEN").unwrap();
+        let files: Vec<crate::hdd_writer::CopiedFile> = entries.into_values().collect();
+        let err = crate::hdd_writer::verify_tree_full(&tmp, &files, None).unwrap_err();
+        let failed = match err {
+            AppError::VerifyMismatch { failed_files } => failed_files,
+            other => panic!("应返回 VerifyMismatch，实际: {other:?}"),
+        };
+        assert_eq!(failed, vec!["BG/save.dat".to_string()]);
+
+        // 未执行换入：原 SakuAlter 与缓存池副本保持原样
+        let alter = anchor::alter_dir(&vroot_repo);
+        assert_eq!(
+            std::fs::read(alter.join(BG_DIR).join("save.dat")).unwrap(),
+            b"OLDSAVE"
+        );
+        assert_eq!(
+            std::fs::read(alter.join(BG_DIR).join("untouched.dat")).unwrap(),
+            b"KEEP"
+        );
+        assert_eq!(
+            std::fs::read(alter.join(UD_DIR).join("old.txt")).unwrap(),
+            b"OLDUD"
+        );
+        assert_eq!(
+            std::fs::read(pool_vroot.join("save.dat")).unwrap(),
+            b"NEWSAVE"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 崩溃恢复：`.waiting` 包经「合并 → 校验 → 原子换入」后完成，且最后才清缓存池
+    #[test]
+    fn recover_on_startup_verifies_before_replacing_alter() {
+        let (db, base, task_id, vroot_repo, pool_vroot) = seed_writeback_task("wb_recover");
+        let pool = base.join("pool");
+        let wdir = waiting_dir(&pool, task_id);
+        let staged = wdir.join("staged");
+        std::fs::create_dir_all(staged.join("bg")).unwrap();
+        std::fs::write(staged.join("bg").join("save.dat"), b"NEW4").unwrap();
+        std::fs::write(staged.join("bg").join("new4.dat"), b"N4").unwrap();
+        let manifest = crate::models::WritebackManifest {
+            schema: MANIFEST_SCHEMA,
+            task_id,
+            version_id: 1,
+            repository_id: 1,
+            game_rel: "G".into(),
+            version_rel: "G/Ver".into(),
+            user_path: None,
+            created_at: "x".into(),
+            files: vec![
+                crate::models::ManifestFile {
+                    scope: "bg".into(),
+                    rel_path: "save.dat".into(),
+                    hash: String::new(),
+                    size_bytes: 0,
+                },
+                crate::models::ManifestFile {
+                    scope: "bg".into(),
+                    rel_path: "new4.dat".into(),
+                    hash: String::new(),
+                    size_bytes: 0,
+                },
+            ],
+        };
+        write_manifest(&wdir, &manifest).unwrap();
+
+        let recovered = recover_on_startup(&db, &pool).unwrap();
+        assert_eq!(recovered, 1, "应恢复并完成回写包");
+        let alter = anchor::alter_dir(&vroot_repo);
+        assert_eq!(
+            std::fs::read(alter.join(BG_DIR).join("save.dat")).unwrap(),
+            b"NEW4"
+        );
+        assert!(alter.join(BG_DIR).join("new4.dat").exists());
+        assert_eq!(
+            std::fs::read(alter.join(BG_DIR).join("untouched.dat")).unwrap(),
+            b"KEEP",
+            "既有未变更文件必须保留"
+        );
+        assert!(!pool_vroot.exists(), "恢复成功后才清缓存池副本");
+        let (status, cache_n): (String, i64) = db
+            .with(|c| {
+                Ok((
+                    c.query_row(
+                        "SELECT status FROM transfer_tasks WHERE id=?1",
+                        params![task_id],
+                        |r| r.get(0),
+                    )?,
+                    c.query_row("SELECT COUNT(*) FROM cache_entries WHERE version_id=1", [], |r| r.get(0))?,
+                ))
+            })
+            .unwrap();
+        assert_eq!(status, "done");
+        assert_eq!(cache_n, 0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 上次换入中断（旧 SakuAlter 已挪为备份、新目录未就位）→ 恢复旧目录并清掉临时目录
+    #[test]
+    fn recover_alter_swap_restores_backup_when_alter_missing() {
+        let dir = temp_dir("swap_recover");
+        let vroot = dir.join("Ver");
+        std::fs::create_dir_all(&vroot).unwrap();
+        let bak = alter_bak_path(&vroot, 5);
+        std::fs::create_dir_all(bak.join(BG_DIR)).unwrap();
+        std::fs::write(bak.join(BG_DIR).join("keep.dat"), b"KEEP").unwrap();
+        let tmp = alter_tmp_path(&vroot, 5);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        recover_alter_swap(&vroot, 5).unwrap();
+        assert!(!bak.exists() && !tmp.exists(), "备份与临时目录应被清理");
+        assert_eq!(
+            std::fs::read(anchor::alter_dir(&vroot).join(BG_DIR).join("keep.dat")).unwrap(),
+            b"KEEP",
+            "旧 SakuAlter 必须恢复"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_files_skips_staging_dirs() {
+        let dir = temp_dir("scan_staging");
+        std::fs::create_dir_all(dir.join(".SakuMoving_x")).unwrap();
+        std::fs::write(dir.join("a.dat"), b"1").unwrap();
+        std::fs::write(dir.join(".SakuMoving_x").join("junk.dat"), b"2").unwrap();
+        let files = scan_files(&dir, None).unwrap();
+        assert_eq!(files.len(), 1, "临时目录内容不得进入扫描清单");
+        assert_eq!(files[0].rel_path, "a.dat");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

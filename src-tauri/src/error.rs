@@ -100,6 +100,10 @@ pub enum AppError {
     #[error("找不到该版本的可达路径（version_uuid={0}），请重新扫描仓库")]
     AnchorUnresolved(String),
 
+    /// v0.8.0：写盘后全量 Blake3 回读校验发现不一致（或缺失）的文件清单
+    #[error("回读校验失败：存在与源内容不一致的文件")]
+    VerifyMismatch { failed_files: Vec<String> },
+
     // ---- v0.3.0：在线元数据 / 网络 ----
     #[error("网络请求失败: {0}")]
     Network(String),
@@ -147,6 +151,7 @@ impl Serialize for AppError {
             AppError::WritebackNotConfirmable(_) => "writeback_not_confirmable",
             AppError::UserPathInvalid(_) => "user_path_invalid",
             AppError::AnchorUnresolved(_) => "anchor_unresolved",
+            AppError::VerifyMismatch { .. } => "verify_mismatch",
             AppError::Network(_) => "network",
             AppError::Internal(_) => "internal",
         };
