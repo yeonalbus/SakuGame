@@ -1172,3 +1172,66 @@ pub struct AppUpdateInfo {
     #[serde(default)]
     pub published_at: Option<String>,
 }
+
+// ---------------------------------------------------------------------------
+// v0.9.0：缓存不足智能淘汰推荐
+// ---------------------------------------------------------------------------
+
+/// 人话理由胶囊
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvictionReasonChip {
+    pub label: String,
+    /// 语气：`pos` 保留理由 / `neg` 淘汰倾向 / `keep` 近期保护
+    pub tone: String,
+}
+
+/// 缓存池中的单个淘汰候选（合为当前缓存池 100% 全集）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvictionCandidate {
+    pub version_id: i64,
+    pub game_id: i64,
+    pub game_name: String,
+    pub version_label: String,
+    pub cover_path: Option<String>,
+    pub size_bytes: i64,
+    /// 算法 0-1 背包默认勾选
+    pub recommended: bool,
+    /// 最近 7 天内玩过（右栏「近期保护期」）
+    pub in_protect_period: bool,
+    /// 运行中 / 有活跃任务时不可选
+    pub busy_reason: Option<String>,
+    pub retention_score: f64,
+    /// 人话理由胶囊（2~3 条；busy 条目为 1 条不可移出说明）
+    pub reasons: Vec<EvictionReasonChip>,
+    /// 5 维连续保留特征（保护期标志由 `in_protect_period` 独立承载，不进权重）
+    pub features: [f64; 5],
+}
+
+/// 淘汰推荐计划
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvictionPlanResult {
+    pub target_game_name: String,
+    pub target_version_label: String,
+    pub need_bytes: i64,
+    pub avail_bytes: i64,
+    pub gap_bytes: i64,
+    /// 缓存池逻辑配额
+    pub cache_cap_bytes: i64,
+    /// 缓存池所在卷剩余空间
+    pub disk_free_bytes: i64,
+    /// 是否触发保护期降级补选
+    pub protect_fallback_used: bool,
+    /// 全清可移出缓存仍不足缺口
+    pub need_expand: bool,
+    /// 当前缓存池 100% 全集（左栏 + 右栏）
+    pub candidates: Vec<EvictionCandidate>,
+}
+
+/// 用户确认移出时上报的 Pairwise 反馈
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvictionFeedbackPayload {
+    pub recommended_ids: Vec<i64>,
+    pub selected_ids: Vec<i64>,
+    /// (version_id, 5 维特征)
+    pub candidate_features: Vec<(i64, Vec<f64>)>,
+}

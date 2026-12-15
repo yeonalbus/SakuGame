@@ -4,11 +4,15 @@
 //! `YeonPlans/版本规划/0.9.0/0.9.0智能推荐与缓存淘汰算法设计_gemini.md` 第二章。
 //! Phase 2 / 3 的淘汰推荐与抽卡推荐引擎将在此基础上扩展。
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use rusqlite::Connection;
+use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::db::Db;
 use crate::error::AppResult;
+use crate::models::{
+    EvictionCandidate, EvictionFeedbackPayload, EvictionPlanResult, EvictionReasonChip,
+};
 
 // ---------------------------------------------------------------------------
 // 已拍板默认超参数（v0.9.0 定稿，代码常量与施工方案「已拍板口径」同步）
@@ -372,6 +376,846 @@ fn has_notes(json: &str) -> bool {
     )
 }
 
+// ---------------------------------------------------------------------------
+// v0.9.0 Phase 2：缓存池智能淘汰推荐（特征 + 在线权重自学习 + 0-1 背包）
+// ---------------------------------------------------------------------------
+
+/// 当前 Unix 秒时间戳
+pub fn now_ts() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// 构建淘汰推荐计划的输入（容量口径由命令层按 `cache::usage_with` 统一算好）
+pub struct EvictionPlanInput<'a> {
+    pub target_game_name: &'a str,
+    pub target_version_label: &'a str,
+    pub need_bytes: i64,
+    /// 与 `cache::pool_capacity_reason` 拦截口径一致：min(quota - used, available_bytes)
+    pub avail_bytes: i64,
+    pub cache_cap_bytes: i64,
+    pub disk_free_bytes: i64,
+    pub now_ts: i64,
+    /// 返回 busy 原因（运行中 / 有活跃任务）；None = 可移出
+    pub busy_reason: &'a dyn Fn(i64) -> Option<String>,
+}
+
+/// 读取 `eviction` 保留价值权重；缺失或非法时回退先验。
+pub fn load_eviction_weights(conn: &Connection) -> AppResult<[f64; 5]> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT weights_json FROM algo_weights WHERE model_key='eviction'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw
+        .as_deref()
+        .and_then(parse_weights)
+        .unwrap_or(EVICTION_PRIOR_WEIGHTS))
+}
+
+fn parse_weights(raw: &str) -> Option<[f64; 5]> {
+    let v: Vec<f64> = serde_json::from_str(raw).ok()?;
+    if v.len() != 5 || v.iter().any(|x| !x.is_finite() || *x < 0.0) {
+        return None;
+    }
+    if v.iter().sum::<f64>() <= 0.0 {
+        return None;
+    }
+    Some([v[0], v[1], v[2], v[3], v[4]])
+}
+
+/// 权重裁剪到 `[0.05, 0.60]` 后归一化（和为 1）
+fn clip_normalize_weights(w: &mut [f64; 5]) {
+    for x in w.iter_mut() {
+        if !x.is_finite() {
+            *x = 0.0;
+        }
+        *x = x.clamp(EVICTION_WEIGHT_MIN, EVICTION_WEIGHT_MAX);
+    }
+    let sum: f64 = w.iter().sum();
+    if sum > 0.0 {
+        for x in w.iter_mut() {
+            *x /= sum;
+        }
+    } else {
+        *w = EVICTION_PRIOR_WEIGHTS;
+    }
+}
+
+fn rfc3339_from_ts(ts: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0)
+        .map(|d| d.to_rfc3339())
+        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339())
+}
+
+fn save_eviction_weights(conn: &Connection, w: &[f64; 5], now_ts: i64) -> AppResult<()> {
+    let json = serde_json::to_string(w).unwrap_or_else(|_| "[]".to_string());
+    conn.execute(
+        "INSERT OR REPLACE INTO algo_weights(model_key, weights_json, updated_at)
+         VALUES('eviction', ?1, ?2)",
+        params![json, rfc3339_from_ts(now_ts)],
+    )?;
+    Ok(())
+}
+
+/// 把 5 维特征载荷校验并夹到 [0, 1]
+fn parse_feature_vec(v: &[f64]) -> Option<[f64; 5]> {
+    if v.len() != 5 || v.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
+    Some([
+        v[0].clamp(0.0, 1.0),
+        v[1].clamp(0.0, 1.0),
+        v[2].clamp(0.0, 1.0),
+        v[3].clamp(0.0, 1.0),
+        v[4].clamp(0.0, 1.0),
+    ])
+}
+
+/// BPR-Logistic 单对样本更新：`i ≻ j`（i 更值得保留）
+fn pairwise_update(weights: &mut [f64; 5], x_i: &[f64; 5], x_j: &[f64; 5]) {
+    let mut w = *weights;
+    let mut diff = 0.0;
+    for k in 0..5 {
+        diff += w[k] * (x_i[k] - x_j[k]);
+    }
+    let p = sigmoid(diff);
+    let grad = 1.0 - p;
+    for k in 0..5 {
+        w[k] += EVICTION_PAIRWISE_ETA * grad * (x_i[k] - x_j[k])
+            - EVICTION_PAIRWISE_ETA * EVICTION_REG_LAMBDA * (w[k] - EVICTION_PRIOR_WEIGHTS[k]);
+    }
+    clip_normalize_weights(&mut w);
+    *weights = w;
+}
+
+/// 后悔惩罚性拉高：`w ← Normalize(w + η_regret · x · e^{-Δt/7})`
+fn regret_update(weights: &mut [f64; 5], x: &[f64; 5], days_since_evict: f64) {
+    let decay = (-days_since_evict.max(0.0) / 7.0).exp();
+    let mut w = *weights;
+    for k in 0..5 {
+        w[k] += EVICTION_REGRET_ETA * x[k] * decay;
+    }
+    clip_normalize_weights(&mut w);
+    *weights = w;
+}
+
+fn lookup_game_id(conn: &Connection, version_id: i64) -> AppResult<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT game_id FROM game_versions WHERE id=?1",
+            params![version_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+fn insert_eviction_event(
+    conn: &Connection,
+    version_id: i64,
+    game_id: i64,
+    action: &str,
+    features_json: &str,
+    created_at: &str,
+) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO eviction_events(version_id, game_id, action, features_json, created_at)
+         VALUES(?1, ?2, ?3, ?4, ?5)",
+        params![version_id, game_id, action, features_json, created_at],
+    )?;
+    Ok(())
+}
+
+/// 用户确认移出时上报 Pairwise 反馈：仅此入口做在线权重学习。
+///
+/// - `unpicked` = 推荐了但用户取消勾选（用户认为更值得保留，`i ≻ j`）
+/// - `picked` = 未被推荐但用户手动勾选（用户认为更可移出）
+/// - 事件写入：selected 中推荐命中 → `recommended_accepted`；selected 中用户自选 → `user_picked`；
+///   unpicked → `user_unpicked`（不是移出记录，后悔信号不匹配）。
+pub fn submit_eviction_feedback(
+    conn: &Connection,
+    payload: &EvictionFeedbackPayload,
+    now_ts: i64,
+) -> AppResult<[f64; 5]> {
+    let mut features: HashMap<i64, [f64; 5]> = HashMap::new();
+    for (vid, f) in &payload.candidate_features {
+        if let Some(parsed) = parse_feature_vec(f) {
+            features.insert(*vid, parsed);
+        }
+    }
+    let rec: HashSet<i64> = payload.recommended_ids.iter().copied().collect();
+    let sel: HashSet<i64> = payload.selected_ids.iter().copied().collect();
+
+    let mut unpicked: Vec<i64> = rec.difference(&sel).copied().collect();
+    let mut picked: Vec<i64> = sel.difference(&rec).copied().collect();
+    unpicked.sort_unstable();
+    picked.sort_unstable();
+
+    let mut weights = load_eviction_weights(conn)?;
+    const MAX_PAIRS: usize = 64;
+    let mut pairs = 0usize;
+    'outer: for i in &unpicked {
+        let Some(xi) = features.get(i) else { continue };
+        for j in &picked {
+            let Some(xj) = features.get(j) else { continue };
+            pairwise_update(&mut weights, xi, xj);
+            pairs += 1;
+            if pairs >= MAX_PAIRS {
+                break 'outer;
+            }
+        }
+    }
+
+    let created_at = rfc3339_from_ts(now_ts);
+    let tx = conn.unchecked_transaction()?;
+    save_eviction_weights(&tx, &weights, now_ts)?;
+
+    let mut selected: Vec<i64> = sel.iter().copied().collect();
+    selected.sort_unstable();
+    let mut events: Vec<(i64, &'static str)> = Vec::new();
+    for vid in selected {
+        let action = if rec.contains(&vid) {
+            "recommended_accepted"
+        } else {
+            "user_picked"
+        };
+        events.push((vid, action));
+    }
+    for vid in &unpicked {
+        events.push((*vid, "user_unpicked"));
+    }
+
+    for (vid, action) in events {
+        let Some(game_id) = lookup_game_id(&tx, vid)? else {
+            continue;
+        };
+        let feat = features
+            .get(&vid)
+            .and_then(|x| serde_json::to_string(x).ok())
+            .unwrap_or_else(|| "[]".to_string());
+        insert_eviction_event(&tx, vid, game_id, action, &feat, &created_at)?;
+    }
+    tx.commit()?;
+    Ok(weights)
+}
+
+/// 后悔信号（Hit-after-Evict）：移出后 14 天内又被搬回缓存池时，按移出记录特征做一次权重拉高并记 `re_cached`。
+///
+/// 只匹配 `recommended_accepted` / `user_picked`（`user_unpicked` 不是移出记录）；
+/// 同一条移出记录若已有更新的 `re_cached` 则跳过，避免重复惩罚。
+pub fn on_version_recached(db: &Db, version_id: i64, now_ts: i64) -> AppResult<()> {
+    db.with(|conn| on_version_recached_conn(conn, version_id, now_ts))
+}
+
+fn on_version_recached_conn(conn: &Connection, version_id: i64, now_ts: i64) -> AppResult<()> {
+    struct EvRow {
+        game_id: i64,
+        action: String,
+        features_json: String,
+        created_at: String,
+    }
+    let mut stmt = conn.prepare(
+        "SELECT game_id, action, features_json, created_at FROM eviction_events
+         WHERE version_id=?1 ORDER BY id DESC",
+    )?;
+    let rows: Vec<EvRow> = stmt
+        .query_map(params![version_id], |r| {
+            Ok(EvRow {
+                game_id: r.get(0)?,
+                action: r.get(1)?,
+                features_json: r.get(2)?,
+                created_at: r.get(3)?,
+            })
+        })?
+        .filter_map(|r| r.ok())
+        .collect();
+
+    let window_secs = EVICTION_REGRET_DAYS * 86_400;
+    let Some(rec_idx) = rows.iter().position(|r| {
+        matches!(r.action.as_str(), "recommended_accepted" | "user_picked")
+            && parse_ts(&r.created_at)
+                .is_some_and(|ts| now_ts - ts >= 0 && now_ts - ts <= window_secs)
+    }) else {
+        return Ok(());
+    };
+    // 该移出记录之后已经有 re_cached（行按 id 倒序，索引更小 = 更新）→ 已处理
+    if rows[..rec_idx].iter().any(|r| r.action == "re_cached") {
+        return Ok(());
+    }
+    let record = &rows[rec_idx];
+    let Some(x) = parse_feature_vec(
+        &serde_json::from_str::<Vec<f64>>(&record.features_json).unwrap_or_default(),
+    ) else {
+        return Ok(());
+    };
+    let evict_ts = parse_ts(&record.created_at).unwrap_or(now_ts);
+    let days = (now_ts - evict_ts).max(0) as f64 / 86_400.0;
+
+    let mut weights = load_eviction_weights(conn)?;
+    regret_update(&mut weights, &x, days);
+    let tx = conn.unchecked_transaction()?;
+    save_eviction_weights(&tx, &weights, now_ts)?;
+    insert_eviction_event(
+        &tx,
+        version_id,
+        record.game_id,
+        "re_cached",
+        &record.features_json,
+        &rfc3339_from_ts(now_ts),
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn median_duration(sorted: &[i64]) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let mid = sorted.len() / 2;
+    if sorted.len() % 2 == 1 {
+        sorted[mid] as f64
+    } else {
+        (sorted[mid - 1] as f64 + sorted[mid] as f64) / 2.0
+    }
+}
+
+fn format_size(bytes: i64) -> String {
+    let b = bytes.max(0) as f64;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const KIB: f64 = 1024.0;
+    if b >= GIB {
+        format!("{:.1} GB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.0} MB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.0} KB", b / KIB)
+    } else {
+        format!("{} B", bytes.max(0))
+    }
+}
+
+fn recent_play_label(days: f64) -> String {
+    if days < 1.0 {
+        "今天玩过".to_string()
+    } else if days < 2.0 {
+        "昨天玩过".to_string()
+    } else {
+        format!("{:.0} 天前玩过", days.floor())
+    }
+}
+
+/// 按特征贡献挑选 2~3 条人话理由胶囊（保护期条目固定带一条 `keep` 胶囊）
+#[allow(clippy::too_many_arguments)]
+fn build_eviction_reasons(
+    busy: Option<&str>,
+    in_protect: bool,
+    has_stats: bool,
+    delta_days: Option<f64>,
+    total_duration: i64,
+    sim: f64,
+    profile_ready: bool,
+    size_bytes: i64,
+    collected: bool,
+    notes: bool,
+    weights: &[f64; 5],
+    features: &[f64; 5],
+) -> Vec<EvictionReasonChip> {
+    if let Some(reason) = busy {
+        return vec![EvictionReasonChip {
+            label: format!("{reason}，不可移出"),
+            tone: "neg".to_string(),
+        }];
+    }
+    let mut cands: Vec<(usize, f64, EvictionReasonChip)> = Vec::new();
+    // 维度 0：近期活跃度
+    if in_protect {
+        let days = delta_days.unwrap_or(0.0);
+        cands.push((
+            0,
+            weights[0] * features[0] + 1.0,
+            EvictionReasonChip {
+                label: recent_play_label(days),
+                tone: "keep".to_string(),
+            },
+        ));
+    } else if has_stats {
+        let label = match delta_days {
+            Some(days) => format!("{} 天未玩", days.floor().max(1.0) as i64),
+            None => "最近活跃时间未知".to_string(),
+        };
+        cands.push((
+            0,
+            weights[0] * features[0],
+            EvictionReasonChip {
+                label,
+                tone: "neg".to_string(),
+            },
+        ));
+    } else {
+        cands.push((
+            0,
+            weights[0] * features[0],
+            EvictionReasonChip {
+                label: "从未玩过".to_string(),
+                tone: "neg".to_string(),
+            },
+        ));
+    }
+    // 维度 1：相对游玩投入
+    if total_duration > 0 {
+        let label = if total_duration >= 3600 {
+            format!("累计游玩 {:.1} 小时", total_duration as f64 / 3600.0)
+        } else {
+            format!("累计仅玩 {} 分钟", (total_duration / 60).max(1))
+        };
+        let tone = if total_duration >= 3600 { "pos" } else { "neg" };
+        cands.push((
+            1,
+            weights[1] * features[1],
+            EvictionReasonChip {
+                label,
+                tone: tone.to_string(),
+            },
+        ));
+    }
+    // 维度 2：画像契合度（冷启动无画像时不乱说话）
+    if profile_ready {
+        if sim >= 0.5 {
+            cands.push((
+                2,
+                weights[2] * features[2],
+                EvictionReasonChip {
+                    label: "近期兴趣匹配高".to_string(),
+                    tone: "pos".to_string(),
+                },
+            ));
+        } else if sim <= 0.15 {
+            cands.push((
+                2,
+                weights[2] * features[2],
+                EvictionReasonChip {
+                    label: "近期兴趣匹配低".to_string(),
+                    tone: "neg".to_string(),
+                },
+            ));
+        }
+    }
+    // 维度 3：占用体积
+    cands.push((
+        3,
+        weights[3] * features[3],
+        EvictionReasonChip {
+            label: format!("占用 {}", format_size(size_bytes)),
+            tone: "neg".to_string(),
+        },
+    ));
+    // 维度 4：显式偏好
+    match (collected, notes) {
+        (true, true) => cands.push((
+            4,
+            weights[4] * features[4],
+            EvictionReasonChip {
+                label: "已收藏 · 随笔".to_string(),
+                tone: "pos".to_string(),
+            },
+        )),
+        (true, false) => cands.push((
+            4,
+            weights[4] * features[4],
+            EvictionReasonChip {
+                label: "已收藏".to_string(),
+                tone: "keep".to_string(),
+            },
+        )),
+        (false, true) => cands.push((
+            4,
+            weights[4] * features[4],
+            EvictionReasonChip {
+                label: "已写随笔".to_string(),
+                tone: "pos".to_string(),
+            },
+        )),
+        (false, false) => {}
+    }
+
+    let mut chosen: Vec<(usize, f64, EvictionReasonChip)> = Vec::new();
+    let mut remaining = cands;
+    if in_protect {
+        if let Some(pos) = remaining.iter().position(|(dim, _, _)| *dim == 0) {
+            chosen.push(remaining.remove(pos));
+        }
+    }
+    remaining.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let limit = if in_protect { 2 } else { 3 };
+    chosen.extend(remaining.into_iter().take(limit));
+    chosen.sort_by_key(|(dim, _, _)| *dim);
+    chosen.into_iter().map(|(_, _, chip)| chip).collect()
+}
+
+fn ceil_units(bytes: i64) -> i64 {
+    let g = EVICTION_KNAPSACK_GRANULARITY_BYTES;
+    if bytes <= 0 {
+        0
+    } else {
+        (bytes + g - 1) / g
+    }
+}
+
+/// 覆盖型 0-1 背包：在 items 中选子集使 Σ units ≥ target，最小化 Σ value。
+/// items: `(下标, units, value)`；返回被选下标（升序）与最小总价值，无解返回 None。
+fn solve_cover_knapsack(
+    items: &[(usize, i64, f64)],
+    target_units: i64,
+) -> Option<(Vec<usize>, f64)> {
+    if target_units <= 0 {
+        return Some((Vec::new(), 0.0));
+    }
+    let total_units: i64 = items.iter().map(|(_, u, _)| (*u).max(0)).sum();
+    if total_units < target_units {
+        return None;
+    }
+    const MAX_DP_UNITS: i64 = 200_000;
+    if target_units > MAX_DP_UNITS {
+        return greedy_cover(items, target_units);
+    }
+    let target = target_units as usize;
+    let mut dp = vec![f64::INFINITY; target + 1];
+    dp[0] = 0.0;
+    // prev[i][t] = 处理到第 i 个物品时，达到状态 t 使用物品 i 之前的状态；-1 表示该状态未用物品 i
+    let mut prev: Vec<Vec<i32>> = vec![vec![-1i32; target + 1]; items.len()];
+    for (i, &(_, units, value)) in items.iter().enumerate() {
+        let u = units.max(0) as usize;
+        let old = dp.clone();
+        for t in 0..=target {
+            if !old[t].is_finite() {
+                continue;
+            }
+            let nt = (t + u).min(target);
+            let nv = old[t] + value.max(0.0);
+            if nv < dp[nt] {
+                dp[nt] = nv;
+                prev[i][nt] = t as i32;
+            }
+        }
+    }
+    if !dp[target].is_finite() {
+        return None;
+    }
+    let mut chosen = Vec::new();
+    let mut t = target;
+    for i in (0..items.len()).rev() {
+        if prev[i][t] >= 0 {
+            chosen.push(items[i].0);
+            t = prev[i][t] as usize;
+        }
+    }
+    chosen.sort_unstable();
+    Some((chosen, dp[target]))
+}
+
+/// 超大容量兜底：按价值密度升序贪心选取覆盖（`target_units > 200_000`，即配额超过约 12.5 TiB）
+fn greedy_cover(items: &[(usize, i64, f64)], target_units: i64) -> Option<(Vec<usize>, f64)> {
+    let mut ordered: Vec<&(usize, i64, f64)> = items.iter().collect();
+    ordered.sort_by(|a, b| {
+        let da = a.2 / a.1.max(1) as f64;
+        let db = b.2 / b.1.max(1) as f64;
+        da.partial_cmp(&db)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let mut covered = 0i64;
+    let mut chosen = Vec::new();
+    let mut value = 0.0;
+    for &&(idx, units, val) in &ordered {
+        chosen.push(idx);
+        value += val.max(0.0);
+        covered += units.max(0);
+        if covered >= target_units {
+            chosen.sort_unstable();
+            return Some((chosen, value));
+        }
+    }
+    None
+}
+
+/// 在一组候选中按最小价值损失选子集覆盖 `gap` 字节；ceil 离散化后用实际字节复核并兜底补选。
+fn select_cover(
+    candidates: &[EvictionCandidate],
+    idxs: &[usize],
+    gap: i64,
+    selected: &mut HashSet<usize>,
+) {
+    if gap <= 0 || idxs.is_empty() {
+        return;
+    }
+    let items: Vec<(usize, i64, f64)> = idxs
+        .iter()
+        .map(|&i| {
+            (
+                i,
+                ceil_units(candidates[i].size_bytes),
+                candidates[i].retention_score,
+            )
+        })
+        .collect();
+    let chosen = solve_cover_knapsack(&items, ceil_units(gap))
+        .map(|(v, _)| v)
+        .unwrap_or_default();
+    for i in &chosen {
+        selected.insert(*i);
+    }
+    let mut covered: i64 = chosen.iter().map(|&i| candidates[i].size_bytes).sum();
+    if covered < gap {
+        let mut rest: Vec<usize> = idxs
+            .iter()
+            .copied()
+            .filter(|i| !selected.contains(i))
+            .collect();
+        rest.sort_by(|&a, &b| {
+            candidates[a]
+                .retention_score
+                .partial_cmp(&candidates[b].retention_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| candidates[b].size_bytes.cmp(&candidates[a].size_bytes))
+                .then_with(|| a.cmp(&b))
+        });
+        for i in rest {
+            if covered >= gap {
+                break;
+            }
+            selected.insert(i);
+            covered += candidates[i].size_bytes;
+        }
+    }
+}
+
+/// 构建淘汰推荐计划。
+pub fn build_eviction_plan(
+    conn: &Connection,
+    input: &EvictionPlanInput<'_>,
+) -> AppResult<EvictionPlanResult> {
+    let weights = load_eviction_weights(conn)?;
+    let profile = build_library_profile(conn, input.now_ts)?;
+    let profile_ready = !profile.interaction_weights.is_empty();
+
+    // 全库游戏投入与显式信号
+    struct GameAgg {
+        total_duration: i64,
+        collected: bool,
+        notes: bool,
+    }
+    let mut game_aggs: HashMap<i64, GameAgg> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT g.id, g.user_notes_json,
+                    EXISTS(SELECT 1 FROM collection_games cg WHERE cg.game_id = g.id),
+                    COALESCE((SELECT SUM(v.play_duration_secs) FROM game_versions v WHERE v.game_id = g.id), 0)
+             FROM games g",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (gid, notes_json, collected, duration) = row?;
+            game_aggs.insert(
+                gid,
+                GameAgg {
+                    total_duration: duration.max(0),
+                    collected: collected != 0,
+                    notes: has_notes(&notes_json),
+                },
+            );
+        }
+    }
+    let mut durations: Vec<i64> = game_aggs.values().map(|g| g.total_duration).collect();
+    durations.sort_unstable();
+    let median = median_duration(&durations);
+
+    // 当前缓存池 100% 全集
+    struct RawCand {
+        version_id: i64,
+        game_id: i64,
+        size_bytes: i64,
+        cache_created_at: String,
+        game_name: String,
+        cover_path: Option<String>,
+        version_label: String,
+        play_count: i64,
+        play_duration_secs: i64,
+        last_played_at: Option<String>,
+        updated_at: String,
+        created_at: String,
+    }
+    let mut raw: Vec<RawCand> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT ce.version_id, ce.game_id, ce.size_bytes, ce.created_at,
+                    g.display_name, g.cover_path,
+                    v.version_label, v.play_count, v.play_duration_secs,
+                    v.last_played_at, v.updated_at, v.created_at
+             FROM cache_entries ce
+             JOIN games g ON g.id = ce.game_id
+             JOIN game_versions v ON v.id = ce.version_id
+             WHERE ce.status = 'ok'
+             ORDER BY ce.version_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(RawCand {
+                version_id: r.get(0)?,
+                game_id: r.get(1)?,
+                size_bytes: r.get(2)?,
+                cache_created_at: r.get(3)?,
+                game_name: r.get(4)?,
+                cover_path: r.get(5)?,
+                version_label: r.get(6)?,
+                play_count: r.get(7)?,
+                play_duration_secs: r.get(8)?,
+                last_played_at: r.get(9)?,
+                updated_at: r.get(10)?,
+                created_at: r.get(11)?,
+            })
+        })?;
+        for row in rows {
+            raw.push(row?);
+        }
+    }
+    let max_ln = raw
+        .iter()
+        .map(|r| (1.0 + r.size_bytes.max(0) as f64).ln())
+        .fold(0.0f64, f64::max);
+
+    let mut candidates: Vec<EvictionCandidate> = Vec::with_capacity(raw.len());
+    for r in &raw {
+        let has_stats = r.play_count > 0 || r.play_duration_secs > 0;
+        // 近期时间戳：有统计 → last_played_at → updated_at → created_at；
+        // 从未玩过 → cache_entries.created_at（入池时间）
+        let recent_ts = if has_stats {
+            r.last_played_at
+                .as_deref()
+                .and_then(parse_ts)
+                .or_else(|| parse_ts(&r.updated_at))
+                .or_else(|| parse_ts(&r.created_at))
+        } else {
+            parse_ts(&r.cache_created_at)
+        };
+        let delta_days = recent_ts.map(|ts| (input.now_ts - ts).max(0) as f64 / 86_400.0);
+        let x0 = delta_days
+            .map(|d| (-EVICTION_DECAY_LAMBDA_REC * d).exp())
+            .unwrap_or(0.0);
+        let in_protect = has_stats
+            && recent_ts.is_some_and(|ts| input.now_ts - ts <= EVICTION_PROTECT_DAYS * 86_400);
+
+        let agg = game_aggs.get(&r.game_id);
+        let total_duration = agg.map_or(0, |g| g.total_duration);
+        let collected = agg.is_some_and(|g| g.collected);
+        let notes = agg.is_some_and(|g| g.notes);
+        let x1 = if total_duration <= 0 {
+            0.0
+        } else {
+            let denom = (2.0 + median).ln(); // ln(1 + T_median + ε)，ε = 1 秒
+            ((1.0 + total_duration as f64).ln() / denom).clamp(0.0, 1.0)
+        };
+        let sim = profile.similarity(r.game_id).clamp(0.0, 1.0);
+        let x3 = if max_ln > 0.0 {
+            ((1.0 + r.size_bytes.max(0) as f64).ln() / max_ln).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let x4 = (0.7 * f64::from(u8::from(collected)) + 0.3 * f64::from(u8::from(notes)))
+            .clamp(0.0, 1.0);
+        let features = [x0, x1, sim, x3, x4];
+        let mut retention_score = 0.0;
+        for k in 0..5 {
+            retention_score += weights[k] * features[k];
+        }
+        let busy = (input.busy_reason)(r.version_id);
+        let reasons = build_eviction_reasons(
+            busy.as_deref(),
+            in_protect,
+            has_stats,
+            delta_days,
+            total_duration,
+            sim,
+            profile_ready,
+            r.size_bytes,
+            collected,
+            notes,
+            &weights,
+            &features,
+        );
+        candidates.push(EvictionCandidate {
+            version_id: r.version_id,
+            game_id: r.game_id,
+            game_name: r.game_name.clone(),
+            version_label: r.version_label.clone(),
+            cover_path: r.cover_path.clone(),
+            size_bytes: r.size_bytes,
+            recommended: false,
+            in_protect_period: in_protect,
+            busy_reason: busy,
+            retention_score,
+            reasons,
+            features,
+        });
+    }
+
+    let gap = (input.need_bytes - input.avail_bytes).max(0);
+    let mut selected: HashSet<usize> = HashSet::new();
+    let mut protect_fallback_used = false;
+    let mut need_expand = false;
+    if gap > 0 {
+        let out_idx: Vec<usize> = (0..candidates.len())
+            .filter(|&i| candidates[i].busy_reason.is_none() && !candidates[i].in_protect_period)
+            .collect();
+        let in_idx: Vec<usize> = (0..candidates.len())
+            .filter(|&i| candidates[i].busy_reason.is_none() && candidates[i].in_protect_period)
+            .collect();
+        let out_total: i64 = out_idx.iter().map(|&i| candidates[i].size_bytes.max(0)).sum();
+        let in_total: i64 = in_idx.iter().map(|&i| candidates[i].size_bytes.max(0)).sum();
+        if out_total >= gap {
+            select_cover(&candidates, &out_idx, gap, &mut selected);
+        } else {
+            selected.extend(out_idx.iter().copied());
+            let remaining = gap - out_total;
+            if in_total >= remaining {
+                protect_fallback_used = !in_idx.is_empty();
+                select_cover(&candidates, &in_idx, remaining, &mut selected);
+            } else {
+                protect_fallback_used = !in_idx.is_empty();
+                selected.extend(in_idx.iter().copied());
+                need_expand = true;
+            }
+        }
+    }
+    for (i, c) in candidates.iter_mut().enumerate() {
+        c.recommended = c.busy_reason.is_none() && selected.contains(&i);
+    }
+
+    Ok(EvictionPlanResult {
+        target_game_name: input.target_game_name.to_string(),
+        target_version_label: input.target_version_label.to_string(),
+        need_bytes: input.need_bytes,
+        avail_bytes: input.avail_bytes,
+        gap_bytes: gap,
+        cache_cap_bytes: input.cache_cap_bytes,
+        disk_free_bytes: input.disk_free_bytes,
+        protect_fallback_used,
+        need_expand,
+        candidates,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,6 +1530,370 @@ mod tests {
         let profile = db.with(|c| build_library_profile(c, NOW)).unwrap();
         assert!(profile.interaction_weights.contains_key(&1));
         assert!(term_weight(&profile, "tag:RPG") > 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 2 测试：0-1 背包 / 保护期分层 / 在线学习 / 后悔信号
+    // -----------------------------------------------------------------------
+
+    const GIB: i64 = 1024 * 1024 * 1024;
+
+    fn version_id_of(db: &Db, game_id: i64) -> i64 {
+        db.with(|c| {
+            Ok(c.query_row(
+                "SELECT id FROM game_versions WHERE game_id=?1",
+                params![game_id],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+    }
+
+    fn insert_cache_entry(
+        db: &Db,
+        game_id: i64,
+        version_id: i64,
+        size_bytes: i64,
+        cache_created_at: &str,
+    ) {
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO cache_entries(repository_id, game_id, version_id, repo_no,
+                    dest_rel, size_bytes, file_count, status, created_at)
+                 VALUES(1, ?1, ?2, 'R01', ?3, ?4, 1, 'ok', ?5)",
+                params![
+                    game_id,
+                    version_id,
+                    format!("R01/G{game_id}/v{version_id}"),
+                    size_bytes,
+                    cache_created_at,
+                ],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn plan_for(
+        db: &Db,
+        need_bytes: i64,
+        busy: &dyn Fn(i64) -> Option<String>,
+    ) -> EvictionPlanResult {
+        db.with(|c| {
+            build_eviction_plan(
+                c,
+                &EvictionPlanInput {
+                    target_game_name: "新作",
+                    target_version_label: "v1",
+                    need_bytes,
+                    avail_bytes: 0,
+                    cache_cap_bytes: 50 * GIB,
+                    disk_free_bytes: 100 * GIB,
+                    now_ts: NOW,
+                    busy_reason: busy,
+                },
+            )
+        })
+        .unwrap()
+    }
+
+    /// 0-1 背包：缺口 10 GB 时选 6.8 + 3.5 组合，而不是 15.0 单项（贪心会选中 15.0）
+    #[test]
+    fn cover_knapsack_prefers_combination_over_single_big_item() {
+        let target = ceil_units(10 * GIB);
+        let items = vec![
+            (0usize, ceil_units((6.8 * GIB as f64) as i64), 0.30f64),
+            (1usize, ceil_units((3.5 * GIB as f64) as i64), 0.10f64),
+            (2usize, ceil_units(15 * GIB), 0.55f64),
+        ];
+        let (chosen, loss) = solve_cover_knapsack(&items, target).expect("应求得最优解");
+        assert_eq!(chosen, vec![0, 1], "应选 6.8 + 3.5 组合而非 15.0");
+        assert!((loss - 0.40).abs() < 1e-9, "最小价值损失应为 0.40: {loss}");
+
+        // 同一场景按价值密度贪心：先 3.5（0.0286）再 15.0（0.0367）→ 过度淘汰 8.5 GB
+        let (greedy, _) = greedy_cover(&items, target).expect("贪心应有解");
+        assert!(
+            greedy.contains(&2),
+            "贪心应选中 15.0 大项（对照：{greedy:?}）"
+        );
+    }
+
+    /// 保护期分层：默认不选中保护项，仅在不足时降级补选，全清仍不足置 need_expand
+    #[test]
+    fn protect_layer_avoided_then_fallback_then_expand() {
+        let (db, dir) = temp_db("evict_protect");
+        let recent = ts_days_ago(1);
+        let stale = ts_days_ago(30);
+        insert_game(
+            &db,
+            &GameSpec {
+                id: 1,
+                tags: &["RPG"],
+                play_count: 2,
+                duration_secs: 7200,
+                last_played_at: Some(&recent),
+                updated_at: &recent,
+                created_at: &ts_days_ago(100),
+                notes_json: "[]",
+                collected: false,
+            },
+        );
+        insert_game(
+            &db,
+            &GameSpec {
+                id: 2,
+                tags: &["SLG"],
+                play_count: 1,
+                duration_secs: 600,
+                last_played_at: Some(&stale),
+                updated_at: &stale,
+                created_at: &ts_days_ago(100),
+                notes_json: "[]",
+                collected: false,
+            },
+        );
+        let v1 = version_id_of(&db, 1);
+        let v2 = version_id_of(&db, 2);
+        insert_cache_entry(&db, 1, v1, 2 * GIB, &ts_days_ago(100));
+        insert_cache_entry(&db, 2, v2, 3 * GIB, &ts_days_ago(100));
+        let no_busy = |_: i64| -> Option<String> { None };
+
+        // A：保护期外（v2 = 3GB）足够覆盖 2GB 缺口 → 只选 v2
+        let p = plan_for(&db, 2 * GIB, &no_busy);
+        assert_eq!(p.candidates.len(), 2, "应返回缓存池 100% 全集");
+        assert!(!p.protect_fallback_used);
+        assert!(!p.need_expand);
+        let c1 = p.candidates.iter().find(|c| c.version_id == v1).unwrap();
+        let c2 = p.candidates.iter().find(|c| c.version_id == v2).unwrap();
+        assert!(c1.in_protect_period, "1 天前玩过应属保护期");
+        assert!(!c2.in_protect_period);
+        assert!(!c1.recommended, "保护项默认不选中");
+        assert!(c2.recommended);
+        assert!(
+            c1.reasons.iter().any(|r| r.tone == "keep"),
+            "保护期应带 keep 胶囊: {:?}",
+            c1.reasons
+        );
+        assert!(c1.reasons.len() >= 2 && c1.reasons.len() <= 3);
+        let expected_recency = (-EVICTION_DECAY_LAMBDA_REC * 1.0).exp();
+        assert!(
+            (c1.features[0] - expected_recency).abs() < 1e-6,
+            "1 天前活跃度应为 e^-λ_rec: {}",
+            c1.features[0]
+        );
+
+        // B：缺口 4GB > 保护期外 3GB → 全选 v2 并降级补选 v1
+        let p = plan_for(&db, 4 * GIB, &no_busy);
+        assert!(p.protect_fallback_used, "应触发保护期降级");
+        assert!(!p.need_expand);
+        assert!(p.candidates.iter().all(|c| c.recommended));
+
+        // C：缺口 6GB > 全集 5GB → 全选可移出并置 need_expand
+        let p = plan_for(&db, 6 * GIB, &no_busy);
+        assert!(p.need_expand);
+        assert_eq!(p.gap_bytes, 6 * GIB);
+        assert!(p.candidates.iter().all(|c| c.recommended));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// busy 条目（运行中 / 活跃任务）保留在全集但永不被选中，理由为不可移出说明
+    #[test]
+    fn busy_candidates_listed_but_never_selected() {
+        let (db, dir) = temp_db("evict_busy");
+        let long_ago = ts_days_ago(200);
+        for (id, tag) in [(1i64, "RPG"), (2, "SLG")] {
+            insert_game(
+                &db,
+                &GameSpec {
+                    id,
+                    tags: &[tag],
+                    play_count: 0,
+                    duration_secs: 0,
+                    last_played_at: None,
+                    updated_at: &long_ago,
+                    created_at: &long_ago,
+                    notes_json: "[]",
+                    collected: false,
+                },
+            );
+        }
+        let v1 = version_id_of(&db, 1);
+        let v2 = version_id_of(&db, 2);
+        insert_cache_entry(&db, 1, v1, GIB, &long_ago);
+        insert_cache_entry(&db, 2, v2, GIB, &long_ago);
+        let busy = |vid: i64| -> Option<String> {
+            if vid == v2 {
+                Some("运行中".to_string())
+            } else {
+                None
+            }
+        };
+        // 缺口 2GB，但仅 v1 可移出（1GB）→ need_expand，且 busy 项绝不被选中
+        let p = plan_for(&db, 2 * GIB, &busy);
+        assert!(p.need_expand);
+        let c1 = p.candidates.iter().find(|c| c.version_id == v1).unwrap();
+        let c2 = p.candidates.iter().find(|c| c.version_id == v2).unwrap();
+        assert!(c1.recommended);
+        assert!(!c2.recommended);
+        assert_eq!(c2.busy_reason.as_deref(), Some("运行中"));
+        assert_eq!(c2.reasons.len(), 1);
+        assert!(c2.reasons[0].label.contains("不可移出"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Pairwise 反馈：unpicked 为 i、picked 为 j，更新权重并写入正确事件
+    #[test]
+    fn pairwise_feedback_updates_weights_and_events() {
+        let (db, dir) = temp_db("evict_feedback");
+        insert_game(&db, &GameSpec::unplayed(1, &["RPG"]));
+        insert_game(&db, &GameSpec::unplayed(2, &["SLG"]));
+        let v1 = version_id_of(&db, 1);
+        let v2 = version_id_of(&db, 2);
+        let payload = EvictionFeedbackPayload {
+            recommended_ids: vec![v1],
+            selected_ids: vec![v2],
+            candidate_features: vec![
+                (v1, vec![0.9, 0.1, 0.1, 0.1, 0.1]),
+                (v2, vec![0.1, 0.9, 0.1, 0.1, 0.1]),
+            ],
+        };
+        let w = db
+            .with(|c| submit_eviction_feedback(c, &payload, NOW))
+            .unwrap();
+        assert!(
+            w[0] > EVICTION_PRIOR_WEIGHTS[0],
+            "应上调「用户保留项」更突出的特征权重: {w:?}"
+        );
+        assert!(
+            w[1] < EVICTION_PRIOR_WEIGHTS[1],
+            "应下调「用户移出项」更突出的特征权重: {w:?}"
+        );
+        assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-9, "归一化后和为 1");
+        // 已持久化
+        let persisted = db.with(|c| load_eviction_weights(c)).unwrap();
+        assert_eq!(w, persisted);
+        // 事件：v1 = user_unpicked，v2 = user_picked
+        let count = |action: &str, vid: i64| -> i64 {
+            db.with(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM eviction_events WHERE action=?1 AND version_id=?2",
+                    params![action, vid],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap()
+        };
+        assert_eq!(count("user_unpicked", v1), 1);
+        assert_eq!(count("user_picked", v2), 1);
+        assert_eq!(count("recommended_accepted", v1), 0);
+        assert_eq!(count("recommended_accepted", v2), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// recommended_accepted 事件：推荐命中并确认移出时记 recommended_accepted
+    #[test]
+    fn accepted_recommendation_event_uses_recommended_accepted() {
+        let (db, dir) = temp_db("evict_accept");
+        insert_game(&db, &GameSpec::unplayed(1, &["RPG"]));
+        let v1 = version_id_of(&db, 1);
+        let payload = EvictionFeedbackPayload {
+            recommended_ids: vec![v1],
+            selected_ids: vec![v1],
+            candidate_features: vec![(v1, vec![0.1, 0.1, 0.1, 0.1, 0.1])],
+        };
+        let _ = db
+            .with(|c| submit_eviction_feedback(c, &payload, NOW))
+            .unwrap();
+        let n: i64 = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM eviction_events WHERE action='recommended_accepted' AND version_id=?1",
+                    params![v1],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(n, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn insert_eviction_event_row(
+        db: &Db,
+        version_id: i64,
+        game_id: i64,
+        action: &str,
+        features_json: &str,
+        created_at: &str,
+    ) {
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO eviction_events(version_id, game_id, action, features_json, created_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![version_id, game_id, action, features_json, created_at],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 后悔信号：14 天内回搬按移出记录特征拉高权重并记 re_cached（同记录只触发一次）
+    #[test]
+    fn regret_signal_updates_weights_once_within_window() {
+        let (db, dir) = temp_db("evict_regret");
+        for id in 1..=3 {
+            insert_game(&db, &GameSpec::unplayed(id, &["RPG"]));
+        }
+        let v1 = version_id_of(&db, 1);
+        let v2 = version_id_of(&db, 2);
+        let v3 = version_id_of(&db, 3);
+        let features = "[0.5,0.5,0.1,0.1,0.1]";
+        // v1：2 天前 recommended_accepted（在 14 天窗口内）
+        insert_eviction_event_row(
+            &db,
+            v1,
+            1,
+            "recommended_accepted",
+            features,
+            &ts_days_ago(2),
+        );
+        // v2：15 天前已超过窗口 → 不触发
+        insert_eviction_event_row(&db, v2, 2, "user_picked", features, &ts_days_ago(15));
+        // v3：user_unpicked 不是移出记录 → 不触发
+        insert_eviction_event_row(&db, v3, 3, "user_unpicked", features, &ts_days_ago(1));
+
+        db.with(|c| on_version_recached_conn(c, v1, NOW)).unwrap();
+        let w1 = db.with(|c| load_eviction_weights(c)).unwrap();
+        assert!(
+            w1[0] > EVICTION_PRIOR_WEIGHTS[0] && w1[2] < EVICTION_PRIOR_WEIGHTS[2],
+            "应按特征拉高近期活跃 / 投入权重: {w1:?}"
+        );
+        assert!((w1.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+        let re_cached = |vid: i64| -> i64 {
+            db.with(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM eviction_events WHERE action='re_cached' AND version_id=?1",
+                    params![vid],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap()
+        };
+        assert_eq!(re_cached(v1), 1);
+
+        // 同一移出记录再次触发：幂等（不重复惩罚）
+        db.with(|c| on_version_recached_conn(c, v1, NOW + 60)).unwrap();
+        let w2 = db.with(|c| load_eviction_weights(c)).unwrap();
+        assert_eq!(w1, w2, "同一移出记录只应触发一次后悔惩罚");
+        assert_eq!(re_cached(v1), 1);
+
+        // 窗口外（v2）与 user_unpicked（v3）：不产生 re_cached，也不改权重
+        db.with(|c| on_version_recached_conn(c, v2, NOW)).unwrap();
+        db.with(|c| on_version_recached_conn(c, v3, NOW)).unwrap();
+        let w3 = db.with(|c| load_eviction_weights(c)).unwrap();
+        assert_eq!(w2, w3);
+        assert_eq!(re_cached(v2), 0);
+        assert_eq!(re_cached(v3), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

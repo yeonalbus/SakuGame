@@ -184,6 +184,8 @@ pub fn start_transfer(engine: &TransferEngine, version_id: i64) -> AppResult<i64
         Ok(conn.last_insert_rowid())
     })?;
     engine.prefetched_files.lock().unwrap().insert(task_id, files);
+    // v0.9.0：14 天内回搬的后悔信号闭环（入队成功后触发；失败不阻断搬运）
+    let _ = crate::recommend::on_version_recached(db, version_id, crate::recommend::now_ts());
     engine.notify();
     Ok(task_id)
 }
