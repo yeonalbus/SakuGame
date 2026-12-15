@@ -3139,9 +3139,7 @@ fn spawn_launch_item(exe_abs: &Path, abs_str: &str) -> AppResult<()> {
 #[tauri::command]
 pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
     let db = &state.db;
-    let version_id = selected_version_id(db, game_id)?.ok_or(AppError::LaunchNoExecutable)?;
-    // v0.5.0：同一版本处于 starting / playing 时拦截重复启动
-    state.play.ensure_launchable(version_id)?;
+    let version_id = launch_guard(db, &state.play, game_id)?;
 
     // v0.7.0 v2：先解析版本元信息与启动配置；压缩包形态一律拦截（各分支同口径）
     let meta = db.with(|conn| load_launch_meta(conn, version_id))?;
@@ -3231,6 +3229,34 @@ pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
     // SSD 用仓库内版本层根，HDD 用缓存池版本层根：两者都是进程判活的前缀基准
     state.play.start(version_id, &target.version_root);
     Ok(())
+}
+
+/// 该游戏是否存在活跃的整游戏入库（archive）任务（排队 / 运行 / 暂停 / 待确认）
+fn ensure_no_active_archive_task(db: &Db, game_id: i64) -> AppResult<()> {
+    let active: bool = db.with(|conn| {
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM transfer_tasks WHERE game_id=?1 AND direction='archive'
+             AND status IN ('queued','running','paused','waiting_confirm')",
+            params![game_id],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    })?;
+    if active {
+        return Err(AppError::InvalidInput(
+            "该游戏正在移入 HDD 仓库，完成后再启动".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// 启动前守卫（可单测）：活跃入库任务按 game_id 整游戏粒度拦截 → 选中版本 → 重复启动拦截。
+fn launch_guard(db: &Db, play: &PlayMonitor, game_id: i64) -> AppResult<i64> {
+    ensure_no_active_archive_task(db, game_id)?;
+    let version_id = selected_version_id(db, game_id)?.ok_or(AppError::LaunchNoExecutable)?;
+    // v0.5.0：同一版本处于 starting / playing 时拦截重复启动
+    play.ensure_launchable(version_id)?;
+    Ok(version_id)
 }
 
 fn selected_version_id(db: &Db, game_id: i64) -> AppResult<Option<i64>> {
@@ -8341,5 +8367,115 @@ mod tests {
         })
         .unwrap();
         let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// v0.8.0 互斥：整游戏入库进行中禁止启动游戏（game_id 粒度、四种活跃状态、结束即放行）
+    #[test]
+    fn launch_guard_blocks_active_archive_and_recovers() {
+        let (db, dir, ssd_id, hdd_id, _ssd_root, _hdd_root) = archive_env("launch_archive_guard");
+        let gid = archive_insert_game(&db, ssd_id, "GameA", "compact", "src-uuid", "源档案");
+        let vid = archive_insert_version(&db, gid, "GameA", "GameA", 100);
+        let vid2 = archive_insert_version(&db, gid, "GameA/Ver2", "Ver2", 100);
+        let play = PlayMonitor::new(Arc::clone(&db));
+        assert_eq!(launch_guard(&db, &play, gid).unwrap(), vid);
+
+        let task_id = db
+            .with(|c| -> AppResult<i64> {
+                c.execute(
+                    "INSERT INTO transfer_tasks(repository_id, game_id, version_id, repo_no,
+                        source_rel, dest_rel, total_bytes, total_files, written_bytes,
+                        written_files, concurrency, direction, stage, status, created_at,
+                        updated_at, target_repository_id, cleanup_mode)
+                     VALUES(?1,?2,NULL,'R02','GameA','GameA',100,1,0,0,1,'archive','writing',
+                        'queued',?3,?3,?4,'delete')",
+                    params![ssd_id, gid, Db::now(), hdd_id],
+                )?;
+                Ok(c.last_insert_rowid())
+            })
+            .unwrap();
+
+        for status in ["queued", "running", "paused", "waiting_confirm"] {
+            db.with(|c| -> AppResult<()> {
+                c.execute(
+                    "UPDATE transfer_tasks SET status=?1 WHERE id=?2",
+                    params![status, task_id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            let err = launch_guard(&db, &play, gid).unwrap_err();
+            assert!(
+                matches!(err, AppError::InvalidInput(ref m) if m == "该游戏正在移入 HDD 仓库，完成后再启动"),
+                "status={status} err={err}"
+            );
+        }
+
+        // 整游戏粒度：切换选中版本后仍被拦截
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE games SET selected_version_id=?1 WHERE id=?2",
+                params![vid2, gid],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let err = launch_guard(&db, &play, gid).unwrap_err();
+        assert!(matches!(err, AppError::InvalidInput(ref m) if m.contains("完成后再启动")));
+
+        // 任务结束后自动放行，且返回当前选中版本
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE transfer_tasks SET status='done' WHERE id=?1",
+                params![task_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(launch_guard(&db, &play, gid).unwrap(), vid2);
+
+        // 非 archive 方向的活跃任务不触发该拦截
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE transfer_tasks SET direction='pull', version_id=?1, status='queued' WHERE id=?2",
+                params![vid2, task_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(launch_guard(&db, &play, gid).unwrap(), vid2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v0.8.0 互斥：弹窗打开后再启动游戏，点击确认入队瞬间必须被拦截且不产生任务行
+    #[test]
+    fn start_archive_game_rejects_while_game_running_at_confirm() {
+        let (db, dir, _ssd_id, hdd_id, gid, vid, ssd_root, _hdd_root) =
+            archive_min_source("arch_confirm_play");
+        let play = PlayMonitor::new(Arc::clone(&db));
+        let engine = transfer::TransferEngine::new(Arc::clone(&db));
+
+        // 未运行时预检可通过（模拟打开弹窗时）
+        let pre = preflight_archive_game_impl(&db, &play, gid, hdd_id, None).unwrap();
+        assert!(pre.can_start, "初始应可入库: {:?}", pre.block_reason);
+
+        // 弹窗打开后启动游戏 → 点击确认入队时重新预检必须拦截
+        play.start(vid, &ssd_root.join("GameA"));
+        let err =
+            transfer::start_archive_game(&engine, &play, gid, hdd_id, "delete", None).unwrap_err();
+        assert!(
+            matches!(err, AppError::InvalidInput(ref m) if m.contains("正在运行")),
+            "应拦截运行中的游戏: {err}"
+        );
+        let n: i64 = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM transfer_tasks WHERE game_id=?1 AND direction='archive'",
+                    params![gid],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(n, 0, "被拦截时不得产生 archive 任务行");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

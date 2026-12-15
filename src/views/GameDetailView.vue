@@ -524,10 +524,13 @@ async function loadArchiveTask() {
   }
 }
 
+/** v0.8.0：该档案下是否有版本处于启动中 / 游玩中（入库与启动互斥的前端判据） */
+const gameRunning = computed(() => versions.value.some((v) => playBusyOf(v)));
+
 /** 入库入口禁用原因（空串 = 可用） */
 const archiveBlockReason = computed(() => {
   if (!isSsdRepo.value) return "";
-  if (versions.value.some((v) => playBusyOf(v))) return "游戏正在运行";
+  if (gameRunning.value) return "请先关闭正在运行的游戏";
   if (archiveTask.value) return "入库任务进行中";
   if (repoOffline.value) return "仓库未连接";
   if (versions.value.length === 0) return "没有可入库的版本";
@@ -544,6 +547,7 @@ function ssdBlockReason(v: GameVersionRow): string | null {
 
 /** 主按钮悬停提示（仅 SSD 的拦截态给出明确原因） */
 function launchHint(v: GameVersionRow): string {
+  if (archiveTask.value) return "该游戏正在移入 HDD 仓库，完成后再启动";
   const reason = ssdBlockReason(v);
   if (reason === "仓库未连接") return "仓库未连接：请检查该仓库的盘符 / IP / 主机名是否可达";
   if (reason === "版本目录已缺失") return "版本目录已缺失：请重扫该档案或检查仓库内目录";
@@ -903,6 +907,8 @@ function primaryLabel(v: GameVersionRow): string {
   const ps = playStatusOf(v);
   if (ps === "starting") return "启动中...";
   if (ps === "playing") return "游玩中";
+  // v0.8.0 互斥：整游戏入库进行中禁止启动（由 archiveTask 事件驱动自动恢复）
+  if (archiveTask.value) return "入库搬运中…";
   if (v.game_type === "archive") return "未就绪";
   // v0.7.0：SSD 仓库原地直玩——无搬运/缓存态，直接给启动或拦截原因
   if (isSsdRepo.value) {
@@ -933,6 +939,7 @@ function primaryLabel(v: GameVersionRow): string {
 }
 
 function primaryClass(v: GameVersionRow): string {
+  if (archiveTask.value) return "primary";
   if (v.game_type === "archive") return "primary";
   if (isSsdRepo.value) {
     return !ssdBlockReason(v) && hasLaunchItem(v) ? "launch-ok" : "primary";
@@ -943,6 +950,8 @@ function primaryClass(v: GameVersionRow): string {
 
 function primaryDisabled(v: GameVersionRow): boolean {
   if (v.game_type === "archive") return true;
+  // v0.8.0 互斥：该游戏存在活跃入库任务时禁止启动（后端 launch_game 同口径兜底）
+  if (archiveTask.value) return true;
   // 启动中 / 游玩中：锁定主按钮（等 play://state 事件解锁）
   if (playBusyOf(v)) return true;
   if (busyVersion.value === v.id) return true;
@@ -1915,6 +1924,7 @@ onUnmounted(() => {
     :versions="versions"
     :hdd-repos="hddRepos"
     :ssd-repo-path="repoResolvedPath"
+    :game-running="gameRunning"
     @close="archiveOpen = false"
     @started="onArchiveStarted"
     @toast="(text, error) => emit('toast', text, error)"

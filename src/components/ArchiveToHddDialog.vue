@@ -13,6 +13,8 @@ const props = defineProps<{
   hddRepos: RepositoryRow[];
   /** SSD 源仓库可达路径（用于判断与缓存池是否同盘） */
   ssdRepoPath?: string | null;
+  /** v0.8.0 互斥：该档案任一版本处于启动中 / 游玩中（弹窗打开期间实时联动） */
+  gameRunning: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -74,6 +76,8 @@ const spaceBlocked = computed(() => {
 
 const canSubmit = computed(() => {
   if (!props.open || busy.value || loadingPreflight.value) return false;
+  // 游玩中禁止发起入库（提交按钮同步禁用，关闭游戏后自动恢复）
+  if (props.gameRunning) return false;
   if (targetRepoId.value === null) return false;
   const p = preflight.value;
   if (!p || !p.can_start) return false;
@@ -229,6 +233,9 @@ async function confirm() {
       </header>
 
       <div class="arc-body">
+        <div v-if="gameRunning" class="arc-err">
+          游戏正在运行，请先关闭正在运行的游戏后再入库。
+        </div>
         <div v-if="hddRepos.length === 0" class="arc-err">
           还没有可用的 HDD 仓库，请先在「设置 → 仓库」里添加存储类型为 HDD 的仓库。
         </div>
