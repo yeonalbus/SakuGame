@@ -20,8 +20,9 @@ use crate::plugins;
 use crate::models::{
     AlterRef, AlterSummary, AppPathsInfo, AppUpdateInfo, ArchivePlacement, ArchivePreflightResult,
     ArchiveVersionBrief, ArchiveVersionPlacement, BlocklistRow, CacheConfig, CacheUsage,
-    CollectionRow, DeleteCachePreview, ExecutableRow, ExeCandidate, GameDetail, GameMetadata,
-    GameMetadataPatch, GameRow, GameVersionRow, LocatorKind, MetaImageKind,
+    CollectionRow, DeleteCachePreview, EvictionFeedbackPayload, EvictionPlanResult, ExecutableRow,
+    ExeCandidate, GameDetail, GameMetadata, GameMetadataPatch, GameRow, GameVersionRow,
+    LocatorKind, MetaImageKind,
     MetadataConflictChoice, MetadataCreators, MetadataDetailSection, MetadataFetchOutcome,
     MetadataSearchItem, MissingGameRow, NetworkConfig, NewRepository, RepositoryDeletePreview,
     RepositoryLocator, RepositoryRow, ScanPhase, ScanProgress, ScanScope, ScanSummary, SearchHint,
@@ -30,6 +31,7 @@ use crate::models::{
 };
 use crate::play_monitor;
 use crate::play_monitor::PlayMonitor;
+use crate::recommend;
 use crate::scanner::{self, ScanConfig, ScanControl};
 use crate::state::{ActiveScan, AppState, ScanSlot};
 use crate::store;
@@ -2546,6 +2548,121 @@ pub fn set_cache_config(
 #[tauri::command]
 pub fn get_cache_usage(state: State<'_, AppState>) -> AppResult<CacheUsage> {
     cache::usage(&state.db)
+}
+
+// ---------------------------------------------------------------------------
+// v0.9.0：缓存不足智能淘汰推荐
+// ---------------------------------------------------------------------------
+
+/// 缓存池剩余可用：与 `cache::pool_capacity_reason` 拦截口径一致，
+/// 取 `quota - used` 与扣除 10% 安全线后的卷可用空间的较小值（可为负）。
+fn eviction_available_bytes(usage: &CacheUsage) -> i64 {
+    (usage.quota_bytes - usage.used_bytes).min(usage.available_bytes)
+}
+
+fn build_eviction_plan_impl(
+    db: &Db,
+    play: &PlayMonitor,
+    target_game_name: &str,
+    target_version_label: &str,
+    need_bytes: i64,
+) -> AppResult<EvictionPlanResult> {
+    let cfg = cache::load_config(db)?;
+    if cfg.root.is_none() {
+        return Err(AppError::CacheNotConfigured);
+    }
+    let usage = cache::usage_with(db, &cfg)?;
+    let avail = eviction_available_bytes(&usage);
+    let active: HashSet<i64> = db.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT version_id FROM transfer_tasks
+             WHERE version_id IS NOT NULL
+               AND status IN ('queued','running','paused','waiting_confirm')",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    })?;
+    let busy = |vid: i64| -> Option<String> {
+        if play.busy(vid) {
+            Some("运行中".to_string())
+        } else if active.contains(&vid) {
+            Some("有活跃搬运任务".to_string())
+        } else {
+            None
+        }
+    };
+    let now_ts = recommend::now_ts();
+    db.with(|conn| {
+        recommend::build_eviction_plan(
+            conn,
+            &recommend::EvictionPlanInput {
+                target_game_name,
+                target_version_label,
+                need_bytes,
+                avail_bytes: avail,
+                cache_cap_bytes: cfg.quota_bytes,
+                disk_free_bytes: usage.disk_free_bytes,
+                now_ts,
+                busy_reason: &busy,
+            },
+        )
+    })
+}
+
+/// 「搬运到缓存池」配额不足时调用：按目标版本实际体积算缺口并返回淘汰计划
+#[tauri::command]
+pub async fn get_eviction_plan(
+    state: State<'_, AppState>,
+    version_id: i64,
+) -> AppResult<EvictionPlanResult> {
+    let db = state.db.clone();
+    let play = state.play.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let meta = cache::load_version_meta(&db, version_id)?;
+        if meta.storage_type == "ssd" {
+            return Err(AppError::InvalidInput(
+                "SSD 仓库直接原地启动，无需缓存池操作".into(),
+            ));
+        }
+        let src = anchor::resolve_version_root(&db, version_id)?;
+        let need_bytes = cache::sum_tree(&src)?.0;
+        build_eviction_plan_impl(&db, &play, &meta.game_name, &meta.version_label, need_bytes)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+}
+
+/// 「SSD 入库并移入缓存池」复用：按给定的目标名 / 版本 / 缺口字节直接出计划
+#[tauri::command]
+pub fn get_eviction_plan_for_bytes(
+    state: State<'_, AppState>,
+    target_game_name: String,
+    target_version_label: String,
+    need_bytes: i64,
+) -> AppResult<EvictionPlanResult> {
+    if need_bytes < 0 {
+        return Err(AppError::InvalidInput("need_bytes 不能为负数".into()));
+    }
+    build_eviction_plan_impl(
+        &state.db,
+        &state.play,
+        &target_game_name,
+        &target_version_label,
+        need_bytes,
+    )
+}
+
+/// 上报淘汰 Pairwise 反馈（仅用户确认移出时调用）；返回更新后的 `eviction` 权重
+#[tauri::command]
+pub fn submit_eviction_feedback(
+    state: State<'_, AppState>,
+    payload: EvictionFeedbackPayload,
+) -> AppResult<Vec<f64>> {
+    let now_ts = recommend::now_ts();
+    let weights = state
+        .db
+        .with(|conn| recommend::submit_eviction_feedback(conn, &payload, now_ts))?;
+    Ok(weights.to_vec())
 }
 
 /// 版本所属仓库的存储类型（`hdd` / `ssd`）

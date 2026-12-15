@@ -260,6 +260,54 @@ export interface CacheUsage {
   available_bytes: number;
 }
 
+// ---- v0.9.0：缓存不足智能淘汰推荐 ----
+
+export interface EvictionReasonChip {
+  label: string;
+  /** pos 保留理由 / neg 淘汰倾向 / keep 近期保护 */
+  tone: "pos" | "neg" | "keep";
+}
+
+export interface EvictionCandidate {
+  version_id: number;
+  game_id: number;
+  game_name: string;
+  version_label: string;
+  cover_path: string | null;
+  size_bytes: number;
+  /** 算法 0-1 背包默认勾选 */
+  recommended: boolean;
+  /** 最近 7 天内玩过（右栏「近期保护期」） */
+  in_protect_period: boolean;
+  /** 运行中 / 有活跃任务时不可选 */
+  busy_reason: string | null;
+  retention_score: number;
+  reasons: EvictionReasonChip[];
+  /** 5 维连续保留特征（保护期标志独立不进权重） */
+  features: number[];
+}
+
+export interface EvictionPlanResult {
+  target_game_name: string;
+  target_version_label: string;
+  need_bytes: number;
+  avail_bytes: number;
+  gap_bytes: number;
+  cache_cap_bytes: number;
+  disk_free_bytes: number;
+  protect_fallback_used: boolean;
+  need_expand: boolean;
+  /** 当前缓存池 100% 全集（左栏 + 右栏） */
+  candidates: EvictionCandidate[];
+}
+
+export interface EvictionFeedbackPayload {
+  recommended_ids: number[];
+  selected_ids: number[];
+  /** [version_id, 5 维特征] */
+  candidate_features: [number, number[]][];
+}
+
 export interface TransferPreflight {
   ok: boolean;
   reason: PreflightReason | null;

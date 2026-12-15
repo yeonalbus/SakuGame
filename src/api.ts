@@ -13,6 +13,8 @@ import type {
   CacheUsage,
   CollectionRow,
   DeleteCachePreview,
+  EvictionFeedbackPayload,
+  EvictionPlanResult,
   ExeCandidate,
   GameDetail,
   GameMetadataPatch,
@@ -154,6 +156,21 @@ export const api = {
   setCacheConfig: (root: string | null, quotaBytes: number) =>
     invoke<void>("set_cache_config", { root, quotaBytes }),
   getCacheUsage: () => invoke<CacheUsage>("get_cache_usage"),
+  // ---- v0.9.0：缓存不足智能淘汰推荐 ----
+  getEvictionPlan: (versionId: number) =>
+    invoke<EvictionPlanResult>("get_eviction_plan", { versionId }),
+  getEvictionPlanForBytes: (
+    targetGameName: string,
+    targetVersionLabel: string,
+    needBytes: number,
+  ) =>
+    invoke<EvictionPlanResult>("get_eviction_plan_for_bytes", {
+      targetGameName,
+      targetVersionLabel,
+      needBytes,
+    }),
+  submitEvictionFeedback: (payload: EvictionFeedbackPayload) =>
+    invoke<number[]>("submit_eviction_feedback", { payload }),
   preflightTransfer: (versionId: number) =>
     invoke<TransferPreflight>("preflight_transfer", { versionId }),
 
