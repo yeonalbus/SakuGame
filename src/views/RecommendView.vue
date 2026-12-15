@@ -799,16 +799,16 @@ watch(
     <div v-else class="recv-empty">
       <div>{{ busy ? "正在为你抽卡…" : "点击「换一批 / 抽卡」开始" }}</div>
     </div>
-  </div>
 
-  <EvictionRecommendDialog
-    v-if="evictOpen && evictVersionId != null"
-    :open="true"
-    :version-id="evictVersionId"
-    :target-game-name="evictGameName"
-    target-version-label=""
-    @close="closeEvict"
-    @done="onEvictDone"
-    @toast="(text, error) => emit('toast', text, error)"
-  />
+    <EvictionRecommendDialog
+      v-if="evictOpen && evictVersionId != null"
+      :open="true"
+      :version-id="evictVersionId"
+      :target-game-name="evictGameName"
+      target-version-label=""
+      @close="closeEvict"
+      @done="onEvictDone"
+      @toast="(text, error) => emit('toast', text, error)"
+    />
+  </div>
 </template>
