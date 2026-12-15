@@ -9322,3 +9322,306 @@ button.gdet-tag-pill:hover {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   v0.8.0：SSD → HDD 入库弹窗 / 搬运页 archive 适配
+   ========================================================================== */
+
+.arc-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.72);
+  padding: 24px;
+}
+
+.arc-dialog {
+  width: min(620px, 100%);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+}
+
+.arc-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.arc-head h3 {
+  margin: 0;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.arc-sub {
+  font-size: 12px;
+  font-weight: 500;
+  font-family: Consolas, monospace;
+  color: #e0a95c;
+  background: rgba(224, 169, 92, 0.12);
+  border-radius: 6px;
+  padding: 1px 8px;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.arc-hint {
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-dim);
+}
+
+.arc-x {
+  background: transparent;
+  border: none;
+  color: var(--text-dim);
+  font-size: 15px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.arc-x:hover:not(:disabled) {
+  color: #fff;
+  background: var(--bg-hover);
+}
+
+.arc-body {
+  padding: 14px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.arc-loading {
+  color: var(--text-dim);
+  font-size: 13px;
+  padding: 12px 0;
+  text-align: center;
+}
+
+.arc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.arc-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.arc-select {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 13px;
+  color: var(--text);
+  width: 100%;
+}
+
+.arc-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.arc-stat {
+  flex: 1 1 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 11px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.arc-stat b {
+  font-size: 14px;
+  color: var(--text);
+  font-family: Consolas, monospace;
+}
+
+.arc-stat.danger {
+  border-color: rgba(255, 99, 99, 0.55);
+}
+
+.arc-stat.danger b {
+  color: var(--danger);
+}
+
+.arc-err {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #ff8080;
+  background: rgba(255, 99, 99, 0.1);
+  border: 1px solid rgba(255, 99, 99, 0.35);
+  border-radius: 8px;
+  padding: 7px 11px;
+  word-break: break-word;
+}
+
+.arc-warn {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #e0a95c;
+  background: rgba(224, 169, 92, 0.1);
+  border: 1px solid rgba(224, 169, 92, 0.35);
+  border-radius: 8px;
+  padding: 7px 11px;
+}
+
+.arc-note {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-dim);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 11px;
+}
+
+.arc-radio {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-elev);
+  cursor: pointer;
+}
+
+.arc-radio:hover {
+  border-color: #3a4150;
+}
+
+.arc-radio.active {
+  border-color: rgba(91, 140, 255, 0.65);
+  background: rgba(91, 140, 255, 0.08);
+}
+
+.arc-radio.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.arc-radio input {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+
+.arc-radio-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.arc-radio-text b {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.arc-radio-text .faint {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.arc-tip {
+  font-size: 12px;
+  color: #e0a95c;
+}
+
+.arc-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+  background: #171a20;
+  font-size: 12px;
+}
+
+.arc-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* 详情页：移入 HDD 仓库按钮的禁用原因 */
+.archive-btn-reason {
+  font-size: 11.5px;
+  color: #e0a95c;
+  white-space: nowrap;
+}
+
+/* 搬运页：archive 专属方向徽章 / 非致命警告 / 校验失败操作 */
+.tv-dir.archive {
+  color: #f0a95c;
+  background: rgba(224, 169, 92, 0.14);
+}
+
+.tv-warning {
+  margin-top: 8px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #e0a95c;
+  background: rgba(224, 169, 92, 0.12);
+  border: 1px solid rgba(224, 169, 92, 0.45);
+  border-radius: 8px;
+  padding: 7px 11px;
+}
+
+.tv-failed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.tv-failed-actions button {
+  background: var(--bg-active);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 13px;
+  font-size: 13px;
+}
+
+.tv-failed-actions button:hover:not(:disabled) {
+  border-color: #3a4150;
+}
+
+.tv-failed-actions button.danger:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: var(--danger);
+}

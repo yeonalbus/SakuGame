@@ -17,6 +17,7 @@ import { askConfirm } from "../confirm";
 import { FALLBACK_OPTION, normalizeWorkType } from "../homeFilterState";
 import { renderNoteBody, renderNoteHeading } from "../noteMarkdown";
 import { setContainerScrollTop } from "../scrollMemory";
+import ArchiveToHddDialog from "../components/ArchiveToHddDialog.vue";
 import EditArchiveDialog from "../components/EditArchiveDialog.vue";
 import LaunchConfigDialog from "../components/LaunchConfigDialog.vue";
 import MetadataDialog from "../components/MetadataDialog.vue";
@@ -28,7 +29,9 @@ import type {
   LauncherInfo,
   PlayStateEvent,
   PlayStatus,
+  RepositoryRow,
   TransferProgressEvent,
+  TransferTaskView,
   VersionState,
   VideoAvailability,
 } from "../types";
@@ -77,6 +80,10 @@ const verMenuOpen = ref(false);
 // 变更组勾选弹窗
 const dialogOpen = ref(false);
 const dialogTaskId = ref(0);
+
+// v0.8.0：SSD → HDD 入库弹窗与活跃入库任务（version_id 为 NULL，需按 game_id 追踪）
+const archiveOpen = ref(false);
+const archiveTask = ref<TransferTaskView | null>(null);
 
 // v0.3.0：详情页元数据、灯箱与 Tab 状态
 const metaDialogOpen = ref(false);
@@ -395,6 +402,34 @@ async function onArchiveRefresh() {
   emit("changed");
 }
 
+/** v0.8.0：入库任务已入队 → 关闭弹窗、提示前往搬运页、刷新本地状态 */
+async function onArchiveStarted() {
+  archiveOpen.value = false;
+  emit("toast", "已开始入库，可前往搬运页查看进度");
+  await load();
+  emit("changed");
+}
+
+/**
+ * v0.8.0：入库完成后刷新当前详情页。
+ * 重名归并会删除源档案行（并入目标 HDD 游戏），此时 getGame 失败 → 返回来源列表。
+ */
+async function reloadAfterArchiveDone() {
+  try {
+    const d = await api.getGame(props.gameId);
+    detail.value = d;
+    repoOffline.value = false;
+    void loadRepoState();
+    syncSelectedVer();
+    await loadStates();
+    await loadArchiveTask();
+  } catch {
+    emit("changed");
+    emit("toast", "源档案已并入目标 HDD 游戏");
+    emit("back");
+  }
+}
+
 /** v0.6.0 v2：启动项弹窗关闭（取消 / × / 遮罩 / ESC 均走这里，本地暂存随之丢弃） */
 function closeLaunchConfig() {
   launchOpen.value = false;
@@ -442,18 +477,62 @@ const currentProgress = computed(() => {
 const isSsdRepo = computed(() => detail.value?.repo_storage_type === "ssd");
 /** 所属仓库当前是否离线（取最近一次探测结果，不主动触发探测） */
 const repoOffline = ref(false);
+/** 仓库列表（供入库弹窗选择 HDD 目标仓库）与所属仓库可达路径（跨盘判断） */
+const repositories = ref<RepositoryRow[]>([]);
+const repoResolvedPath = ref<string | null>(null);
+
+/** v0.8.0：可作为入库目标的 HDD 仓库 */
+const hddRepos = computed(() =>
+  repositories.value.filter(
+    (r) => r.storage_type === "hdd" && r.id !== detail.value?.repository_id,
+  ),
+);
 
 async function loadRepoState() {
   const repoId = detail.value?.repository_id;
   if (repoId === undefined) return;
   try {
     const list = await api.listRepositories();
-    repoOffline.value = Boolean(list.find((r) => r.id === repoId)?.is_offline);
+    repositories.value = list;
+    const mine = list.find((r) => r.id === repoId);
+    repoOffline.value = Boolean(mine?.is_offline);
+    repoResolvedPath.value = mine?.resolved_path ?? null;
   } catch {
-    // 仓库状态读取失败不阻断详情页，仅影响离线提示
+    // 仓库状态读取失败不阻断详情页，仅影响离线与入库入口提示
     repoOffline.value = false;
+    repoResolvedPath.value = null;
   }
 }
+
+/** v0.8.0：当前档案的活跃入库任务（archive 无 version_id，按 game_id + 活跃状态判定） */
+async function loadArchiveTask() {
+  try {
+    const list = await api.listTransfers();
+    archiveTask.value =
+      list.find(
+        (t) =>
+          t.direction === "archive" &&
+          t.game_id === props.gameId &&
+          (t.status === "queued" ||
+            t.status === "running" ||
+            t.status === "paused" ||
+            t.status === "waiting_confirm"),
+      ) ?? null;
+  } catch {
+    // 任务列表读取失败不影响详情页；入口按钮按无活跃任务处理，预检/命令仍会兜底
+    archiveTask.value = null;
+  }
+}
+
+/** 入库入口禁用原因（空串 = 可用） */
+const archiveBlockReason = computed(() => {
+  if (!isSsdRepo.value) return "";
+  if (versions.value.some((v) => playBusyOf(v))) return "游戏正在运行";
+  if (archiveTask.value) return "入库任务进行中";
+  if (repoOffline.value) return "仓库未连接";
+  if (versions.value.length === 0) return "没有可入库的版本";
+  return "";
+});
 
 /** SSD 仓库的启动拦截原因（archive 另有独立「未就绪」口径） */
 function ssdBlockReason(v: GameVersionRow): string | null {
@@ -646,6 +725,7 @@ async function load() {
     }
     syncSelectedVer();
     await loadStates();
+    await loadArchiveTask();
     // v0.7.0 v2：启动方式摘要需要启动器展示名（插件停用也不阻断详情页）
     void loadLaunchers();
   } catch (e) {
@@ -1201,7 +1281,12 @@ onMounted(async () => {
     const cur = Object.values(versionStates.value).find((s) => s.task?.task_id === p.task_id);
     if (cur && cur.task && cur.task.status !== p.status) void loadStates();
   });
-  unState = await onTransferState(() => {
+  unState = await onTransferState((t) => {
+    void loadArchiveTask();
+    if (t && t.direction === "archive" && t.status === "done" && isSsdRepo.value) {
+      void reloadAfterArchiveDone();
+      return;
+    }
     void loadStates().then(() => {
       if (dialogOpen.value) return;
       const mine = Object.values(versionStates.value).find(
@@ -1534,6 +1619,19 @@ onUnmounted(() => {
                   >
                     移出缓存
                   </button>
+                  <!-- v0.8.0：SSD 仓库档案 → HDD 整游戏入库 -->
+                  <button
+                    v-if="isSsdRepo"
+                    type="button"
+                    :title="archiveBlockReason || '把整个档案迁入 HDD 仓库（串行写入 + 全量校验）'"
+                    :disabled="Boolean(archiveBlockReason)"
+                    @click="archiveOpen = true"
+                  >
+                    移入 HDD 仓库
+                  </button>
+                  <span v-if="isSsdRepo && archiveBlockReason" class="archive-btn-reason">
+                    {{ archiveBlockReason }}
+                  </span>
                   <button
                     v-if="launchModeBadge"
                     type="button"
@@ -1805,6 +1903,20 @@ onUnmounted(() => {
     :initial-query="detail?.game_code || ''"
     @close="metaDialogOpen = false"
     @saved="onMetaSaved"
+    @toast="(text, error) => emit('toast', text, error)"
+  />
+
+  <!-- 6.1 v0.8.0：SSD → HDD 整游戏入库配置弹窗 -->
+  <ArchiveToHddDialog
+    v-if="archiveOpen && detail"
+    :open="true"
+    :game-id="detail.id"
+    :game-name="detail.display_name"
+    :versions="versions"
+    :hdd-repos="hddRepos"
+    :ssd-repo-path="repoResolvedPath"
+    @close="archiveOpen = false"
+    @started="onArchiveStarted"
     @toast="(text, error) => emit('toast', text, error)"
   />
 

@@ -109,6 +109,10 @@ function barOf(t: TransferTaskView) {
 
 /** 不可中断阶段（方案：提取 / 清理 / 注入 / 记录） */
 function lockedStage(t: TransferTaskView) {
+  if (t.direction === "archive") {
+    // 入库仅在 writing 阶段支持暂停；verifying 之后（尤其 committing / cleaning）不可中断
+    return t.stage !== "writing";
+  }
   return (
     t.stage === "extract" ||
     t.stage === "clean" ||
@@ -118,22 +122,42 @@ function lockedStage(t: TransferTaskView) {
   );
 }
 
+/** 是否允许暂停：入库只在 writing 阶段允许（校验/落位/清理不可暂停） */
+function canPause(t: TransferTaskView) {
+  return !lockedStage(t);
+}
+
+/** 是否允许取消：入库仅在 writing / verifying 阶段允许，进入 committing 后不可取消 */
+function canCancel(t: TransferTaskView) {
+  if (t.direction === "archive") {
+    return t.stage === "writing" || t.stage === "verifying";
+  }
+  return !lockedStage(t);
+}
+
 type StepState = "done" | "active" | "pending";
 
 function pipelineOf(t: TransferTaskView): { key: string; label: string; state: StepState }[] {
   const def: [string, string][] =
-    t.direction === "writeback"
+    t.direction === "archive"
       ? [
-          ["detect", "①检测"],
-          ["extract", "②提取"],
-          ["clean", "③清理"],
-          ["store", "④存储"],
+          ["writing", "①串行写入 HDD"],
+          ["verifying", "②全量 Blake3 回读校验"],
+          ["committing", "③切换档案归属"],
+          ["cleaning", "④清理源目录 / 移入缓存池"],
         ]
-      : [
-          ["transfer", "①传输"],
-          ["inject", "②注入"],
-          ["baseline", "③记录"],
-        ];
+      : t.direction === "writeback"
+        ? [
+            ["detect", "①检测"],
+            ["extract", "②提取"],
+            ["clean", "③清理"],
+            ["store", "④存储"],
+          ]
+        : [
+            ["transfer", "①传输"],
+            ["inject", "②注入"],
+            ["baseline", "③记录"],
+          ];
   let idx = def.findIndex(([k]) => k === (t.stage ?? ""));
   if (t.direction === "writeback" && t.stage === "waiting_confirm") idx = 0;
   return def.map(([key, label], i) => {
@@ -147,7 +171,52 @@ function pipelineOf(t: TransferTaskView): { key: string; label: string; state: S
   });
 }
 
+/** v0.8.0：archive 任务阶段文案 / 状态说明 */
+function archiveMessageOf(t: TransferTaskView): { text: string; tone: string } {
+  if (t.status === "error") {
+    if (t.failed_files.length > 0) {
+      return {
+        text: `${t.error || "全量校验失败"}（${t.failed_files.length} 个文件异常，可仅重试失败文件）`,
+        tone: "err",
+      };
+    }
+    return { text: t.error || "入库出错", tone: "err" };
+  }
+  if (t.status === "paused") return { text: "已暂停，可恢复后重新写入（SSD 源不受影响）", tone: "" };
+  if (t.status === "done") {
+    return {
+      text: t.warning_message ? "已入库至 HDD 仓库（含非致命警告）" : "已入库至 HDD 仓库",
+      tone: "ok",
+    };
+  }
+  if (t.status === "queued") return { text: "等待调度", tone: "" };
+  switch (t.stage) {
+    case "writing": {
+      const b = barOf(t);
+      return {
+        text: `串行写入 HDD：${formatBytes(b.written)} / ${formatBytes(b.total)} · ${formatBytes(b.speed)}/s · 剩余 ${fmtEta(b.eta)}`,
+        tone: "info",
+      };
+    }
+    case "verifying":
+      return { text: "正在全量 Blake3 回读校验…", tone: "info" };
+    case "committing":
+      return { text: "正在切换档案归属（升格 / 原子落位 / 切库与 SakuMeta 迁移）…", tone: "info" };
+    case "cleaning":
+      return {
+        text:
+          t.cleanup_mode === "move_to_cache"
+            ? "正在移入缓存池并清理源目录…"
+            : "正在清理 SSD 源目录…",
+        tone: "info",
+      };
+    default:
+      return { text: "等待入库调度", tone: "" };
+  }
+}
+
 function messageOf(t: TransferTaskView): { text: string; tone: string } {
+  if (t.direction === "archive") return archiveMessageOf(t);
   if (t.status === "waiting_confirm") {
     return {
       text: `检测到 ${t.total_files} 个变动文件，等待确认回写范围`,
@@ -208,15 +277,31 @@ async function act(taskId: number, fn: () => Promise<unknown>) {
 
 const pause = (t: TransferTaskView) => act(t.task_id, () => api.pauseTransfer(t.task_id));
 const resume = (t: TransferTaskView) => act(t.task_id, () => api.resumeTransfer(t.task_id));
-const retry = (t: TransferTaskView) => act(t.task_id, () => api.retryTransfer(t.task_id));
+const retry = (t: TransferTaskView) =>
+  act(t.task_id, () =>
+    t.direction === "archive"
+      ? api.retryArchiveFailedFiles(t.task_id)
+      : api.retryTransfer(t.task_id),
+  );
+const retryArchive = (t: TransferTaskView) =>
+  act(t.task_id, () => api.retryArchiveFailedFiles(t.task_id));
+
+/** archive 校验失败（failed_files 非空）时由卡片内「仅重试失败文件」区承担重试 / 取消 */
+function hasArchiveFailedActions(t: TransferTaskView) {
+  return t.direction === "archive" && t.status === "error" && t.failed_files.length > 0;
+}
 
 async function cancel(t: TransferTaskView) {
+  const kind = t.direction === "writeback" ? "回写" : t.direction === "archive" ? "入库" : "搬运";
+  const body =
+    t.direction === "writeback"
+      ? "不会丢弃存档变动，游戏仍保留在缓存池中。"
+      : t.direction === "archive"
+        ? "尚未提交的临时文件会被清理；SSD 源目录与已提交的 HDD 档案不会受影响。"
+        : "已复制的临时文件会被清理，不会影响仓库与缓存池。";
   const ok = await askConfirm(
-    "取消任务",
-    `将取消「${t.game_name}」的${t.direction === "writeback" ? "回写" : "搬运"}任务。\n\n` +
-      (t.direction === "writeback"
-        ? "不会丢弃存档变动，游戏仍保留在缓存池中。"
-        : "已复制的临时文件会被清理，不会影响仓库与缓存池。"),
+    t.direction === "archive" ? "取消入库任务" : "取消任务",
+    `将取消「${t.game_name}」的${kind}任务。\n\n` + body,
     { confirmText: "取消任务", danger: true },
   );
   if (!ok) return;
@@ -247,8 +332,10 @@ async function bulk(action: "pause" | "resume" | "retry" | "cancel") {
     try {
       if (action === "pause") await api.pauseTransfer(t.task_id);
       else if (action === "resume") await api.resumeTransfer(t.task_id);
-      else if (action === "retry") await api.retryTransfer(t.task_id);
-      else await api.cancelTransfer(t.task_id);
+      else if (action === "retry") {
+        if (t.direction === "archive") await api.retryArchiveFailedFiles(t.task_id);
+        else await api.retryTransfer(t.task_id);
+      } else await api.cancelTransfer(t.task_id);
       ok += 1;
     } catch {
       /* 单条失败不阻塞其余 */
@@ -349,7 +436,7 @@ onUnmounted(() => {
       <span>
         全局并发调度池：
         <b class="mono">已占 {{ slotsUsed }} / {{ MAX_SLOTS }}</b>
-        <span class="faint">（回写优先于搬运 · 待确认阶段不占额度）</span>
+        <span class="faint">（回写优先于入库，入库优先于搬运 · 待确认阶段不占额度）</span>
       </span>
       <span class="faint">
         待确认任务点「选择文件」勾选回写范围
@@ -376,9 +463,9 @@ onUnmounted(() => {
         <div class="tv-task-head" @click="onOpenTask(t.game_id)">
           <span
             class="tv-dir"
-            :class="t.direction === 'writeback' ? 'up' : 'down'"
+            :class="t.direction === 'writeback' ? 'up' : t.direction === 'archive' ? 'archive' : 'down'"
           >
-            {{ t.direction === "writeback" ? "↑ 回写" : "↓ 搬运" }}
+            {{ t.direction === "writeback" ? "↑ 回写" : t.direction === "archive" ? "⇥ 入库" : "↓ 搬运" }}
           </span>
           <span class="tv-task-name">{{ t.game_name }}</span>
           <span class="tv-tag">{{ t.version_label }}</span>
@@ -405,12 +492,16 @@ onUnmounted(() => {
               <button :disabled="busy[t.task_id]" @click="hold(t)">暂缓</button>
               <button class="danger" :disabled="busy[t.task_id]" @click="cancel(t)">取消</button>
             </template>
-            <template v-else-if="lockedStage(t) && t.status === 'running'">
+            <template
+              v-else-if="
+                t.status === 'running' && !canPause(t) && !canCancel(t)
+              "
+            >
               <button disabled>处理中...</button>
             </template>
             <template v-else>
               <button
-                v-if="t.status === 'running'"
+                v-if="t.status === 'running' && canPause(t)"
                 :disabled="busy[t.task_id]"
                 @click="pause(t)"
               >
@@ -424,14 +515,14 @@ onUnmounted(() => {
                 恢复
               </button>
               <button
-                v-if="t.status === 'error'"
+                v-if="t.status === 'error' && !hasArchiveFailedActions(t)"
                 :disabled="busy[t.task_id]"
                 @click="retry(t)"
               >
                 重试
               </button>
               <button
-                v-if="t.status !== 'done'"
+                v-if="t.status !== 'done' && canCancel(t) && !hasArchiveFailedActions(t)"
                 class="danger"
                 :disabled="busy[t.task_id]"
                 @click="cancel(t)"
@@ -460,6 +551,18 @@ onUnmounted(() => {
 
         <div v-if="t.status === 'error' && t.failed_files.length" class="tv-failed">
           失败文件：{{ t.failed_files.slice(0, 5).join("、") }}{{ t.failed_files.length > 5 ? " 等" : "" }}
+          <template v-if="hasArchiveFailedActions(t)">
+            <div class="tv-failed-actions">
+              <button :disabled="busy[t.task_id]" @click="retryArchive(t)">仅重试失败文件</button>
+              <button class="danger" :disabled="busy[t.task_id]" @click="cancel(t)">
+                放弃并清理临时目录
+              </button>
+            </div>
+          </template>
+        </div>
+
+        <div v-if="t.status === 'done' && t.warning_message" class="tv-warning">
+          ⚠ {{ t.warning_message }}
         </div>
       </div>
     </div>
