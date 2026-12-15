@@ -43,7 +43,7 @@ SakuGame/
 | `confirm.ts` | 全局二次确认弹窗服务 |
 | `api.ts` | Tauri IPC 封装：仓库（含类型编辑与删除预览）、档案/版本删除预览、档案/版本与语言/启动配置、自定义语言词表与 Markdown 默认开关、可执行文件、黑名单、扫描、缓存池、搬运、v0.8.0 SSD → HDD 整游戏入库（预检 / 启动 / 重试失败文件）、启动、在线元数据、我的随笔与配图导入、启动器插件列表、版本更新检测、失效记录、应用路径与文件管理器直达、收藏架 CRUD（8 个命令）+ 事件（`scan://*` / `transfer://*` / `cache://usage` / `play://state`） |
 | `types.ts` | 与 Rust `models.rs` 对应的 TS 类型（snake_case 字段，与 serde 输出一致），含 `HomeScope`（含 `local`）、`StorageType`、`LaunchMode`、`LauncherInfo`、`AppUpdateInfo`、`ArchivePreflightResult`、`DeleteCachePreview`、`AppPathsInfo`、`CollectionRow`、`PlayStateEvent`、`TagItem`、版本语言与随笔字段 |
-| `homeFilterState.ts` | 主页筛选状态：模块级持久的搜索草稿 / 已生效词 / 历史（localStorage 10 条）/ 六维筛选（含元数据状态、版本语言）/ 面板展开；词表归一、跨字段 AND 搜索、`matchesScope` 统一范围口径（全部 / 缓存 / 本机 / 仓库）与 `jumpTo*` 覆盖式直达函数 |
+| `homeFilterState.ts` | 主页筛选状态：模块级持久的搜索草稿 / 已生效词 / 历史（localStorage 10 条）/ 六维筛选（作品类型 / 年份 / 标签 / 版本语言均支持 `+`/`-` 双态，含元数据状态与年龄）/ 面板展开；词表归一、跨字段 AND 搜索、`matchesScope` 统一范围口径与 `jumpTo*` 覆盖式直达函数 |
 | `homeSortState.ts` | v0.5.0 主页排序状态与比较器引擎：编号 / 标题名 / 档案时间 / 发售日四维度、顺序/逆序切换、缺失值沉底、`localStorage` 持久化 |
 | `homeSelectionState.ts` | v0.5.0 主页多选状态与批量操作辅助 |
 | `collectionSortState.ts` | v0.5.0 收藏架书架墙排序状态与比较器 |
@@ -55,7 +55,8 @@ SakuGame/
 | `components/TitleBar.vue` | 无边框暗色自定义标题栏（拖动、最小化、最大化/还原、关闭） |
 | `components/Sidebar.vue` | 左侧导航：仓库 / 收藏架 / 工具 / 系统分组、树形缩进、内联图标与计数徽章、超 2 个仓库折叠展开、全部 / 本机（0 项隐藏）/ 缓存 / 仓库N / 收藏架范围入口 |
 | `components/HomeSearchBar.vue` | v0.5.0 主页搜索栏：搜索历史下拉（空格增量拼接、单条删除、清空、Esc / 外部点击收起）、Enter 或「搜索」提交、独立清空只清搜索 |
-| `components/HomeFilterPanel.vue` | 主页筛选栏：计数胶囊 + 筛选按钮角标、六维面板（作品类型 / 年份 / 年龄 / 元数据状态 / 版本语言 / 标签）、草稿同步确认与重置、收起态生效条件摘要条 |
+| `components/DualStateFilterDropdown.vue` | 通用 `+ 包含 / - 排除` 双态多选下拉组件（支持分组、计数、关键字搜索与对齐方向配置） |
+| `components/HomeFilterPanel.vue` | 主页筛选栏：计数胶囊 + 筛选按钮角标、紧凑一行展开面板（4 项双态下拉 + 平铺年龄 / 元数据状态）、草稿同步确认与重置（无收起态摘要条） |
 | `components/HomeSortControl.vue` | v0.5.0 主页两段式排序胶囊：维度选择 + 顺序/逆序切换 |
 | `components/GameCard.vue` | 游戏卡片：封面、编号角标、多版本角标、右下角互斥角标（本机 / 缓存）、长标题自适应缩字号、多选勾选态、快捷下载元数据按钮 |
 | `components/LanguageMultiSelect.vue` | v0.6.0 版本语言多选下拉组件：触发框单行溢出 `+N` 收拢、默认 6 项 + 自定义项（含删除确认）+ 底部新增输入 |

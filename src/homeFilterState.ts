@@ -62,26 +62,32 @@ const DEFAULT_LANGUAGE_ORDER = ["机翻", "AI", "汉化", "官中", "日文", "�
 export type MetaStatusFilter = "all" | "unfetched" | "fetched";
 
 export interface AppliedFilter {
-  workTypes: string[];
-  years: number[];
+  includeWorkTypes: string[];
+  excludeWorkTypes: string[];
+  includeYears: number[];
+  excludeYears: number[];
   ages: string[];
   includeTags: string[];
   excludeTags: string[];
   /** v0.6.0 v3：元数据获取状态（单选；`all` 表示不筛选） */
   metaStatus: MetaStatusFilter;
-  /** v0.6.0 v3：版本语言（组内 OR；可含 `UNCONFIGURED_LANGUAGE`） */
-  languages: string[];
+  /** v0.6.0 v3 / v0.9.0：版本语言（`+` 组内 OR / `-` 排除；可含 `UNCONFIGURED_LANGUAGE`） */
+  includeLanguages: string[];
+  excludeLanguages: string[];
 }
 
 export function emptyFilter(): AppliedFilter {
   return {
-    workTypes: [],
-    years: [],
+    includeWorkTypes: [],
+    excludeWorkTypes: [],
+    includeYears: [],
+    excludeYears: [],
     ages: [],
     includeTags: [],
     excludeTags: [],
     metaStatus: "all",
-    languages: [],
+    includeLanguages: [],
+    excludeLanguages: [],
   };
 }
 
@@ -90,13 +96,16 @@ export const appliedFilter = reactive<AppliedFilter>(emptyFilter());
 
 /** 用新条件整体替换已生效筛选 */
 export function applyFilter(next: AppliedFilter) {
-  appliedFilter.workTypes = [...next.workTypes];
-  appliedFilter.years = [...next.years];
+  appliedFilter.includeWorkTypes = [...next.includeWorkTypes];
+  appliedFilter.excludeWorkTypes = [...next.excludeWorkTypes];
+  appliedFilter.includeYears = [...next.includeYears];
+  appliedFilter.excludeYears = [...next.excludeYears];
   appliedFilter.ages = [...next.ages];
   appliedFilter.includeTags = [...next.includeTags];
   appliedFilter.excludeTags = [...next.excludeTags];
   appliedFilter.metaStatus = next.metaStatus;
-  appliedFilter.languages = [...next.languages];
+  appliedFilter.includeLanguages = [...next.includeLanguages];
+  appliedFilter.excludeLanguages = [...next.excludeLanguages];
 }
 
 /** 清空首级筛选（不影响搜索词与仓库范围） */
@@ -107,13 +116,16 @@ export function resetFilter() {
 /** 生效条件总条数（筛选按钮角标） */
 export function countActiveFilters(f: AppliedFilter = appliedFilter): number {
   return (
-    f.workTypes.length +
-    f.years.length +
+    f.includeWorkTypes.length +
+    f.excludeWorkTypes.length +
+    f.includeYears.length +
+    f.excludeYears.length +
     f.ages.length +
     f.includeTags.length +
     f.excludeTags.length +
     (f.metaStatus !== "all" ? 1 : 0) +
-    f.languages.length
+    f.includeLanguages.length +
+    f.excludeLanguages.length
   );
 }
 
@@ -204,7 +216,7 @@ export function jumpToWorkTypeFilter(rawWorkType: string): boolean {
   const normalized = normalizeWorkType(rawWorkType);
   if (normalized === null || normalized === FALLBACK_OPTION) return false;
   clearSearch();
-  applyFilter({ ...emptyFilter(), workTypes: [normalized] });
+  applyFilter({ ...emptyFilter(), includeWorkTypes: [normalized] });
   filterPanelOpen.value = false;
   return true;
 }
@@ -278,12 +290,15 @@ export function matchesSearch(game: GameRow, keywords: string[]): boolean {
  * 任一维度生效时，缺少该维度元数据的档案（字段为 null）自然被排除。
  */
 export function matchesPrimaryFilter(game: GameRow, f: AppliedFilter = appliedFilter): boolean {
-  if (f.workTypes.length > 0) {
-    const value = normalizeWorkType(game.meta_work_type);
-    if (!value || !f.workTypes.includes(value)) return false;
+  if (f.includeWorkTypes.length > 0 || f.excludeWorkTypes.length > 0) {
+    const wt = normalizeWorkType(game.meta_work_type);
+    if (f.includeWorkTypes.length > 0 && (!wt || !f.includeWorkTypes.includes(wt))) return false;
+    if (f.excludeWorkTypes.length > 0 && wt && f.excludeWorkTypes.includes(wt)) return false;
   }
-  if (f.years.length > 0) {
-    if (game.meta_release_year === null || !f.years.includes(game.meta_release_year)) return false;
+  if (f.includeYears.length > 0 || f.excludeYears.length > 0) {
+    const year = game.meta_release_year;
+    if (f.includeYears.length > 0 && (year === null || !f.includeYears.includes(year))) return false;
+    if (f.excludeYears.length > 0 && year !== null && f.excludeYears.includes(year)) return false;
   }
   if (f.ages.length > 0) {
     const value = normalizeAge(game.meta_age_category);
@@ -298,13 +313,13 @@ export function matchesPrimaryFilter(game: GameRow, f: AppliedFilter = appliedFi
   // v0.6.0 v3：元数据状态（口径见 `meta_fetched`；历史数据降级为「未获取」）
   if (f.metaStatus === "unfetched" && game.meta_fetched) return false;
   if (f.metaStatus === "fetched" && !game.meta_fetched) return false;
-  // v0.6.0 v3：版本语言（组内 OR）；「未配置语言」= 没有任何有效版本配置语言
-  if (f.languages.length > 0) {
+  // v0.6.0 v3 / v0.9.0：版本语言（`+` 组内 OR / `-` 排除）；「未配置语言」= 没有任何有效版本配置语言
+  if (f.includeLanguages.length > 0 || f.excludeLanguages.length > 0) {
     const langs = game.version_languages ?? [];
-    const hit = f.languages.some((selected) =>
-      selected === UNCONFIGURED_LANGUAGE ? langs.length === 0 : langs.includes(selected),
-    );
-    if (!hit) return false;
+    const matchLang = (token: string) =>
+      token === UNCONFIGURED_LANGUAGE ? langs.length === 0 : langs.includes(token);
+    if (f.includeLanguages.length > 0 && !f.includeLanguages.some(matchLang)) return false;
+    if (f.excludeLanguages.length > 0 && f.excludeLanguages.some(matchLang)) return false;
   }
   return true;
 }
@@ -322,6 +337,44 @@ export function workTypeOptions(games: GameRow[]): string[] {
   }
   const ordered = WORK_TYPES.map((w) => w.name).filter((name) => seen.has(name));
   return seen.has(FALLBACK_OPTION) ? [...ordered, FALLBACK_OPTION] : ordered;
+}
+
+export interface WorkTypeGroupedOption {
+  key: string;
+  label: string;
+  group: string;
+  count: number;
+}
+
+/** 作品类型分组选项（游戏类 / 非游戏类 + 库内计数），供双态下拉消费 */
+export function workTypeOptionGroups(games: GameRow[]): WorkTypeGroupedOption[] {
+  const counts = new Map<string, number>();
+  for (const game of games) {
+    const value = normalizeWorkType(game.meta_work_type);
+    if (value) counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  const result: WorkTypeGroupedOption[] = [];
+  for (const w of WORK_TYPES) {
+    const count = counts.get(w.name);
+    if (count) {
+      result.push({
+        key: w.name,
+        label: w.name,
+        group: w.is_game ? "游戏类" : "非游戏类",
+        count,
+      });
+    }
+  }
+  const fallbackCount = counts.get(FALLBACK_OPTION);
+  if (fallbackCount) {
+    result.push({
+      key: FALLBACK_OPTION,
+      label: FALLBACK_OPTION,
+      group: "非游戏类",
+      count: fallbackCount,
+    });
+  }
+  return result;
 }
 
 /** 年份选项：降序 */
