@@ -32,9 +32,14 @@ interface CatalogTagMeta {
   id: string;
   name: string;
   source: "core" | "plugin";
-  legendKey: string;
-  legendLabel: string;
+  /** 全部/本体视图图例键：本体按 5 大组，插件按 pluginId 聚合 */
+  summaryLegendKey: string;
+  summaryLegendLabel: string;
+  /** 插件视图图例键：插件展开到每个具体子分组 */
+  detailLegendKey: string;
+  detailLegendLabel: string;
   groupLabel: string;
+  sourceBadge: string | null;
   color: string;
 }
 
@@ -99,8 +104,10 @@ async function loadCatalog() {
 /** 词表索引：只收录非 extra 的内置与已启用插件标签 */
 const catalogIndex = computed(() => {
   const byId = new Map<string, CatalogTagMeta>();
-  const legendOrder: Omit<LegendItem, "tagCount">[] = [];
-  const legendSeen = new Set<string>();
+  const summaryOrder: Omit<LegendItem, "tagCount">[] = [];
+  const summarySeen = new Set<string>();
+  const detailOrder: Omit<LegendItem, "tagCount">[] = [];
+  const detailSeen = new Set<string>();
 
   const dynamic = activeGroups.value;
   if (dynamic && dynamic.length > 0) {
@@ -108,15 +115,37 @@ const catalogIndex = computed(() => {
       if (group.scope === "extra") continue;
       const isPlugin = Boolean(group.pluginId);
       const source: "core" | "plugin" = isPlugin ? "plugin" : "core";
-      const legendKey = isPlugin ? `plugin:${group.pluginId}` : `core:${group.label}`;
-      const legendLabel = isPlugin ? group.badge || group.pluginId || group.label : group.label;
-      const color = isPlugin
+      const summaryLegendKey = isPlugin ? `plugin:${group.pluginId}` : `core:${group.label}`;
+      const summaryLegendLabel = isPlugin ? group.badge || group.pluginId || group.label : group.label;
+      const detailLegendKey = isPlugin
+        ? `plugin-group:${group.pluginId}:${group.label}`
+        : `core:${group.label}`;
+      const detailLegendLabel = group.label;
+
+      const groupColor = isPlugin
         ? resolveColor(group.color, DEFAULT_COLOR)
         : CORE_GROUP_COLORS[group.label] ?? DEFAULT_COLOR;
+      const summaryColor = isPlugin
+        ? resolveColor(group.pluginColor ?? group.color, DEFAULT_COLOR)
+        : groupColor;
 
-      if (!legendSeen.has(legendKey)) {
-        legendSeen.add(legendKey);
-        legendOrder.push({ key: legendKey, label: legendLabel, source, color });
+      if (!summarySeen.has(summaryLegendKey)) {
+        summarySeen.add(summaryLegendKey);
+        summaryOrder.push({
+          key: summaryLegendKey,
+          label: summaryLegendLabel,
+          source,
+          color: summaryColor,
+        });
+      }
+      if (isPlugin && !detailSeen.has(detailLegendKey)) {
+        detailSeen.add(detailLegendKey);
+        detailOrder.push({
+          key: detailLegendKey,
+          label: detailLegendLabel,
+          source,
+          color: groupColor,
+        });
       }
 
       for (const tag of group.tags) {
@@ -125,22 +154,25 @@ const catalogIndex = computed(() => {
           id: tag.id,
           name: tag.name,
           source,
-          legendKey,
-          legendLabel,
+          summaryLegendKey,
+          summaryLegendLabel,
+          detailLegendKey,
+          detailLegendLabel,
           groupLabel: group.label,
-          color,
+          sourceBadge: isPlugin ? group.badge || group.pluginId || null : null,
+          color: groupColor,
         });
       }
     }
-    return { byId, legendOrder };
+    return { byId, summaryOrder, detailOrder };
   }
 
   for (const groupName of STATIC_CORE_GROUPS) {
     const legendKey = `core:${groupName}`;
     const color = CORE_GROUP_COLORS[groupName] ?? DEFAULT_COLOR;
-    if (!legendSeen.has(legendKey)) {
-      legendSeen.add(legendKey);
-      legendOrder.push({ key: legendKey, label: groupName, source: "core", color });
+    if (!summarySeen.has(legendKey)) {
+      summarySeen.add(legendKey);
+      summaryOrder.push({ key: legendKey, label: groupName, source: "core", color });
     }
     for (const genre of STATIC_GENRES) {
       if (genre.category !== groupName || genre.scope === "extra" || genre.is_extra_zone) continue;
@@ -149,14 +181,17 @@ const catalogIndex = computed(() => {
         id: genre.id,
         name: genre.name,
         source: "core",
-        legendKey,
-        legendLabel: groupName,
+        summaryLegendKey: legendKey,
+        summaryLegendLabel: groupName,
+        detailLegendKey: legendKey,
+        detailLegendLabel: groupName,
         groupLabel: groupName,
+        sourceBadge: null,
         color,
       });
     }
   }
-  return { byId, legendOrder };
+  return { byId, summaryOrder, detailOrder };
 });
 
 /** 统计全库标签频次（只收纳 meta_tag_ids，单游戏内去重） */
@@ -203,13 +238,19 @@ const visibleTags = computed(() => {
   return filtered.slice(0, topN.value);
 });
 
+function tagLegendKey(tag: CatalogTagMeta): string {
+  return scope.value === "plugin" ? tag.detailLegendKey : tag.summaryLegendKey;
+}
+
 const legendItems = computed<LegendItem[]>(() => {
-  const { legendOrder } = catalogIndex.value;
+  const { summaryOrder, detailOrder } = catalogIndex.value;
+  const order = scope.value === "plugin" ? detailOrder : summaryOrder;
   const tagCountsByLegend = new Map<string, number>();
   for (const t of visibleTags.value) {
-    tagCountsByLegend.set(t.legendKey, (tagCountsByLegend.get(t.legendKey) ?? 0) + 1);
+    const k = tagLegendKey(t);
+    tagCountsByLegend.set(k, (tagCountsByLegend.get(k) ?? 0) + 1);
   }
-  return legendOrder
+  return order
     .filter((item) => (tagCountsByLegend.get(item.key) ?? 0) > 0)
     .map((item) => ({
       ...item,
@@ -350,7 +391,7 @@ function paintCanvas() {
 
   for (const item of placedBoxes) {
     const isHover = hovered !== null && hovered.id === item.tag.id;
-    const matchesFocus = !focus || item.tag.legendKey === focus;
+    const matchesFocus = !focus || tagLegendKey(item.tag) === focus;
 
     let alpha = item.baseAlpha;
     if (focus) {
@@ -438,6 +479,10 @@ watch(
     }
   },
 );
+
+watch(scope, () => {
+  focusedLegend.value = null;
+});
 
 watch(visibleTags, async () => {
   if (
@@ -544,8 +589,10 @@ onUnmounted(() => {
         >
           <div class="wc-tt-title">#{{ hoveredTag.name }}</div>
           <div class="wc-tt-sub">
-            {{ hoveredTag.legendLabel }}
-            <template v-if="hoveredTag.source === 'plugin'"> · 插件</template>
+            {{ hoveredTag.groupLabel }}
+            <template v-if="hoveredTag.source === 'plugin' && hoveredTag.sourceBadge">
+              · {{ hoveredTag.sourceBadge }}
+            </template>
             · {{ hoveredTag.count }} 部 ({{ tooltipPercent }}%)
           </div>
         </div>

@@ -912,6 +912,7 @@ export interface ActiveGroupInfo {
   pluginId: string | null;
   badge: string | null;
   color?: string | null;
+  pluginColor?: string | null;
   tags: ActiveTagInfo[];
 }
 
