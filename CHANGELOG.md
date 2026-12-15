@@ -13,26 +13,54 @@
 
 > 开发中的改动先累积于此；发版时整理为对应版本区块，移到下方「版本历史」并按倒序排列。
 
+---
+
+## 版本历史
+
+## [0.9.0] - 2026-12-15
+
+> **本期主题**：智能抽卡推荐与缓存池智能淘汰、浏览历史与库藏标签词云、主页紧凑双态筛选重构，以及面向公开测试的 `SakuLog/` 运行日志与崩溃落盘、关于页问题反馈入口与 NSIS 安装向导配置。
+> **数据结构**：schema v16 → v17，**平滑迁移**（`game_versions` 新增 `last_played_at`，新增 `algo_weights` / `eviction_events` / `recommend_feedback` 三张算法状态表与索引）。
+
 ### 新增功能
 
-- **v0.9.0 智能推荐与缓存池智能淘汰**：
+- **智能推荐与缓存池智能淘汰**：
   - **Schema v17**：`game_versions` 新增 `last_played_at`（心跳 tick 与退出 flush 时刷新的最近游玩时间）；新增 `algo_weights` / `eviction_events` / `recommend_feedback` 三张算法状态表与索引
   - **统一用户兴趣画像引擎**（`recommend.rs`）：全库 TF-IDF（标签 / 社团 / 系列 / 作品类型）+ 隐式行为加权（游玩时长、次数、收藏、随笔）与时间衰减，冷启动安全
   - **缓存池智能淘汰推荐**：6 维保留特征 + Pairwise 在线权重自学习 + 64 MiB 粒度 0-1 背包最小价值损失求解 + 保护期分层降级 + 可解释理由胶囊 + 14 天内回搬后悔信号闭环；新增 `get_eviction_plan` / `get_eviction_plan_for_bytes` / `submit_eviction_feedback` 命令
   - **多场景抽卡推荐**：即时 / 沉浸双模式、贝叶斯评分先验、UCB 探索、MMR 多样性重排、7 天冷却、随机扰动与「换一批」避开上一批；新增 `draw_recommendations` / `count_recommend_pool` / `record_recommend_feedback` / `clear_recommend_cooldown` 命令，以及默认 `#[ignore]` 的离线仿真基准 `tests/recommend_bench.rs`
-  - **前端**：侧栏「推荐」页替换占位（`RecommendView.vue`，对齐 02 号样板）；缓存不足智能淘汰弹窗（`EvictionRecommendDialog.vue`，对齐 01 号样板）并接入详情页搬运与入库弹窗，新增 `detect_cache_changes` 预检命令；主页与推荐页共用 `DualStateFilterDropdown` 统一筛选，清理已失效的 `.lang-filter-*` 样式
+  - **推荐与淘汰前端**：侧栏「推荐」页替换占位（`RecommendView.vue`）；缓存不足智能淘汰弹窗（`EvictionRecommendDialog.vue`）并接入详情页搬运与入库弹窗，新增 `detect_cache_changes` 预检命令
+- **浏览历史与库藏标签词云**：
+  - **浏览历史页**（`HistoryView.vue`、`viewHistoryState.ts`）：按今天 / 昨天 / 近 7 天 / 更早分组记录最近 100 条详情页浏览记录，支持单条移除与清空
+  - **库藏标签词云页**（`WordCloudView.vue`、`plugins.rs`）：拱面紧凑螺旋词云，支持内置 5 大组色系与插件词表 `GroupInfo.color` 分组配色、分层图例聚焦、来源与 Top N 过滤及点击直达主页筛选
+- **公开测试排障与分发支持**：
+  - **`SakuLog/` 运行日志与崩溃落盘**（`logger.rs`、`main.ts`、`commands.rs`）：按天轮转写入 `<exe 同级>/SakuLog/sakugame-YYYY-MM-DD.log`（保留 14 天、单文件软上限 10 MiB），注册 `std::panic::set_hook` 与前端未捕获异常转发（`log_frontend_error`）
+  - **「设置 → 关于」直达与反馈入口**（`SettingsView.vue`）：新增「SakuGame 运行日志路径」点击直达与「前往 GitHub Issues 提交反馈」入口
+  - **NSIS 安装向导配置**（`tauri.conf.json`、`build-release.bat`）：配置中文 `currentUser` 模式安装向导（支持自选路径、免管理员权限），`--bundle` 同步收拢绿色版 `SakuGame.exe` 与 NSIS 安装包
 
 ### 优化改进
 
-- 侧栏「推荐」入口去掉占位标记；从推荐页进入详情后返回推荐页，并保留本次抽卡结果与筛选状态
+- **主页紧凑双态筛选重构**：主页筛选改用紧凑一行双态下拉栏，并抽离通用 `DualStateFilterDropdown` 组件供主页与推荐页共用，清理已失效的 `.lang-filter-*` 样式
+- **推荐页体验与状态保持**：侧栏「推荐」入口去掉占位标记；从推荐页进入详情后返回推荐页，保留本次抽卡结果与筛选状态
+
+### Bug 修复
+
+- **推荐页布局修复**：修复推荐页多根节点导致 `v-show` 失效与主页内容重叠的问题
 
 ### 升级说明
 
 - **平滑迁移**：数据库 schema 由 v16 升至 v17，自动完成迁移；历史 `last_played_at` 留空（画像按「有游玩统计回退 updated_at → created_at」处理），既有数据全部保留
+- **升级方式**：替换绿色版 `SakuGame.exe` 或运行新版 NSIS 安装包原地覆盖即可（注意安装路径不要选 `C:\Program Files\`）
 
----
+### 已知问题
 
-## 版本历史
+- **不做无确认的池满静默淘汰**：缓存池满时弹窗给出智能淘汰推荐并由用户确认（涉及存档变更仍需勾选回写），不会静默删除缓存
+- **存档变更不随进程退出自动触发**：存档变更仍仅在移出缓存时检测一次
+- **不支持多变更组**：单变更组，无历史版本备份
+- **边缘路径自动化测试覆盖有限**：崩溃恢复、回写抢占、紧凑型全流程等主要依赖实机验证
+- **外部插件依赖本机环境与路径配置**：主程序默认内置 Steam 数据源；通过 `SakuPlugin/` 接入外部 Python 插件时需本机已安装可用 Python 3，使用启动器插件时需在插件配置中填写对应外部工具路径
+- **版本判定与手动版本边界**：扫描期版本目录直属只认 `.exe` 或压缩包（纯 `.bat`/`.cmd` 目录需「手动新建版本」兜底）；手动新建的版本不参与缺失判定；压缩包型版本在 HDD 搬运前或 SSD 状态下均不可直接启动或指定启动项
+- **NSIS 安装目录权限**：`SakuMeta/`、`SakuPlugin/` 与 `SakuLog/` 位于 `SakuGame.exe` 同级目录，安装时请勿手动选入 `C:\Program Files\` 等受系统权限保护的目录
 
 ## [0.8.0] - 2026-12-15
 
