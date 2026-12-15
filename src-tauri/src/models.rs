@@ -1235,3 +1235,95 @@ pub struct EvictionFeedbackPayload {
     /// (version_id, 5 维特征)
     pub candidate_features: Vec<(i64, Vec<f64>)>,
 }
+
+// ---------------------------------------------------------------------------
+// v0.9.0 Phase 3：多场景抽卡推荐
+// ---------------------------------------------------------------------------
+
+/// 抽卡筛选条件（不含元数据状态；空数组 = 该维度不筛）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecommendFilter {
+    /// 作品类型 +（组内 OR；归一化中文名）
+    pub include_work_types: Vec<String>,
+    /// 作品类型 -（命中即排除）
+    pub exclude_work_types: Vec<String>,
+    /// 发售年份 +（`"2024"` 形式，组内 OR）
+    pub include_years: Vec<String>,
+    pub exclude_years: Vec<String>,
+    /// 年龄标签（组内 OR；归一化名）
+    pub ages: Vec<String>,
+    /// 标签 +（组内 AND，词表 ID）
+    pub include_tags: Vec<String>,
+    pub exclude_tags: Vec<String>,
+    /// 版本语言 +（组内 OR；`__UNCONFIGURED__` = 未配置语言）
+    pub include_languages: Vec<String>,
+    pub exclude_languages: Vec<String>,
+    /// 仓库 +（组内 OR；`local` / `cache` / `repo:<id>`）
+    pub include_repos: Vec<String>,
+    pub exclude_repos: Vec<String>,
+}
+
+/// 抽卡请求
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DrawRecommendRequest {
+    /// `instant` / `immersive`
+    pub mode: String,
+    /// 1~10，默认 3
+    pub count: usize,
+    pub filter: RecommendFilter,
+    /// 「换一批」时传上一批展示过的 game_id，优先避开
+    pub exclude_game_ids: Vec<i64>,
+}
+
+impl Default for DrawRecommendRequest {
+    fn default() -> Self {
+        Self {
+            mode: "instant".to_string(),
+            count: 3,
+            filter: RecommendFilter::default(),
+            exclude_game_ids: Vec::new(),
+        }
+    }
+}
+
+/// 抽卡结果卡片
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecommendCardItem {
+    pub game_id: i64,
+    pub display_name: String,
+    pub cover_path: Option<String>,
+    pub maker_name: Option<String>,
+    pub work_type: Option<String>,
+    pub release_year: Option<i32>,
+    pub age_category: Option<String>,
+    pub languages: Vec<String>,
+    /// 元数据标签词表 ID 列表（与筛选词表一致）
+    pub tags: Vec<String>,
+    pub rating: Option<f64>,
+    /// `ssd_local` / `hdd_cached` / `hdd_cold`
+    pub storage_kind: String,
+    pub repo_name: String,
+    pub size_bytes: i64,
+    pub selected_version_id: Option<i64>,
+    pub reasons: Vec<EvictionReasonChip>,
+    pub score: f64,
+}
+
+/// 抽卡结果
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DrawRecommendResult {
+    pub pool_total: usize,
+    pub library_total: usize,
+    pub cooldown_count: usize,
+    pub items: Vec<RecommendCardItem>,
+}
+
+/// 候选池计数（只做过滤与冷却统计，不写 shown 曝光）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecommendPoolCount {
+    pub pool_total: usize,
+    pub library_total: usize,
+    pub cooldown_count: usize,
+}

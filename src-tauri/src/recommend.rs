@@ -9,9 +9,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::db::Db;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::models::{
-    EvictionCandidate, EvictionFeedbackPayload, EvictionPlanResult, EvictionReasonChip,
+    DrawRecommendRequest, DrawRecommendResult, EvictionCandidate, EvictionFeedbackPayload,
+    EvictionPlanResult, EvictionReasonChip, RecommendCardItem, RecommendFilter, RecommendPoolCount,
 };
 
 // ---------------------------------------------------------------------------
@@ -66,6 +67,26 @@ pub const RECOMMEND_MMR_TOP_M: usize = 30;
 pub const RECOMMEND_COOLDOWN_DAYS: i64 = 7;
 /// 抽卡推荐：随机扰动上界（`[0, 0.14]`）
 pub const RECOMMEND_NOISE_MAX: f64 = 0.14;
+/// 抽卡推荐：即时 / 沉浸模型在 `algo_weights` 里的 key
+pub const RECOMMEND_MODEL_INSTANT: &str = "rec_instant";
+pub const RECOMMEND_MODEL_IMMERSIVE: &str = "rec_immersive";
+/// 抽卡推荐：搬运代价 Cost 归一化参考体积（30 GiB）
+pub const RECOMMEND_COST_REF_BYTES: i64 = 30 * 1024 * 1024 * 1024;
+/// 抽卡推荐：MMR 相似度惩罚 —— 同社团 / 同系列
+pub const RECOMMEND_MMR_SAME_MAKER: f64 = 0.30;
+pub const RECOMMEND_MMR_SAME_SERIES: f64 = 0.20;
+/// 抽卡推荐：高口碑理由胶囊阈值（原始 0~5 评分）
+pub const RECOMMEND_HIGH_RATING: f64 = 4.5;
+/// 抽卡推荐：契合标签理由胶囊阈值（画像相似度）
+pub const RECOMMEND_SIM_CHIP_THRESHOLD: f64 = 0.50;
+/// 抽卡推荐：`dismissed` 温和负向微调学习率
+pub const RECOMMEND_FEEDBACK_ETA: f64 = 0.02;
+/// 抽卡推荐：理由胶囊「近期复访」窗口（天）
+pub const RECOMMEND_REVISIT_DAYS: i64 = 7;
+/// 与主页筛选一致的「未配置语言」哨兵
+pub const RECOMMEND_UNCONFIGURED_LANGUAGE: &str = "__UNCONFIGURED__";
+/// `settings` 里的累计抽卡次数键（U C B 的 N_draw）
+const RECOMMEND_DRAW_COUNT_KEY: &str = "recommend_draw_count";
 
 /// 特征词条前缀：标签 / 社团 / 系列 / 作品类型（避免不同维度同名串维）
 const TERM_TAG: &str = "tag:";
@@ -399,19 +420,28 @@ pub struct EvictionPlanInput<'a> {
     pub busy_reason: &'a dyn Fn(i64) -> Option<String>,
 }
 
-/// 读取 `eviction` 保留价值权重；缺失或非法时回退先验。
-pub fn load_eviction_weights(conn: &Connection) -> AppResult<[f64; 5]> {
+/// 读取指定模型的 5 维权重；缺失或非法时回退默认值。
+fn load_model_weights(
+    conn: &Connection,
+    model_key: &str,
+    default: [f64; 5],
+) -> AppResult<[f64; 5]> {
     let raw: Option<String> = conn
         .query_row(
-            "SELECT weights_json FROM algo_weights WHERE model_key='eviction'",
-            [],
+            "SELECT weights_json FROM algo_weights WHERE model_key=?1",
+            params![model_key],
             |r| r.get(0),
         )
         .optional()?;
     Ok(raw
         .as_deref()
         .and_then(parse_weights)
-        .unwrap_or(EVICTION_PRIOR_WEIGHTS))
+        .unwrap_or(default))
+}
+
+/// 读取 `eviction` 保留价值权重；缺失或非法时回退先验。
+pub fn load_eviction_weights(conn: &Connection) -> AppResult<[f64; 5]> {
+    load_model_weights(conn, "eviction", EVICTION_PRIOR_WEIGHTS)
 }
 
 fn parse_weights(raw: &str) -> Option<[f64; 5]> {
@@ -449,12 +479,17 @@ fn rfc3339_from_ts(ts: i64) -> String {
         .unwrap_or_else(|| chrono::Utc::now().to_rfc3339())
 }
 
-fn save_eviction_weights(conn: &Connection, w: &[f64; 5], now_ts: i64) -> AppResult<()> {
+fn save_model_weights(
+    conn: &Connection,
+    model_key: &str,
+    w: &[f64; 5],
+    now_ts: i64,
+) -> AppResult<()> {
     let json = serde_json::to_string(w).unwrap_or_else(|_| "[]".to_string());
     conn.execute(
         "INSERT OR REPLACE INTO algo_weights(model_key, weights_json, updated_at)
-         VALUES('eviction', ?1, ?2)",
-        params![json, rfc3339_from_ts(now_ts)],
+         VALUES(?1, ?2, ?3)",
+        params![model_key, json, rfc3339_from_ts(now_ts)],
     )?;
     Ok(())
 }
@@ -569,7 +604,7 @@ pub fn submit_eviction_feedback(
 
     let created_at = rfc3339_from_ts(now_ts);
     let tx = conn.unchecked_transaction()?;
-    save_eviction_weights(&tx, &weights, now_ts)?;
+    save_model_weights(&tx, "eviction", &weights, now_ts)?;
 
     let mut selected: Vec<i64> = sel.iter().copied().collect();
     selected.sort_unstable();
@@ -655,7 +690,7 @@ fn on_version_recached_conn(conn: &Connection, version_id: i64, now_ts: i64) -> 
     let mut weights = load_eviction_weights(conn)?;
     regret_update(&mut weights, &x, days);
     let tx = conn.unchecked_transaction()?;
-    save_eviction_weights(&tx, &weights, now_ts)?;
+    save_model_weights(&tx, "eviction", &weights, now_ts)?;
     insert_eviction_event(
         &tx,
         version_id,
@@ -1214,6 +1249,965 @@ pub fn build_eviction_plan(
         need_expand,
         candidates,
     })
+}
+
+// ---------------------------------------------------------------------------
+// v0.9.0 Phase 3：多场景抽卡推荐（即时 / 沉浸 + 贝叶斯先验 + UCB + MMR + 冷却 + 6 维筛选）
+// ---------------------------------------------------------------------------
+
+/// 抽卡引擎选项（正式命令走默认值；单测与离线基准可固定 seed、关闭 MMR 做消融）
+#[derive(Debug, Clone, Copy)]
+pub struct DrawOptions {
+    pub seed: Option<u64>,
+    pub enable_mmr: bool,
+}
+
+impl Default for DrawOptions {
+    fn default() -> Self {
+        Self {
+            seed: None,
+            enable_mmr: true,
+        }
+    }
+}
+
+/// XorShift64 轻量 PRNG（标准库手写，不改 Cargo 依赖）
+struct RecommendRng {
+    state: u64,
+}
+
+impl RecommendRng {
+    /// SplitMix64 搅拌种子，避免低熵时间种子产生相似序列
+    fn new(seed: u64) -> Self {
+        let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        Self {
+            state: if z == 0 { 0x9E37_79B9_7F4A_7C15 } else { z },
+        }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.state = x;
+        x
+    }
+
+    /// [0, 1)
+    fn unit(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// [0, 0.14] 随机扰动
+    fn noise(&mut self) -> f64 {
+        self.unit() * RECOMMEND_NOISE_MAX
+    }
+}
+
+/// 正式调用种子：时间纳秒 + 原子计数
+fn production_seed() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+    nanos ^ counter.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+fn normalize_recommend_mode(mode: &str) -> AppResult<&'static str> {
+    match mode {
+        "instant" => Ok("instant"),
+        "immersive" => Ok("immersive"),
+        other => Err(AppError::InvalidInput(format!(
+            "未知推荐模式：{other}（应为 instant / immersive）"
+        ))),
+    }
+}
+
+fn recommend_model_key(mode: &str) -> &'static str {
+    match mode {
+        "immersive" => RECOMMEND_MODEL_IMMERSIVE,
+        _ => RECOMMEND_MODEL_INSTANT,
+    }
+}
+
+/// 读取抽卡模式对应的在线权重；缺失时回退拍板默认 β
+pub fn load_recommend_weights(conn: &Connection, mode: &str) -> AppResult<[f64; 5]> {
+    let (key, default) = match mode {
+        "immersive" => (RECOMMEND_MODEL_IMMERSIVE, RECOMMEND_BETA_IMMERSIVE),
+        _ => (RECOMMEND_MODEL_INSTANT, RECOMMEND_BETA_INSTANT),
+    };
+    load_model_weights(conn, key, default)
+}
+
+/// 全库有效游戏（推荐卡片数据源，内部结构）
+#[derive(Debug, Clone)]
+struct RecommendGame {
+    game_id: i64,
+    display_name: String,
+    cover_path: Option<String>,
+    maker_name: Option<String>,
+    maker_id: Option<String>,
+    series_name: Option<String>,
+    work_type: Option<String>,
+    age_category: Option<String>,
+    release_year: Option<i32>,
+    languages: Vec<String>,
+    tags: Vec<String>,
+    rating: Option<f64>,
+    storage_kind: &'static str,
+    repo_id: i64,
+    repo_name: String,
+    size_bytes: i64,
+    selected_version_id: Option<i64>,
+    total_play_count: i64,
+    total_duration_secs: i64,
+    last_played_ts: Option<i64>,
+}
+
+fn normalize_work_type(raw: Option<&str>) -> Option<String> {
+    let value = raw?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let catalog = crate::catalog::catalog();
+    if catalog.is_work_type_name(value) {
+        return Some(value.to_string());
+    }
+    if let Some(wt) = catalog.work_type_by_code(value) {
+        return Some(wt.name.clone());
+    }
+    Some("其他/未分类".to_string())
+}
+
+fn normalize_age(raw: Option<&str>) -> Option<String> {
+    let value = raw?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if crate::catalog::catalog().is_age_category(value) {
+        Some(value.to_string())
+    } else {
+        Some("其他/未分类".to_string())
+    }
+}
+
+fn load_recommend_library(conn: &Connection) -> AppResult<Vec<RecommendGame>> {
+    let mut cached_versions: HashSet<i64> = HashSet::new();
+    {
+        let mut stmt = conn.prepare("SELECT version_id FROM cache_entries WHERE status='ok'")?;
+        let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+        for row in rows {
+            cached_versions.insert(row?);
+        }
+    }
+
+    struct VerAgg {
+        folder_versions: Vec<(i64, i64)>,
+        languages: Vec<String>,
+        total_play_count: i64,
+        total_duration_secs: i64,
+        last_played_ts: Option<i64>,
+        cached_any: bool,
+    }
+    let mut aggs: HashMap<i64, VerAgg> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, game_id, game_type, size_bytes, languages_json, play_count,
+                    play_duration_secs, last_played_at, updated_at, created_at
+             FROM game_versions WHERE status = 'ok' ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, i64>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, String>(9)?,
+            ))
+        })?;
+        for row in rows {
+            let (
+                vid,
+                gid,
+                game_type,
+                size_bytes,
+                languages_json,
+                play_count,
+                duration,
+                last_played_at,
+                updated_at,
+                created_at,
+            ) = row?;
+            let agg = aggs.entry(gid).or_insert_with(|| VerAgg {
+                folder_versions: Vec::new(),
+                languages: Vec::new(),
+                total_play_count: 0,
+                total_duration_secs: 0,
+                last_played_ts: None,
+                cached_any: false,
+            });
+            if game_type == "folder" {
+                agg.folder_versions.push((vid, size_bytes.max(0)));
+            }
+            agg.total_play_count += play_count.max(0);
+            agg.total_duration_secs += duration.max(0);
+            let has_stats = play_count > 0 || duration > 0;
+            let ts = last_played_at
+                .as_deref()
+                .and_then(parse_ts)
+                .or_else(|| {
+                    if has_stats {
+                        parse_ts(&updated_at).or_else(|| parse_ts(&created_at))
+                    } else {
+                        None
+                    }
+                });
+            if let Some(ts) = ts {
+                agg.last_played_ts =
+                    Some(agg.last_played_ts.map_or(ts, |cur| cur.max(ts)));
+            }
+            for lang in parse_tags(&languages_json) {
+                if !agg.languages.contains(&lang) {
+                    agg.languages.push(lang);
+                }
+            }
+            if cached_versions.contains(&vid) {
+                agg.cached_any = true;
+            }
+        }
+    }
+
+    let mut library: Vec<RecommendGame> = Vec::new();
+    let mut stmt = conn.prepare(
+        "SELECT g.id, g.display_name, g.cover_path, g.selected_version_id,
+                g.repository_id, r.name, r.storage_type,
+                gm.maker_name, gm.maker_id, gm.series_name, gm.work_type, gm.age_category,
+                gm.release_date, gm.rating, gm.tags_json, gm.cover_local
+         FROM games g
+         JOIN repositories r ON r.id = g.repository_id
+         LEFT JOIN game_metadata gm ON gm.game_id = g.id
+         WHERE g.status = 'ok'
+         ORDER BY g.id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<i64>>(3)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
+            r.get::<_, Option<String>>(7)?,
+            r.get::<_, Option<String>>(8)?,
+            r.get::<_, Option<String>>(9)?,
+            r.get::<_, Option<String>>(10)?,
+            r.get::<_, Option<String>>(11)?,
+            r.get::<_, Option<String>>(12)?,
+            r.get::<_, Option<f64>>(13)?,
+            r.get::<_, Option<String>>(14)?,
+            r.get::<_, Option<String>>(15)?,
+        ))
+    })?;
+    for row in rows {
+        let (
+            gid,
+            display_name,
+            cover_path,
+            selected_version_id,
+            repo_id,
+            repo_name,
+            storage_type,
+            maker_name,
+            maker_id,
+            series_name,
+            work_type,
+            age_category,
+            release_date,
+            rating,
+            tags_json,
+            meta_cover_local,
+        ) = row?;
+        let Some(agg) = aggs.get(&gid) else {
+            continue;
+        };
+        // 没有任何可启动的文件夹版本（如全压缩包）→ 不可推荐
+        if agg.folder_versions.is_empty() {
+            continue;
+        }
+        let selected = selected_version_id
+            .filter(|id| agg.folder_versions.iter().any(|(vid, _)| vid == id))
+            .or_else(|| agg.folder_versions.first().map(|(vid, _)| *vid));
+        let Some(selected) = selected else {
+            continue;
+        };
+        let size_bytes = agg
+            .folder_versions
+            .iter()
+            .find(|(vid, _)| *vid == selected)
+            .map(|(_, size)| *size)
+            .unwrap_or(0);
+        let storage_kind = if storage_type == "ssd" {
+            "ssd_local"
+        } else if agg.cached_any {
+            "hdd_cached"
+        } else {
+            "hdd_cold"
+        };
+        let tags = tags_json.as_deref().map(parse_tags).unwrap_or_default();
+        library.push(RecommendGame {
+            game_id: gid,
+            display_name,
+            cover_path: meta_cover_local
+                .filter(|s| !s.trim().is_empty())
+                .or(cover_path),
+            maker_name,
+            maker_id: maker_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            series_name: series_name
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            work_type: normalize_work_type(work_type.as_deref()),
+            age_category: normalize_age(age_category.as_deref()),
+            release_year: crate::commands::parse_release_year(release_date.as_deref()),
+            languages: agg.languages.clone(),
+            tags,
+            rating,
+            storage_kind,
+            repo_id,
+            repo_name,
+            size_bytes,
+            selected_version_id: Some(selected),
+            total_play_count: agg.total_play_count,
+            total_duration_secs: agg.total_duration_secs,
+            last_played_ts: agg.last_played_ts,
+        });
+    }
+    Ok(library)
+}
+
+fn matches_recommend_filter(g: &RecommendGame, f: &RecommendFilter) -> bool {
+    // 作品类型：+ 组内 OR，- 排除
+    if !f.include_work_types.is_empty() {
+        match g.work_type.as_deref() {
+            Some(wt) if f.include_work_types.iter().any(|x| x == wt) => {}
+            _ => return false,
+        }
+    }
+    if let Some(wt) = g.work_type.as_deref() {
+        if f.exclude_work_types.iter().any(|x| x == wt) {
+            return false;
+        }
+    }
+    // 年份：+ 组内 OR（字符串），- 排除
+    if let Some(year) = g.release_year {
+        let year_key = year.to_string();
+        if !f.include_years.is_empty() && !f.include_years.iter().any(|x| x == &year_key) {
+            return false;
+        }
+        if f.exclude_years.iter().any(|x| x == &year_key) {
+            return false;
+        }
+    } else if !f.include_years.is_empty() {
+        return false;
+    }
+    // 年龄标签：+ 组内 OR
+    if !f.ages.is_empty() {
+        match g.age_category.as_deref() {
+            Some(age) if f.ages.iter().any(|x| x == age) => {}
+            _ => return false,
+        }
+    }
+    // 标签：+ 组内 AND，- 命中即排除
+    for tag in &f.include_tags {
+        if !g.tags.iter().any(|t| t == tag) {
+            return false;
+        }
+    }
+    for tag in &f.exclude_tags {
+        if g.tags.iter().any(|t| t == tag) {
+            return false;
+        }
+    }
+    // 版本语言：+ 组内 OR（含「未配置语言」哨兵），- 命中即排除
+    let lang_match = |token: &str| -> bool {
+        if token == RECOMMEND_UNCONFIGURED_LANGUAGE {
+            g.languages.is_empty()
+        } else {
+            g.languages.iter().any(|l| l == token)
+        }
+    };
+    if !f.include_languages.is_empty()
+        && !f.include_languages.iter().any(|token| lang_match(token))
+    {
+        return false;
+    }
+    if f.exclude_languages.iter().any(|token| lang_match(token)) {
+        return false;
+    }
+    // 仓库：+ 组内 OR，- 命中即排除
+    let repo_match = |key: &str| -> bool {
+        match key {
+            "local" => g.storage_kind == "ssd_local",
+            "cache" => g.storage_kind == "hdd_cached",
+            _ => key
+                .strip_prefix("repo:")
+                .and_then(|id| id.trim().parse::<i64>().ok())
+                .is_some_and(|rid| rid == g.repo_id),
+        }
+    };
+    if !f.include_repos.is_empty() && !f.include_repos.iter().any(|key| repo_match(key)) {
+        return false;
+    }
+    if f.exclude_repos.iter().any(|key| repo_match(key)) {
+        return false;
+    }
+    true
+}
+
+struct RecommendPool {
+    library: Vec<RecommendGame>,
+    pool_indices: Vec<usize>,
+    library_total: usize,
+    cooldown_count: usize,
+}
+
+fn load_recommend_feedback_stats(
+    conn: &Connection,
+    now_ts: i64,
+) -> AppResult<(HashMap<i64, i64>, HashSet<i64>)> {
+    let mut shown: HashMap<i64, i64> = HashMap::new();
+    let mut cooldown: HashSet<i64> = HashSet::new();
+    let mut stmt = conn.prepare("SELECT game_id, action, cooldown_until FROM recommend_feedback")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (game_id, action, cooldown_until) = row?;
+        if action == "shown" {
+            *shown.entry(game_id).or_insert(0) += 1;
+        }
+        if let Some(until) = cooldown_until.as_deref().and_then(parse_ts) {
+            if until > now_ts {
+                cooldown.insert(game_id);
+            }
+        }
+    }
+    Ok((shown, cooldown))
+}
+
+fn build_recommend_pool(
+    conn: &Connection,
+    filter: &RecommendFilter,
+    now_ts: i64,
+) -> AppResult<RecommendPool> {
+    let library = load_recommend_library(conn)?;
+    let (_, cooldown_games) = load_recommend_feedback_stats(conn, now_ts)?;
+    let library_total = library.len();
+    let mut pool_indices = Vec::new();
+    let mut cooldown_count = 0usize;
+    for (i, game) in library.iter().enumerate() {
+        if !matches_recommend_filter(game, filter) {
+            continue;
+        }
+        if cooldown_games.contains(&game.game_id) {
+            cooldown_count += 1;
+            continue;
+        }
+        pool_indices.push(i);
+    }
+    Ok(RecommendPool {
+        library,
+        pool_indices,
+        library_total,
+        cooldown_count,
+    })
+}
+
+/// 候选池计数：只做过滤与冷却统计，不写 shown 曝光
+pub fn count_recommend_pool(
+    conn: &Connection,
+    filter: &RecommendFilter,
+    now_ts: i64,
+) -> AppResult<RecommendPoolCount> {
+    let pool = build_recommend_pool(conn, filter, now_ts)?;
+    Ok(RecommendPoolCount {
+        pool_total: pool.pool_indices.len(),
+        library_total: pool.library_total,
+        cooldown_count: pool.cooldown_count,
+    })
+}
+
+fn load_draw_count(conn: &Connection) -> AppResult<i64> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            params![RECOMMEND_DRAW_COUNT_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or(0)
+        .max(0))
+}
+
+fn save_draw_count(conn: &Connection, value: i64) -> AppResult<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO settings(key, value) VALUES(?1, ?2)",
+        params![RECOMMEND_DRAW_COUNT_KEY, value.to_string()],
+    )?;
+    Ok(())
+}
+
+fn rating_normalized(rating: Option<f64>) -> Option<f64> {
+    rating.map(|r| (r / 5.0).clamp(0.0, 1.0))
+}
+
+fn library_rating_mean(library: &[RecommendGame]) -> f64 {
+    let mut sum = 0.0;
+    let mut n = 0usize;
+    for g in library {
+        if let Some(r) = rating_normalized(g.rating) {
+            sum += r;
+            n += 1;
+        }
+    }
+    if n > 0 {
+        sum / n as f64
+    } else {
+        RECOMMEND_RATING_FALLBACK
+    }
+}
+
+/// 贝叶斯平滑评分先验：`(v_j·R_j + m0·R̄) / (v_j + m0)`。
+/// 表内不存评分样本数，取 v_j = 有评分 ? 1 : 0；评分缺失 / 全库无分回退到均值（再回退 0.5）。
+fn bayesian_q_hat(rating: Option<f64>, rating_mean: f64) -> f64 {
+    let v = if rating.is_some() { 1.0 } else { 0.0 };
+    let r = rating_normalized(rating).unwrap_or(rating_mean);
+    (v * r + RECOMMEND_BAYES_M0 * rating_mean) / (v + RECOMMEND_BAYES_M0)
+}
+
+fn recommend_ready(g: &RecommendGame) -> f64 {
+    match g.storage_kind {
+        "ssd_local" | "hdd_cached" => 1.0,
+        _ => 0.0,
+    }
+}
+
+/// 未缓存 HDD 的搬运代价：`ln(1 + size) / ln(1 + 30 GiB)`；SSD / 已缓存为 0
+fn recommend_cost(g: &RecommendGame) -> f64 {
+    if recommend_ready(g) > 0.0 {
+        return 0.0;
+    }
+    let size = g.size_bytes.max(0) as f64;
+    let ref_size = RECOMMEND_COST_REF_BYTES as f64;
+    (1.0 + size).ln() / (1.0 + ref_size).ln()
+}
+
+/// UCB 未玩探索奖励（N_draw = 累计抽卡次数，n_shown = 该游戏累计曝光次数）
+fn recommend_explore(total_play_count: i64, n_shown: i64, n_draw: i64) -> f64 {
+    if total_play_count != 0 {
+        return 0.0;
+    }
+    let num = (n_draw.max(0) as f64 + 2.0).ln();
+    let den = n_shown.max(0) as f64 + 1.0;
+    (num / den).max(0.0).sqrt()
+}
+
+/// 打分特征 `[Sim, Q_hat, Ready, -Cost, Explore]`（与拍板 β 顺序一致）
+fn recommend_feature_vector(
+    g: &RecommendGame,
+    profile: &UserProfile,
+    rating_mean: f64,
+    n_draw: i64,
+    n_shown: i64,
+) -> [f64; 5] {
+    let sim = profile.similarity(g.game_id).clamp(0.0, 1.0);
+    let q_hat = bayesian_q_hat(g.rating, rating_mean);
+    let ready = recommend_ready(g);
+    let cost = recommend_cost(g);
+    let explore = recommend_explore(g.total_play_count, n_shown, n_draw);
+    [sim, q_hat, ready, -cost, explore]
+}
+
+fn build_recommend_reasons(
+    g: &RecommendGame,
+    mode: &str,
+    features: &[f64; 5],
+    profile_ready: bool,
+    now_ts: i64,
+) -> Vec<EvictionReasonChip> {
+    let mut chips: Vec<EvictionReasonChip> = Vec::new();
+    let (label, tone) = match g.storage_kind {
+        "ssd_local" => ("本机即玩 · 零搬运".to_string(), "pos"),
+        "hdd_cached" => ("已在缓存池 · 即玩".to_string(), "pos"),
+        _ => (
+            format!("需从 HDD 搬运 · 约 {}", format_size(g.size_bytes)),
+            "neg",
+        ),
+    };
+    chips.push(EvictionReasonChip {
+        label,
+        tone: tone.to_string(),
+    });
+
+    if profile_ready && features[0] >= RECOMMEND_SIM_CHIP_THRESHOLD {
+        chips.push(EvictionReasonChip {
+            label: "契合常玩标签".to_string(),
+            tone: "pos".to_string(),
+        });
+    }
+    if mode == "immersive" {
+        if let Some(rating) = g.rating {
+            if rating >= RECOMMEND_HIGH_RATING {
+                chips.push(EvictionReasonChip {
+                    label: format!("高口碑先验 {rating:.1}"),
+                    tone: "pos".to_string(),
+                });
+            }
+        }
+    }
+    if g.total_play_count == 0 {
+        chips.push(EvictionReasonChip {
+            label: "吃灰未玩探索".to_string(),
+            tone: "pos".to_string(),
+        });
+    } else if g
+        .last_played_ts
+        .is_some_and(|ts| now_ts - ts <= RECOMMEND_REVISIT_DAYS * 86_400)
+    {
+        chips.push(EvictionReasonChip {
+            label: "近期复访偏好".to_string(),
+            tone: "pos".to_string(),
+        });
+    } else if g.total_duration_secs >= 3600 {
+        chips.push(EvictionReasonChip {
+            label: format!("累计游玩 {:.1} 小时", g.total_duration_secs as f64 / 3600.0),
+            tone: "pos".to_string(),
+        });
+    } else {
+        chips.push(EvictionReasonChip {
+            label: "曾游玩过".to_string(),
+            tone: "pos".to_string(),
+        });
+    }
+    chips.truncate(3);
+    chips
+}
+
+fn tag_cosine(a: &[String], b: &[String]) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let inter = a.iter().filter(|t| b.iter().any(|x| x == *t)).count() as f64;
+    let denom = (a.len() as f64 * b.len() as f64).sqrt();
+    if denom > 0.0 {
+        (inter / denom).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// MMR 的条目相似度：标签余弦 + 同社团 / 同系列惩罚
+fn item_similarity(a: &RecommendGame, b: &RecommendGame) -> f64 {
+    let mut sim = tag_cosine(&a.tags, &b.tags);
+    if a.maker_id.is_some() && a.maker_id == b.maker_id {
+        sim += RECOMMEND_MMR_SAME_MAKER;
+    }
+    if a.series_name.is_some() && a.series_name == b.series_name {
+        sim += RECOMMEND_MMR_SAME_SERIES;
+    }
+    sim.clamp(0.0, 1.0)
+}
+
+#[derive(Debug, Clone)]
+struct ScoredGame {
+    /// 在 `RecommendPool.library` 中的下标
+    idx: usize,
+    score: f64,
+    features: [f64; 5],
+}
+
+fn compare_scored(a: &ScoredGame, b: &ScoredGame, library: &[RecommendGame]) -> std::cmp::Ordering {
+    b.score
+        .partial_cmp(&a.score)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then_with(|| library[a.idx].game_id.cmp(&library[b.idx].game_id))
+}
+
+/// MMR 多样性重排：返回 `cands` 中被选中项的下标（按选择顺序）
+fn mmr_select(
+    cands: &[ScoredGame],
+    library: &[RecommendGame],
+    k: usize,
+    enable_mmr: bool,
+) -> Vec<usize> {
+    let mut picked: Vec<usize> = Vec::new();
+    let mut remaining: Vec<usize> = (0..cands.len()).collect();
+    while picked.len() < k && !remaining.is_empty() {
+        let mut best_pos: Option<usize> = None;
+        let mut best_val = f64::NEG_INFINITY;
+        let mut best_score = f64::NEG_INFINITY;
+        let mut best_gid = i64::MAX;
+        for (pos, &ci) in remaining.iter().enumerate() {
+            let c = &cands[ci];
+            let val = if !enable_mmr || picked.is_empty() {
+                c.score
+            } else {
+                let mut max_sim = 0.0f64;
+                for &pi in &picked {
+                    let p = &cands[pi];
+                    let sim = item_similarity(&library[c.idx], &library[p.idx]);
+                    if sim > max_sim {
+                        max_sim = sim;
+                    }
+                }
+                RECOMMEND_MMR_LAMBDA * c.score - (1.0 - RECOMMEND_MMR_LAMBDA) * max_sim
+            };
+            let gid = library[c.idx].game_id;
+            let better = match best_pos {
+                None => true,
+                Some(_) => {
+                    if val > best_val + 1e-9 {
+                        true
+                    } else if (val - best_val).abs() <= 1e-9 {
+                        if c.score > best_score + 1e-9 {
+                            true
+                        } else {
+                            (c.score - best_score).abs() <= 1e-9 && gid < best_gid
+                        }
+                    } else {
+                        false
+                    }
+                }
+            };
+            if better {
+                best_pos = Some(pos);
+                best_val = val;
+                best_score = c.score;
+                best_gid = gid;
+            }
+        }
+        match best_pos {
+            Some(pos) => {
+                let ci = remaining.remove(pos);
+                picked.push(ci);
+            }
+            None => break,
+        }
+    }
+    picked
+}
+
+/// 抽卡推荐：过滤 → 冷却剔除 → 模式打分（含随机噪声）→ 避开上一批 → Top-M → MMR → 记录 shown。
+///
+/// `options.seed = None` 时用时间纳秒 + 原子计数作为种子；`options.enable_mmr = false` 仅用于消融实验。
+pub fn draw_recommendations(
+    conn: &Connection,
+    req: &DrawRecommendRequest,
+    now_ts: i64,
+    options: DrawOptions,
+) -> AppResult<DrawRecommendResult> {
+    let mode = normalize_recommend_mode(&req.mode)?;
+    if req.count == 0 || req.count > 10 {
+        return Err(AppError::InvalidInput("推荐数量需在 1~10 之间".into()));
+    }
+    let pool = build_recommend_pool(conn, &req.filter, now_ts)?;
+    let pool_total = pool.pool_indices.len();
+    let library_total = pool.library_total;
+    let cooldown_count = pool.cooldown_count;
+
+    let profile = build_library_profile(conn, now_ts)?;
+    let profile_ready = !profile.interaction_weights.is_empty();
+    let (shown_counts, _) = load_recommend_feedback_stats(conn, now_ts)?;
+    let n_draw = load_draw_count(conn)?;
+    let rating_mean = library_rating_mean(&pool.library);
+    let weights = load_recommend_weights(conn, mode)?;
+    let mut rng = RecommendRng::new(options.seed.unwrap_or_else(production_seed));
+
+    let mut scored: Vec<ScoredGame> = Vec::with_capacity(pool_total);
+    for &idx in &pool.pool_indices {
+        let g = &pool.library[idx];
+        let features = recommend_feature_vector(
+            g,
+            &profile,
+            rating_mean,
+            n_draw,
+            shown_counts.get(&g.game_id).copied().unwrap_or(0),
+        );
+        let mut score = 0.0;
+        for k in 0..5 {
+            score += weights[k] * features[k];
+        }
+        score += rng.noise();
+        scored.push(ScoredGame {
+            idx,
+            score,
+            features,
+        });
+    }
+
+    // 「换一批」优先避开上一批展示过的游戏：主池足够时完全不从排除池补
+    let exclude: HashSet<i64> = req.exclude_game_ids.iter().copied().collect();
+    let mut primary: Vec<ScoredGame> = Vec::new();
+    let mut excluded: Vec<ScoredGame> = Vec::new();
+    for s in scored {
+        if exclude.contains(&pool.library[s.idx].game_id) {
+            excluded.push(s);
+        } else {
+            primary.push(s);
+        }
+    }
+    primary.sort_by(|a, b| compare_scored(a, b, &pool.library));
+    excluded.sort_by(|a, b| compare_scored(a, b, &pool.library));
+    let mut ranked = primary;
+    if ranked.len() < req.count {
+        ranked.extend(excluded);
+    }
+    ranked.truncate(RECOMMEND_MMR_TOP_M.max(req.count));
+
+    let picked = mmr_select(&ranked, &pool.library, req.count, options.enable_mmr);
+    let mut items: Vec<RecommendCardItem> = Vec::with_capacity(picked.len());
+    for ci in picked {
+        let c = &ranked[ci];
+        let g = &pool.library[c.idx];
+        items.push(RecommendCardItem {
+            game_id: g.game_id,
+            display_name: g.display_name.clone(),
+            cover_path: g.cover_path.clone(),
+            maker_name: g.maker_name.clone(),
+            work_type: g.work_type.clone(),
+            release_year: g.release_year,
+            age_category: g.age_category.clone(),
+            languages: g.languages.clone(),
+            tags: g.tags.clone(),
+            rating: g.rating,
+            storage_kind: g.storage_kind.to_string(),
+            repo_name: g.repo_name.clone(),
+            size_bytes: g.size_bytes,
+            selected_version_id: g.selected_version_id,
+            reasons: build_recommend_reasons(g, mode, &c.features, profile_ready, now_ts),
+            score: c.score,
+        });
+    }
+
+    // 曝光写入 + 累计抽卡计数（N_draw）
+    let created_at = rfc3339_from_ts(now_ts);
+    let tx = conn.unchecked_transaction()?;
+    for item in &items {
+        tx.execute(
+            "INSERT INTO recommend_feedback(game_id, mode, action, cooldown_until, created_at)
+             VALUES(?1, ?2, 'shown', NULL, ?3)",
+            params![item.game_id, mode, created_at],
+        )?;
+    }
+    save_draw_count(&tx, n_draw + 1)?;
+    tx.commit()?;
+
+    Ok(DrawRecommendResult {
+        pool_total,
+        library_total,
+        cooldown_count,
+        items,
+    })
+}
+
+/// 记录抽卡反馈（shown / clicked / launched / dismissed）。
+/// 仅 `dismissed` 写入 7 天冷却，并对对应模式的在线权重做一次温和负向微调。
+pub fn record_recommend_feedback(
+    conn: &Connection,
+    game_id: i64,
+    mode: &str,
+    action: &str,
+    now_ts: i64,
+) -> AppResult<()> {
+    let mode = normalize_recommend_mode(mode)?;
+    if !matches!(action, "shown" | "clicked" | "launched" | "dismissed") {
+        return Err(AppError::InvalidInput(format!(
+            "未知推荐反馈动作：{action}"
+        )));
+    }
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM games WHERE id=?1",
+            params![game_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(AppError::GameNotFound(game_id));
+    }
+
+    let cooldown_until = if action == "dismissed" {
+        // 温和负向微调：对「该游戏的打分特征方向」做一步梯度下降（clip [0.05,0.60] 后归一化）
+        let library = load_recommend_library(conn)?;
+        if let Some(g) = library.iter().find(|g| g.game_id == game_id) {
+            let profile = build_library_profile(conn, now_ts)?;
+            let (shown_counts, _) = load_recommend_feedback_stats(conn, now_ts)?;
+            let n_draw = load_draw_count(conn)?;
+            let rating_mean = library_rating_mean(&library);
+            let features = recommend_feature_vector(
+                g,
+                &profile,
+                rating_mean,
+                n_draw,
+                shown_counts.get(&game_id).copied().unwrap_or(0),
+            );
+            let mut weights = load_recommend_weights(conn, mode)?;
+            for k in 0..5 {
+                weights[k] -= RECOMMEND_FEEDBACK_ETA * features[k];
+            }
+            clip_normalize_weights(&mut weights);
+            let tx = conn.unchecked_transaction()?;
+            save_model_weights(&tx, recommend_model_key(mode), &weights, now_ts)?;
+            tx.commit()?;
+        }
+        Some(rfc3339_from_ts(
+            now_ts + RECOMMEND_COOLDOWN_DAYS * 86_400,
+        ))
+    } else {
+        None
+    };
+
+    conn.execute(
+        "INSERT INTO recommend_feedback(game_id, mode, action, cooldown_until, created_at)
+         VALUES(?1, ?2, ?3, ?4, ?5)",
+        params![
+            game_id,
+            mode,
+            action,
+            cooldown_until,
+            rfc3339_from_ts(now_ts)
+        ],
+    )?;
+    Ok(())
+}
+
+/// 清空全部推荐冷却（把 `cooldown_until` 置空），返回被清除的记录数
+pub fn clear_recommend_cooldown(conn: &Connection) -> AppResult<usize> {
+    let n = conn.execute(
+        "UPDATE recommend_feedback SET cooldown_until = NULL WHERE cooldown_until IS NOT NULL",
+        [],
+    )?;
+    Ok(n)
 }
 
 #[cfg(test)]
@@ -1894,6 +2888,589 @@ mod tests {
         assert_eq!(w2, w3);
         assert_eq!(re_cached(v2), 0);
         assert_eq!(re_cached(v3), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 3 测试：抽卡推荐（筛选 / 冷却 / 打分 / MMR / 复现）
+    // -----------------------------------------------------------------------
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_game_meta(
+        db: &Db,
+        game_id: i64,
+        work_type: Option<&str>,
+        age: Option<&str>,
+        release_date: Option<&str>,
+        maker_id: Option<&str>,
+        series_name: Option<&str>,
+        rating: Option<f64>,
+    ) {
+        db.with(|c| {
+            c.execute(
+                "UPDATE game_metadata
+                 SET work_type=?1, age_category=?2, release_date=?3, maker_id=?4,
+                     series_name=?5, rating=?6
+                 WHERE game_id=?7",
+                params![work_type, age, release_date, maker_id, series_name, rating, game_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn set_version_languages(db: &Db, game_id: i64, langs: &[&str]) {
+        let json = serde_json::to_string(langs).unwrap();
+        db.with(|c| {
+            c.execute(
+                "UPDATE game_versions SET languages_json=?1 WHERE game_id=?2",
+                params![json, game_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn set_version_size(db: &Db, game_id: i64, size: i64) {
+        db.with(|c| {
+            c.execute(
+                "UPDATE game_versions SET size_bytes=?1 WHERE game_id=?2",
+                params![size, game_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn add_repo(db: &Db, id: i64, name: &str, storage: &str) {
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO repositories(id, name, relative_root, created_at, storage_type)
+                 VALUES(?1, ?2, 'x', 'x', ?3)",
+                params![id, name, storage],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn count_filter(db: &Db, filter: &RecommendFilter) -> usize {
+        db.with(|c| count_recommend_pool(c, filter, NOW))
+            .unwrap()
+            .pool_total
+    }
+
+    fn count_feedback_rows(db: &Db) -> i64 {
+        db.with(|c| {
+            Ok(c.query_row("SELECT COUNT(*) FROM recommend_feedback", [], |r| r.get(0))?)
+        })
+        .unwrap()
+    }
+
+    fn rec_game_for_test(id: i64, maker: &str, tags: &[&str]) -> RecommendGame {
+        RecommendGame {
+            game_id: id,
+            display_name: format!("G{id}"),
+            cover_path: None,
+            maker_name: None,
+            maker_id: Some(maker.to_string()),
+            series_name: None,
+            work_type: None,
+            age_category: None,
+            release_year: None,
+            languages: Vec::new(),
+            tags: tags.iter().map(|s| s.to_string()).collect(),
+            rating: None,
+            storage_kind: "hdd_cached",
+            repo_id: 1,
+            repo_name: "R".to_string(),
+            size_bytes: 1,
+            selected_version_id: Some(id),
+            total_play_count: 0,
+            total_duration_secs: 0,
+            last_played_ts: None,
+        }
+    }
+
+    /// 6 维筛选语义与主页一致：标签 + AND / 语言 + OR / 仓库 + OR / - 排除 / 短码归一
+    #[test]
+    fn recommend_filter_semantics_match_homepage() {
+        let (db, dir) = temp_db("rec_filter");
+        add_repo(&db, 2, "SSDRepo", "ssd");
+        insert_game(&db, &GameSpec::unplayed(1, &["T1", "T2"]));
+        insert_game(&db, &GameSpec::unplayed(2, &["T1"]));
+        insert_game(&db, &GameSpec::unplayed(3, &["T1", "T2"]));
+        insert_game(&db, &GameSpec::unplayed(4, &["T3"]));
+        insert_game(&db, &GameSpec::unplayed(5, &["T2"]));
+        update_game_meta(&db, 1, Some("角色扮演"), Some("全年龄"), Some("2024-01-01"), None, None, None);
+        update_game_meta(&db, 2, Some("ADV"), Some("R15"), Some("2023-05-01"), None, None, None);
+        update_game_meta(&db, 3, Some("角色扮演"), Some("R18"), Some("2024-06-01"), None, None, None);
+        update_game_meta(&db, 4, Some("模拟"), Some("全年龄"), Some("2022"), None, None, None);
+        update_game_meta(&db, 5, Some("角色扮演"), Some("全年龄"), Some("2024"), None, None, None);
+        set_version_languages(&db, 1, &["官中"]);
+        set_version_languages(&db, 2, &["汉化"]);
+        set_version_languages(&db, 3, &["汉化"]);
+        set_version_languages(&db, 4, &[]);
+        set_version_languages(&db, 5, &["官中", "汉化"]);
+        db.with(|c| {
+            c.execute("UPDATE games SET repository_id=2 WHERE id=3", [])?;
+            Ok(())
+        })
+        .unwrap();
+        insert_cache_entry(&db, 4, version_id_of(&db, 4), GIB, &ts_days_ago(1));
+        insert_cache_entry(&db, 5, version_id_of(&db, 5), GIB, &ts_days_ago(1));
+
+        let mut f = RecommendFilter::default();
+        f.include_tags = vec!["T1".into(), "T2".into()];
+        assert_eq!(count_filter(&db, &f), 2, "标签 + 为 AND（g1、g3）");
+
+        let mut f = RecommendFilter::default();
+        f.exclude_tags = vec!["T1".into()];
+        assert_eq!(count_filter(&db, &f), 2, "标签 - 排除（g4、g5）");
+
+        let mut f = RecommendFilter::default();
+        f.include_languages = vec!["官中".into()];
+        assert_eq!(count_filter(&db, &f), 2, "语言 + 组内 OR（g1、g5）");
+
+        let mut f = RecommendFilter::default();
+        f.include_languages = vec![RECOMMEND_UNCONFIGURED_LANGUAGE.into()];
+        assert_eq!(count_filter(&db, &f), 1, "未配置语言哨兵匹配 g4");
+
+        let mut f = RecommendFilter::default();
+        f.include_languages = vec!["官中".into(), "汉化".into()];
+        assert_eq!(count_filter(&db, &f), 4, "语言 + OR（g1、g2、g3、g5）");
+
+        let mut f = RecommendFilter::default();
+        f.exclude_languages = vec!["官中".into()];
+        assert_eq!(count_filter(&db, &f), 3, "语言 - 排除（g2、g3、g4）");
+
+        let mut f = RecommendFilter::default();
+        f.include_repos = vec!["local".into(), "cache".into()];
+        assert_eq!(count_filter(&db, &f), 3, "仓库 + OR：本机 SSD + 缓存池（g3、g4、g5）");
+
+        let mut f = RecommendFilter::default();
+        f.include_repos = vec!["repo:2".into()];
+        assert_eq!(count_filter(&db, &f), 1, "repo:<id> 精确匹配（g3）");
+
+        let mut f = RecommendFilter::default();
+        f.exclude_repos = vec!["local".into()];
+        assert_eq!(count_filter(&db, &f), 4, "仓库 - 排除本机 SSD（去掉 g3）");
+
+        let mut f = RecommendFilter::default();
+        f.include_work_types = vec!["角色扮演".into()];
+        assert_eq!(count_filter(&db, &f), 3, "作品类型 +（g1、g3、g5）");
+
+        let mut f = RecommendFilter::default();
+        f.include_work_types = vec!["冒险".into()];
+        assert_eq!(count_filter(&db, &f), 1, "作品类型短码 ADV 应归一为「冒险」再匹配 g2");
+
+        let mut f = RecommendFilter::default();
+        f.exclude_work_types = vec!["冒险".into()];
+        assert_eq!(count_filter(&db, &f), 4, "作品类型 - 归一后排除 g2");
+
+        let mut f = RecommendFilter::default();
+        f.include_years = vec!["2024".into()];
+        assert_eq!(count_filter(&db, &f), 3, "年份 +（g1、g3、g5）");
+
+        let mut f = RecommendFilter::default();
+        f.exclude_years = vec!["2023".into()];
+        assert_eq!(count_filter(&db, &f), 4, "年份 - 排除 g2");
+
+        let mut f = RecommendFilter::default();
+        f.ages = vec!["全年龄".into()];
+        assert_eq!(count_filter(&db, &f), 3, "年龄 OR（g1、g4、g5）");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 即时模式：同条件下 SSD / 已缓存（Cost=0）显著优于未缓存大作
+    #[test]
+    fn draw_prefers_ready_over_cold_big_game_in_instant_mode() {
+        let (db, dir) = temp_db("rec_ready");
+        insert_game(&db, &GameSpec::unplayed(1, &["RPG"]));
+        insert_game(&db, &GameSpec::unplayed(2, &["RPG"]));
+        set_version_size(&db, 1, GIB);
+        set_version_size(&db, 2, 20 * GIB);
+        insert_cache_entry(&db, 1, version_id_of(&db, 1), GIB, &ts_days_ago(1));
+
+        // 同条件（同标签 / 同评分 / 同游玩统计）下仅存储状态不同
+        let (library, profile) = db
+            .with(|c| {
+                Ok((load_recommend_library(c)?, build_library_profile(c, NOW)?))
+            })
+            .unwrap();
+        let mean = library_rating_mean(&library);
+        let g1 = library.iter().find(|g| g.game_id == 1).unwrap();
+        let g2 = library.iter().find(|g| g.game_id == 2).unwrap();
+        let f1 = recommend_feature_vector(g1, &profile, mean, 0, 0);
+        let f2 = recommend_feature_vector(g2, &profile, mean, 0, 0);
+        let mut s1 = 0.0;
+        let mut s2 = 0.0;
+        for k in 0..5 {
+            s1 += RECOMMEND_BETA_INSTANT[k] * f1[k];
+            s2 += RECOMMEND_BETA_INSTANT[k] * f2[k];
+        }
+        assert_eq!(f1[2], 1.0, "已缓存 Ready=1");
+        assert_eq!(f1[3], 0.0, "已缓存 Cost=0");
+        assert_eq!(f2[2], 0.0, "未缓存 HDD Ready=0");
+        assert!(f2[3] < 0.0, "未缓存 HDD Cost>0");
+        assert!(
+            s1 - s2 > RECOMMEND_NOISE_MAX,
+            "即时模式下就绪小游戏应显著优于未缓存 20GB 大作: {s1} vs {s2}"
+        );
+
+        let req = DrawRecommendRequest {
+            mode: "instant".into(),
+            count: 1,
+            filter: RecommendFilter::default(),
+            exclude_game_ids: vec![],
+        };
+        let res = db
+            .with(|c| {
+                draw_recommendations(
+                    c,
+                    &req,
+                    NOW,
+                    DrawOptions {
+                        seed: Some(42),
+                        enable_mmr: true,
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(res.items.len(), 1);
+        assert_eq!(res.items[0].game_id, 1, "应优先抽中已缓存即玩的游戏");
+        assert_eq!(res.items[0].storage_kind, "hdd_cached");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// dismissed 写 7 天冷却且冷却中不再被抽出；clicked 不写冷却；清空与到期恢复
+    #[test]
+    fn dismissed_cooldown_blocks_reselection_then_clears_or_expires() {
+        let (db, dir) = temp_db("rec_cooldown");
+        insert_game(&db, &GameSpec::unplayed(1, &["RPG"]));
+        insert_game(&db, &GameSpec::unplayed(2, &["RPG"]));
+        db.with(|c| record_recommend_feedback(c, 1, "instant", "dismissed", NOW))
+            .unwrap();
+
+        let cu: String = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT cooldown_until FROM recommend_feedback
+                     WHERE game_id=1 AND action='dismissed'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        let until = chrono::DateTime::parse_from_rfc3339(&cu).unwrap().timestamp();
+        assert_eq!(until, NOW + RECOMMEND_COOLDOWN_DAYS * 86_400);
+
+        let counts = db
+            .with(|c| count_recommend_pool(c, &RecommendFilter::default(), NOW))
+            .unwrap();
+        assert_eq!((counts.pool_total, counts.library_total, counts.cooldown_count), (1, 2, 1));
+
+        let req = DrawRecommendRequest {
+            mode: "instant".into(),
+            count: 1,
+            filter: RecommendFilter::default(),
+            exclude_game_ids: vec![],
+        };
+        for seed in 0..4u64 {
+            let res = db
+                .with(|c| {
+                    draw_recommendations(
+                        c,
+                        &req,
+                        NOW,
+                        DrawOptions {
+                            seed: Some(seed),
+                            enable_mmr: true,
+                        },
+                    )
+                })
+                .unwrap();
+            assert_eq!(res.items.len(), 1);
+            assert_eq!(res.items[0].game_id, 2, "冷却中的游戏不得被抽出（seed={seed}）");
+        }
+
+        // clicked 不写冷却
+        db.with(|c| record_recommend_feedback(c, 2, "instant", "clicked", NOW))
+            .unwrap();
+        db.with(|c| {
+            let cu: Option<String> = c.query_row(
+                "SELECT cooldown_until FROM recommend_feedback
+                 WHERE game_id=2 AND action='clicked'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert!(cu.is_none(), "clicked 不写 cooldown_until");
+            Ok(())
+        })
+        .unwrap();
+
+        let cleared = db.with(|c| clear_recommend_cooldown(c)).unwrap();
+        assert_eq!(cleared, 1, "应清除 1 条冷却");
+        let counts = db
+            .with(|c| count_recommend_pool(c, &RecommendFilter::default(), NOW))
+            .unwrap();
+        assert_eq!((counts.pool_total, counts.cooldown_count), (2, 0));
+
+        // 7 天后冷却自动到期
+        db.with(|c| record_recommend_feedback(c, 1, "instant", "dismissed", NOW))
+            .unwrap();
+        let later = NOW + (RECOMMEND_COOLDOWN_DAYS + 1) * 86_400;
+        let counts = db
+            .with(|c| count_recommend_pool(c, &RecommendFilter::default(), later))
+            .unwrap();
+        assert_eq!((counts.pool_total, counts.cooldown_count), (2, 0), "冷却到期后应恢复候选");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// dismissed 做温和负向在线微调，clicked 不改权重；模式权重互相独立
+    #[test]
+    fn dismissed_does_gentle_negative_weight_update_only_on_dismissed() {
+        let (db, dir) = temp_db("rec_feedback_w");
+        insert_game(&db, &GameSpec::unplayed(1, &["RPG"]));
+        insert_cache_entry(&db, 1, version_id_of(&db, 1), GIB, &ts_days_ago(1));
+
+        db.with(|c| record_recommend_feedback(c, 1, "instant", "clicked", NOW))
+            .unwrap();
+        let w_clicked = db.with(|c| load_recommend_weights(c, "instant")).unwrap();
+        assert_eq!(w_clicked, RECOMMEND_BETA_INSTANT, "clicked 不改权重");
+
+        db.with(|c| record_recommend_feedback(c, 1, "instant", "dismissed", NOW))
+            .unwrap();
+        let w = db.with(|c| load_recommend_weights(c, "instant")).unwrap();
+        assert_ne!(w, RECOMMEND_BETA_INSTANT, "dismissed 应微调权重");
+        assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-9, "归一化后和为 1");
+        let share_before: f64 =
+            RECOMMEND_BETA_INSTANT[2] / RECOMMEND_BETA_INSTANT.iter().sum::<f64>();
+        let share_after = w[2] / w.iter().sum::<f64>();
+        assert!(
+            share_after < share_before,
+            "dismissed 该游戏的 Ready 高分特征占比应下降: {w:?}"
+        );
+        let w_imm = db.with(|c| load_recommend_weights(c, "immersive")).unwrap();
+        assert_eq!(w_imm, RECOMMEND_BETA_IMMERSIVE, "沉浸权重不受即时反馈影响");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MMR 抑制同社团扎堆：关闭 MMR 会连续推同社团，开启后混入异社团
+    #[test]
+    fn mmr_suppresses_same_maker_clustering() {
+        let library = vec![
+            rec_game_for_test(1, "MA", &["A1"]),
+            rec_game_for_test(2, "MA", &["A1"]),
+            rec_game_for_test(3, "MA", &["A1"]),
+            rec_game_for_test(4, "MB", &["B1"]),
+            rec_game_for_test(5, "MB", &["B1"]),
+        ];
+        let mut cands: Vec<ScoredGame> = library
+            .iter()
+            .enumerate()
+            .map(|(i, g)| ScoredGame {
+                idx: i,
+                score: if g.maker_id.as_deref() == Some("MA") { 1.0 } else { 0.8 },
+                features: [0.0; 5],
+            })
+            .collect();
+        cands.sort_by(|a, b| compare_scored(a, b, &library));
+
+        let picked_plain = mmr_select(&cands, &library, 3, false);
+        let makers_plain: HashSet<String> = picked_plain
+            .iter()
+            .map(|&ci| library[cands[ci].idx].maker_id.clone().unwrap())
+            .collect();
+        assert_eq!(makers_plain.len(), 1, "关闭 MMR 会连续推同社团: {makers_plain:?}");
+
+        let picked_mmr = mmr_select(&cands, &library, 3, true);
+        let makers_mmr: HashSet<String> = picked_mmr
+            .iter()
+            .map(|&ci| library[cands[ci].idx].maker_id.clone().unwrap())
+            .collect();
+        assert!(makers_mmr.len() >= 2, "MMR 应抑制同社团扎堆: {makers_mmr:?}");
+
+        assert!((item_similarity(&library[0], &library[1]) - 1.0).abs() < 1e-9);
+        assert_eq!(item_similarity(&library[0], &library[3]), 0.0);
+    }
+
+    /// 计数命令不写 shown；抽卡为每张卡片写 shown 并推进 N_draw
+    #[test]
+    fn pool_count_never_writes_shown_but_draw_does() {
+        let (db, dir) = temp_db("rec_count");
+        insert_game(&db, &GameSpec::unplayed(1, &["RPG", "Story"]));
+        insert_game(&db, &GameSpec::unplayed(2, &["RPG"]));
+        let counts = db
+            .with(|c| count_recommend_pool(c, &RecommendFilter::default(), NOW))
+            .unwrap();
+        assert_eq!(
+            (counts.pool_total, counts.library_total, counts.cooldown_count),
+            (2, 2, 0)
+        );
+        assert_eq!(count_feedback_rows(&db), 0, "count_recommend_pool 不写 shown");
+
+        let req = DrawRecommendRequest {
+            mode: "immersive".into(),
+            count: 2,
+            filter: RecommendFilter::default(),
+            exclude_game_ids: vec![],
+        };
+        let res = db
+            .with(|c| {
+                draw_recommendations(
+                    c,
+                    &req,
+                    NOW,
+                    DrawOptions {
+                        seed: Some(7),
+                        enable_mmr: true,
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(res.items.len(), 2);
+        assert_eq!(res.pool_total, 2);
+        assert_eq!(res.library_total, 2);
+        assert!(
+            res.items.iter().all(|i| i.reasons.len() >= 2 && i.reasons.len() <= 3),
+            "每张卡片应带 2~3 条理由胶囊: {:?}",
+            res.items.iter().map(|i| &i.reasons).collect::<Vec<_>>()
+        );
+        assert_eq!(count_feedback_rows(&db), 2, "draw 应写 2 条 shown");
+        let _ = db.with(|c| count_recommend_pool(c, &RecommendFilter::default(), NOW)).unwrap();
+        assert_eq!(count_feedback_rows(&db), 2, "再次 count 不新增 shown");
+        assert_eq!(db.with(|c| load_draw_count(c)).unwrap(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 「换一批」传 exclude_game_ids 优先避开上一批；全部排除时兜底补足
+    #[test]
+    fn exclude_game_ids_prefers_avoiding_previous_batch() {
+        let (db, dir) = temp_db("rec_exclude");
+        for id in 1..=3 {
+            insert_game(&db, &GameSpec::unplayed(id, &["RPG"]));
+        }
+        let mk = |exclude: Vec<i64>, count: usize| DrawRecommendRequest {
+            mode: "instant".into(),
+            count,
+            filter: RecommendFilter::default(),
+            exclude_game_ids: exclude,
+        };
+        let opts = DrawOptions {
+            seed: Some(9),
+            enable_mmr: true,
+        };
+        let res = db
+            .with(|c| draw_recommendations(c, &mk(vec![], 1), NOW, opts))
+            .unwrap();
+        let first = res.items[0].game_id;
+        let res2 = db
+            .with(|c| draw_recommendations(c, &mk(vec![first], 1), NOW, opts))
+            .unwrap();
+        assert_ne!(res2.items[0].game_id, first, "应优先避开上一批展示过的游戏");
+
+        let res3 = db
+            .with(|c| draw_recommendations(c, &mk(vec![1, 2, 3], 2), NOW, opts))
+            .unwrap();
+        assert_eq!(res3.items.len(), 2, "全部被排除时仍从排除池兜底补足");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 固定 seed 下抽卡结果与分数可复现
+    #[test]
+    fn draw_with_fixed_seed_is_reproducible() {
+        let build = |tag: &str| -> (Db, PathBuf) {
+            let (db, dir) = temp_db(tag);
+            for id in 1..=5 {
+                insert_game(&db, &GameSpec::unplayed(id, &["RPG"]));
+            }
+            (db, dir)
+        };
+        let (db1, dir1) = build("rec_seed_a");
+        let (db2, dir2) = build("rec_seed_b");
+        let req = DrawRecommendRequest {
+            mode: "instant".into(),
+            count: 3,
+            filter: RecommendFilter::default(),
+            exclude_game_ids: vec![],
+        };
+        let opts = DrawOptions {
+            seed: Some(2025),
+            enable_mmr: true,
+        };
+        let r1 = db1
+            .with(|c| draw_recommendations(c, &req, NOW, opts))
+            .unwrap();
+        let r2 = db2
+            .with(|c| draw_recommendations(c, &req, NOW, opts))
+            .unwrap();
+        let ids1: Vec<i64> = r1.items.iter().map(|i| i.game_id).collect();
+        let ids2: Vec<i64> = r2.items.iter().map(|i| i.game_id).collect();
+        assert_eq!(ids1, ids2, "固定 seed 下抽卡结果应可复现");
+        let s1: Vec<String> = r1.items.iter().map(|i| format!("{:.9}", i.score)).collect();
+        let s2: Vec<String> = r2.items.iter().map(|i| format!("{:.9}", i.score)).collect();
+        assert_eq!(s1, s2, "固定 seed 下分数应一致");
+        let _ = std::fs::remove_dir_all(&dir1);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn rng_noise_is_seeded_and_bounded() {
+        let mut a = RecommendRng::new(123);
+        let mut b = RecommendRng::new(123);
+        for _ in 0..200 {
+            let x = a.noise();
+            assert_eq!(x, b.noise(), "相同 seed 的噪声序列应一致");
+            assert!(
+                (0.0..=RECOMMEND_NOISE_MAX + 1e-12).contains(&x),
+                "噪声应在 [0, 0.14]: {x}"
+            );
+        }
+    }
+
+    #[test]
+    fn bayesian_rating_uses_mean_and_fallbacks() {
+        assert!(
+            (bayesian_q_hat(None, 0.8) - 0.8).abs() < 1e-12,
+            "缺失评分回退全库均值"
+        );
+        let q = bayesian_q_hat(Some(5.0), 0.5);
+        assert!(
+            (q - (1.0 * 1.0 + 5.0 * 0.5) / 6.0).abs() < 1e-12,
+            "v=1, m0=5 时应为 (1*1+5*0.5)/6: {q}"
+        );
+        assert_eq!(library_rating_mean(&[]), RECOMMEND_RATING_FALLBACK);
+        assert_eq!(RECOMMEND_RATING_FALLBACK, 0.5);
+    }
+
+    #[test]
+    fn draw_validates_mode_and_count() {
+        let (db, dir) = temp_db("rec_validate");
+        insert_game(&db, &GameSpec::unplayed(1, &["RPG"]));
+        let run = |mode: &str, count: usize| {
+            let req = DrawRecommendRequest {
+                mode: mode.into(),
+                count,
+                filter: RecommendFilter::default(),
+                exclude_game_ids: vec![],
+            };
+            db.with(|c| {
+                draw_recommendations(
+                    c,
+                    &req,
+                    NOW,
+                    DrawOptions {
+                        seed: Some(1),
+                        enable_mmr: true,
+                    },
+                )
+            })
+        };
+        assert!(matches!(run("turbo", 3), Err(AppError::InvalidInput(_))));
+        assert!(matches!(run("instant", 0), Err(AppError::InvalidInput(_))));
+        assert!(matches!(run("instant", 11), Err(AppError::InvalidInput(_))));
+        assert!(run("instant", 3).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
