@@ -12,6 +12,7 @@ pub mod metadata;
 pub mod models;
 pub mod play_monitor;
 pub mod plugins;
+pub mod recommend;
 pub mod scanner;
 pub mod state;
 pub mod store;
