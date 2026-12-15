@@ -373,7 +373,7 @@ input[type="checkbox"] {
   gap: 2px;
 }
 
-/* 待开发占位页（推荐 / 入库） */
+/* 待开发占位页（推荐） */
 .placeholder-view {
   display: flex;
   flex-direction: column;

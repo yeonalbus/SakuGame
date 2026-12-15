@@ -439,8 +439,7 @@ export type ViewKey =
   | "transfer"
   | "settings"
   | "detail"
-  | "recommend"
-  | "ingest";
+  | "recommend";
 
 /**
  * v0.5.0：主页次级筛选范围（只影响最终呈现，不参与首级筛选）

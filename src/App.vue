@@ -248,7 +248,7 @@ function targetListKey(next: ViewKey): string | null {
 
 /**
  * v0.6.0：进入列表页前的记忆处理。
- * - 非列表页（设置 / 推荐 / 入库 / 详情）一律丢弃挂起记忆；
+ * - 非列表页（设置 / 推荐 / 详情）一律丢弃挂起记忆；
  * - 列表页之间：命中返回记忆时**不碰任何滚动容器**（交给目标视图
  *   `consumeDrillReturn` 恢复，避免恢复前一帧跳顶）；未命中（平级切换）则
  *   丢弃挂起记忆并把目标列表容器置顶。
@@ -419,15 +419,15 @@ onUnmounted(() => {
         @toast="showToast"
         @changed="reload"
       />
-      <section v-else-if="view === 'recommend' || view === 'ingest'" class="placeholder-view">
+      <section v-else-if="view === 'recommend'" class="placeholder-view">
         <div class="view-header">
-          <h1 class="view-title">{{ view === "recommend" ? "推荐" : "入库" }}</h1>
+          <h1 class="view-title">推荐</h1>
           <span class="view-sub">v0.5.0 v1 占位页面</span>
         </div>
         <div class="placeholder-page">
           <div class="big">待开发</div>
           <div class="desc">
-            「{{ view === "recommend" ? "推荐" : "入库" }}」功能将在后续版本实现
+            「推荐」功能将在后续版本实现
           </div>
         </div>
       </section>

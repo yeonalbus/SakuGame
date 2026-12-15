@@ -4,7 +4,7 @@ import { pinnedCollectionsOf } from "../collectionPin";
 import type { CollectionRow, HomeScope, RepositoryRow } from "../types";
 
 const props = defineProps<{
-  /** 当前高亮项：`all` | `local` | `cache` | `repo:<id>` | `collection:<id>` | `collections` | `transfer` | `settings` | `recommend` | `ingest` */
+  /** 当前高亮项：`all` | `local` | `cache` | `repo:<id>` | `collection:<id>` | `collections` | `transfer` | `settings` | `recommend` */
   active: string;
   repositories: RepositoryRow[];
   /** v0.5.0：收藏夹列表（侧栏仅展示已置顶，最多 5 个） */
@@ -14,7 +14,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  navigate: [key: "collections" | "transfer" | "settings" | "recommend" | "ingest"];
+  navigate: [key: "collections" | "transfer" | "settings" | "recommend"];
   selectScope: [scope: HomeScope];
   createCollection: [];
 }>();
@@ -225,20 +225,6 @@ const pinnedCollections = computed(() => pinnedCollectionsOf(props.collections ?
           <path d="M12 3l2.2 4.8L19 10l-4.8 2.2L12 17l-2.2-4.8L5 10l4.8-2.2z" />
         </svg>
         <span class="nav-label">推荐</span>
-        <span class="wip-pill">v2+</span>
-      </button>
-
-      <button
-        type="button"
-        class="nav-item"
-        :class="{ active: active === 'ingest' }"
-        @click="emit('navigate', 'ingest')"
-      >
-        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M12 3v12m0 0-4-4m4 4 4-4" />
-          <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
-        </svg>
-        <span class="nav-label">入库</span>
         <span class="wip-pill">v2+</span>
       </button>
     </div>
