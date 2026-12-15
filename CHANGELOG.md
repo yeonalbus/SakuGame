@@ -13,6 +13,23 @@
 
 > 开发中的改动先累积于此；发版时整理为对应版本区块，移到下方「版本历史」并按倒序排列。
 
+### 新增功能
+
+- **v0.9.0 智能推荐与缓存池智能淘汰**：
+  - **Schema v17**：`game_versions` 新增 `last_played_at`（心跳 tick 与退出 flush 时刷新的最近游玩时间）；新增 `algo_weights` / `eviction_events` / `recommend_feedback` 三张算法状态表与索引
+  - **统一用户兴趣画像引擎**（`recommend.rs`）：全库 TF-IDF（标签 / 社团 / 系列 / 作品类型）+ 隐式行为加权（游玩时长、次数、收藏、随笔）与时间衰减，冷启动安全
+  - **缓存池智能淘汰推荐**：6 维保留特征 + Pairwise 在线权重自学习 + 64 MiB 粒度 0-1 背包最小价值损失求解 + 保护期分层降级 + 可解释理由胶囊 + 14 天内回搬后悔信号闭环；新增 `get_eviction_plan` / `get_eviction_plan_for_bytes` / `submit_eviction_feedback` 命令
+  - **多场景抽卡推荐**：即时 / 沉浸双模式、贝叶斯评分先验、UCB 探索、MMR 多样性重排、7 天冷却、随机扰动与「换一批」避开上一批；新增 `draw_recommendations` / `count_recommend_pool` / `record_recommend_feedback` / `clear_recommend_cooldown` 命令，以及默认 `#[ignore]` 的离线仿真基准 `tests/recommend_bench.rs`
+  - **前端**：侧栏「推荐」页替换占位（`RecommendView.vue`，对齐 02 号样板）；缓存不足智能淘汰弹窗（`EvictionRecommendDialog.vue`，对齐 01 号样板）并接入详情页搬运与入库弹窗，新增 `detect_cache_changes` 预检命令；主页与推荐页共用 `DualStateFilterDropdown` 统一筛选，清理已失效的 `.lang-filter-*` 样式
+
+### 优化改进
+
+- 侧栏「推荐」入口去掉占位标记；从推荐页进入详情后返回推荐页，并保留本次抽卡结果与筛选状态
+
+### 升级说明
+
+- **平滑迁移**：数据库 schema 由 v16 升至 v17，自动完成迁移；历史 `last_played_at` 留空（画像按「有游玩统计回退 updated_at → created_at」处理），既有数据全部保留
+
 ---
 
 ## 版本历史
