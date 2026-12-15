@@ -4679,12 +4679,14 @@ fn archive_names_equal(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// 目标仓库中与源游戏同名（忽略大小写）的**有效档案**（仅 `status='ok'`）。
+/// 失效（`missing`）的同名记录由 [`find_missing_target_games_by_name`] 单独判定，不混入归并目标。
 fn find_target_game_by_name(
     conn: &Connection,
     target_repo_id: i64,
     game_dir_name: &str,
 ) -> AppResult<Option<ArchiveGameRow>> {
-    let sql = format!("{ARCHIVE_GAME_COLUMNS} WHERE repository_id=?1");
+    let sql = format!("{ARCHIVE_GAME_COLUMNS} WHERE repository_id=?1 AND status='ok'");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![target_repo_id], map_archive_game_row)?;
     for row in rows {
@@ -4694,6 +4696,150 @@ fn find_target_game_by_name(
         }
     }
     Ok(None)
+}
+
+fn find_missing_target_games_by_name(
+    conn: &Connection,
+    target_repo_id: i64,
+    game_dir_name: &str,
+) -> AppResult<Vec<ArchiveGameRow>> {
+    let sql = format!("{ARCHIVE_GAME_COLUMNS} WHERE repository_id=?1 AND status='missing'");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![target_repo_id], map_archive_game_row)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let g = row?;
+        if archive_names_equal(last_path_segment(&g.relative_path), game_dir_name) {
+            out.push(g);
+        }
+    }
+    Ok(out)
+}
+
+/// 失效同行档案带用户数据时的统一拦截文案
+fn stale_target_protected_msg(game_dir_name: &str) -> String {
+    format!(
+        "目标仓库存在失效的同名档案「{game_dir_name}」且带有用户数据；请先到「缺失档案」中恢复或删除后再入库"
+    )
+}
+
+/// 判定一条 `status='missing'` 的同名档案是否只是可自动清理的空壳。
+///
+/// 可清理 = 无任何用户痕迹：无元数据 / 随笔 / 收藏归属 / 封面 / 编号 / 自定义显示名，
+/// 无 `missing_resolved` 标记，所有版本均为缺失的非手动版本（未配置用户路径、无游玩统计），
+/// 且无任何任务记录或缓存记录（避免级联删除历史与池内副本）。
+fn missing_game_is_cleanable(conn: &Connection, game: &ArchiveGameRow) -> AppResult<bool> {
+    let row: Option<(String, Option<String>, Option<String>, Option<String>, i64)> = conn
+        .query_row(
+            "SELECT display_name, game_code, cover_path, user_notes_json, missing_resolved
+             FROM games WHERE id=?1",
+            params![game.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    let Some((display_name, game_code, cover_path, notes_json, missing_resolved)) = row else {
+        return Ok(false);
+    };
+    if missing_resolved != 0 {
+        return Ok(false);
+    }
+    if display_name != last_path_segment(&game.relative_path) {
+        return Ok(false);
+    }
+    if game_code
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+    {
+        return Ok(false);
+    }
+    if cover_path
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+    {
+        return Ok(false);
+    }
+    if let Some(raw) = notes_json {
+        let t = raw.trim();
+        if !t.is_empty() {
+            let empty = serde_json::from_str::<Vec<serde_json::Value>>(t)
+                .map(|v| v.is_empty())
+                .unwrap_or(false);
+            if !empty {
+                return Ok(false);
+            }
+        }
+    }
+    let meta_rows: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM game_metadata WHERE game_id=?1",
+        params![game.id],
+        |r| r.get(0),
+    )?;
+    if meta_rows > 0 {
+        return Ok(false);
+    }
+    let collection_rows: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM collection_games WHERE game_id=?1",
+        params![game.id],
+        |r| r.get(0),
+    )?;
+    if collection_rows > 0 {
+        return Ok(false);
+    }
+    let version_rows: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM game_versions WHERE game_id=?1 AND (
+            status != 'missing' OR source = 'manual'
+            OR COALESCE(TRIM(user_path), '') != ''
+            OR play_count > 0 OR play_duration_secs > 0
+         )",
+        params![game.id],
+        |r| r.get(0),
+    )?;
+    if version_rows > 0 {
+        return Ok(false);
+    }
+    let task_rows: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM transfer_tasks WHERE game_id=?1",
+        params![game.id],
+        |r| r.get(0),
+    )?;
+    if task_rows > 0 {
+        return Ok(false);
+    }
+    let cache_rows: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM cache_entries WHERE game_id=?1",
+        params![game.id],
+        |r| r.get(0),
+    )?;
+    if cache_rows > 0 {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// 提交前清理目标仓库中可自动清理的失效同名空壳档案（删除 `games` 行并级联清理其缺失版本），
+/// 返回被删档案的 `game_uuid` 供提交成功后清理残留 `SakuMeta`。
+/// 若发现带用户数据的同名失效档案则报错中止，绝不静默删除。
+fn delete_cleanable_stale_target_games(
+    conn: &Connection,
+    target_repo_id: i64,
+    game_dir_name: &str,
+) -> AppResult<Vec<String>> {
+    let stale = find_missing_target_games_by_name(conn, target_repo_id, game_dir_name)?;
+    let mut uuids = Vec::new();
+    for g in stale {
+        if !missing_game_is_cleanable(conn, &g)? {
+            return Err(AppError::InvalidInput(stale_target_protected_msg(
+                game_dir_name,
+            )));
+        }
+        conn.execute("DELETE FROM games WHERE id=?1", params![g.id])?;
+        if !g.game_uuid.trim().is_empty() {
+            uuids.push(g.game_uuid.clone());
+        }
+    }
+    Ok(uuids)
 }
 
 fn push_block(slot: &mut Option<String>, msg: impl Into<String>) {
@@ -4864,6 +5010,22 @@ pub fn preflight_archive_game_impl(
         let db_target = db.with(|conn| {
             find_target_game_by_name(conn, target_repo_id, &game_dir_name)
         })?;
+        let (has_stale_missing, has_protected_stale) =
+            db.with(|conn| -> AppResult<(bool, bool)> {
+                let missing =
+                    find_missing_target_games_by_name(conn, target_repo_id, &game_dir_name)?;
+                let mut protected = false;
+                for g in &missing {
+                    if !missing_game_is_cleanable(conn, g)? {
+                        protected = true;
+                        break;
+                    }
+                }
+                Ok((!missing.is_empty(), protected))
+            })?;
+        if has_protected_stale {
+            push_block(&mut block_reason, stale_target_protected_msg(&game_dir_name));
+        }
         let disk_target = find_child_entry_ci(Path::new(root), &game_dir_name);
         match (&db_target, &disk_target) {
             (Some(t), Some(dir)) => {
@@ -4892,12 +5054,21 @@ pub fn preflight_archive_game_impl(
             }
             (None, Some(_)) => {
                 has_name_conflict = true;
-                push_block(
-                    &mut block_reason,
-                    "目标仓库存在同名目录但尚未建入档案，请先扫描或处理后再入库",
-                );
+                if has_stale_missing {
+                    push_block(
+                        &mut block_reason,
+                        "目标仓库存在同名目录，档案记录仍处于失效状态；请先扫描该仓库刷新档案后再入库",
+                    );
+                } else {
+                    push_block(
+                        &mut block_reason,
+                        "目标仓库存在同名目录但尚未建入档案，请先扫描或处理后再入库",
+                    );
+                }
             }
-            (None, None) => {}
+            (None, None) => {
+                // 可清理的失效同名空壳不阻塞：提交时自动清理后按整游戏迁入
+            }
         }
     } else if target_repo.is_some() {
         push_block(&mut block_reason, "目标仓库不可达");
@@ -4982,6 +5153,23 @@ pub fn plan_archive_placement(
     let game_dir_name = last_path_segment(&src.relative_path).to_string();
     let target_game =
         db.with(|conn| find_target_game_by_name(conn, target_repo_id, &game_dir_name))?;
+    if target_game.is_none() {
+        let protected = db.with(|conn| -> AppResult<bool> {
+            let missing =
+                find_missing_target_games_by_name(conn, target_repo_id, &game_dir_name)?;
+            for g in &missing {
+                if !missing_game_is_cleanable(conn, g)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })?;
+        if protected {
+            return Err(AppError::InvalidInput(stale_target_protected_msg(
+                &game_dir_name,
+            )));
+        }
+    }
 
     let src_versions: Vec<(i64, String, String)> = db.with(|conn| {
         let mut stmt = conn.prepare(
@@ -5443,9 +5631,16 @@ pub(crate) fn commit_archive_to_db_and_meta_in(
         anchor_undo = undo;
     }
 
+    let mut stale_meta_uuids: Vec<String> = Vec::new();
     let db_res = db.with_mut(|conn| {
         let tx = conn.transaction()?;
         let now = Db::now();
+        if !target_is_merge {
+            // 无冲突迁入：清掉目标仓库里可自动清理的失效同名空壳（含其 missing 版本），
+            // 避免 `UNIQUE(repository_id, relative_path)` 冲突；带用户数据时返回 Err 中止事务。
+            stale_meta_uuids =
+                delete_cleanable_stale_target_games(&tx, target_repo_id, &target_game_rel)?;
+        }
         for pv in &placement.versions {
             let last_known = join_rel(&target_root_path, &pv.new_version_rel)
                 .to_string_lossy()
@@ -5539,6 +5734,11 @@ pub(crate) fn commit_archive_to_db_and_meta_in(
             if target_is_merge {
                 metadata::cleanup_game_meta_in(meta_root, src_repo_id, &src.game_uuid);
                 metadata::cleanup_game_user_notes_in(meta_root, src_repo_id, &src.game_uuid);
+            } else {
+                for uuid in &stale_meta_uuids {
+                    metadata::cleanup_game_meta_in(meta_root, target_repo_id, uuid);
+                    metadata::cleanup_game_user_notes_in(meta_root, target_repo_id, uuid);
+                }
             }
             Ok(final_game_id)
         }
@@ -7350,6 +7550,209 @@ mod tests {
         assert!(!r.can_start);
         assert_eq!(r.pending_target_bytes, huge, "应计入同目标仓库的 writeback 任务");
         assert!(r.block_reason.as_deref().unwrap_or("").contains("可用空间不足"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v0.8.0 修正：目标仓库里「可自动清理的失效同名空壳」不阻塞、不算重名冲突、不加后缀
+    #[test]
+    fn archive_preflight_ignores_clean_missing_same_name() {
+        let (db, dir, _ssd_id, hdd_id, gid, vid, _ssd_root, _hdd_root) =
+            archive_min_source("ap_missing_clean");
+        let stale_gid = archive_insert_game(&db, hdd_id, "GameA", "standard", "stale-uuid", "GameA");
+        let stale_vid = archive_insert_version(&db, stale_gid, "GameA", "GameA", 999);
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE games SET status='missing' WHERE id=?1",
+                params![stale_gid],
+            )?;
+            c.execute(
+                "UPDATE game_versions SET status='missing' WHERE id=?1",
+                params![stale_vid],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let play = PlayMonitor::new(Arc::clone(&db));
+        let r = preflight_archive_game_impl(&db, &play, gid, hdd_id, None).unwrap();
+        assert!(
+            r.can_start,
+            "可清理的失效同名空壳不应阻塞：{:?}",
+            r.block_reason
+        );
+        assert!(!r.has_name_conflict, "失效空壳不应提示同名归并");
+        assert!(!r.target_is_compact);
+        assert_eq!(r.versions.len(), 1);
+        assert_eq!(r.versions[0].version_id, vid);
+
+        let p = plan_archive_placement(&db, gid, hdd_id).unwrap();
+        assert!(!p.is_merge);
+        assert_eq!(p.target_game_id, None);
+        assert_eq!(
+            p.versions[0].new_version_rel, "GameA/SakuCompact",
+            "忽略失效空壳后紧凑型源按无冲突路径落位"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v0.8.0 修正：带用户数据的失效同名档案仍拦截（保护性拦截）
+    #[test]
+    fn archive_preflight_blocks_protected_missing_same_name() {
+        let (db, dir, _ssd_id, hdd_id, gid, _vid, _ssd_root, _hdd_root) =
+            archive_min_source("ap_missing_protect");
+        let stale_gid = archive_insert_game(&db, hdd_id, "GameA", "standard", "stale-uuid", "GameA");
+        let stale_vid = archive_insert_version(&db, stale_gid, "GameA", "GameA", 999);
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE games SET status='missing', display_name='用户自定义名称' WHERE id=?1",
+                params![stale_gid],
+            )?;
+            c.execute(
+                "UPDATE game_versions SET status='missing' WHERE id=?1",
+                params![stale_vid],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let play = PlayMonitor::new(Arc::clone(&db));
+        let r = preflight_archive_game_impl(&db, &play, gid, hdd_id, None).unwrap();
+        assert!(!r.can_start);
+        let reason = r.block_reason.unwrap_or_default();
+        assert!(
+            reason.contains("失效") && reason.contains("用户数据"),
+            "应提示失效档案带用户数据：{reason}"
+        );
+        let err = plan_archive_placement(&db, gid, hdd_id).unwrap_err();
+        assert!(
+            matches!(err, AppError::InvalidInput(ref m) if m.contains("失效")),
+            "落位规划也应拦截：{err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v0.8.0 修正：提交时删除可清理的失效空壳（含其 missing 版本与 SakuMeta 残留），源档案保留自身身份迁入
+    #[test]
+    fn commit_archive_cleans_stale_missing_shell_and_keeps_source_identity() {
+        let (db, dir, _ssd_id, hdd_id, gid, vid, _ssd_root, _hdd_root) =
+            archive_min_source("ap_stale_commit");
+        let meta_root = dir.join("SakuMeta");
+        let stale_gid = archive_insert_game(&db, hdd_id, "GameA", "standard", "stale-uuid", "GameA");
+        let stale_vid = archive_insert_version(&db, stale_gid, "GameA", "GameA", 999);
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE games SET status='missing' WHERE id=?1",
+                params![stale_gid],
+            )?;
+            c.execute(
+                "UPDATE game_versions SET status='missing' WHERE id=?1",
+                params![stale_vid],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        // 失效空壳遗留的 SakuMeta 目录（媒体与随笔配图）
+        let stale_meta = meta_root.join(hdd_id.to_string()).join("stale-uuid");
+        let stale_notes = meta_root
+            .join(hdd_id.to_string())
+            .join("user_notes")
+            .join("stale-uuid")
+            .join("images")
+            .join("n.png");
+        archive_put_file(&stale_meta.join("cover.jpg"), b"old");
+        archive_put_file(&stale_notes, b"old");
+
+        let placement = plan_archive_placement(&db, gid, hdd_id).unwrap();
+        assert!(!placement.is_merge);
+        let final_gid =
+            commit_archive_to_db_and_meta_in(&db, gid, hdd_id, &placement, &meta_root).unwrap();
+        assert_eq!(final_gid, gid, "无冲突迁入保留源档案 ID");
+
+        db.with(|c| -> AppResult<()> {
+            assert!(load_archive_game_row(c, stale_gid).is_err(), "失效空壳应被删除");
+            let n: i64 = c.query_row(
+                "SELECT COUNT(*) FROM game_versions WHERE id=?1",
+                params![stale_vid],
+                |r| r.get(0),
+            )?;
+            assert_eq!(n, 0, "失效空壳的 missing 版本应随级联删除");
+            let g = load_archive_game_row(c, gid)?;
+            assert_eq!(g.repository_id, hdd_id);
+            assert_eq!(g.relative_path, "GameA");
+            let (vrel, vlabel): (String, String) = c.query_row(
+                "SELECT relative_path, version_label FROM game_versions WHERE id=?1",
+                params![vid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(vrel, "GameA/SakuCompact");
+            assert_eq!(vlabel, "SakuCompact");
+            Ok(())
+        })
+        .unwrap();
+        assert!(!stale_meta.exists(), "失效空壳的 SakuMeta 媒体目录应清理");
+        assert!(
+            !meta_root
+                .join(hdd_id.to_string())
+                .join("user_notes")
+                .join("stale-uuid")
+                .exists(),
+            "失效空壳的随笔配图目录应清理"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v0.8.0 修正：落位后失效空壳若新增了用户数据，提交中止并回滚 SakuMeta 迁移
+    #[test]
+    fn commit_archive_rejects_stale_shell_that_gained_user_data() {
+        let (db, dir, ssd_id, hdd_id, gid, _vid, _ssd_root, _hdd_root) =
+            archive_min_source("ap_stale_race");
+        let meta_root = dir.join("SakuMeta");
+        let stale_gid = archive_insert_game(&db, hdd_id, "GameA", "standard", "stale-uuid", "GameA");
+        let stale_vid = archive_insert_version(&db, stale_gid, "GameA", "GameA", 999);
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE games SET status='missing' WHERE id=?1",
+                params![stale_gid],
+            )?;
+            c.execute(
+                "UPDATE game_versions SET status='missing' WHERE id=?1",
+                params![stale_vid],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let src_meta_dir = meta_root.join(ssd_id.to_string()).join("src-uuid");
+        archive_put_file(&src_meta_dir.join("cover.jpg"), b"src");
+
+        let placement = plan_archive_placement(&db, gid, hdd_id).unwrap();
+        // 模拟规划后竞态：用户给失效空壳补了自定义显示名
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE games SET display_name='用户改名' WHERE id=?1",
+                params![stale_gid],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let err =
+            commit_archive_to_db_and_meta_in(&db, gid, hdd_id, &placement, &meta_root).unwrap_err();
+        assert!(
+            matches!(err, AppError::InvalidInput(ref m) if m.contains("失效") && m.contains("用户数据")),
+            "应拒绝删除带用户数据的失效空壳：{err}"
+        );
+
+        db.with(|c| -> AppResult<()> {
+            assert!(load_archive_game_row(c, stale_gid).is_ok(), "失效空壳不得被删除");
+            let g = load_archive_game_row(c, gid)?;
+            assert_eq!(g.repository_id, ssd_id, "源档案不得被迁移");
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            src_meta_dir.join("cover.jpg").exists(),
+            "SakuMeta 迁移应随事务失败回滚"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
