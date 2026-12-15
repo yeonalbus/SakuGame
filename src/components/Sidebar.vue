@@ -225,7 +225,6 @@ const pinnedCollections = computed(() => pinnedCollectionsOf(props.collections ?
           <path d="M12 3l2.2 4.8L19 10l-4.8 2.2L12 17l-2.2-4.8L5 10l4.8-2.2z" />
         </svg>
         <span class="nav-label">推荐</span>
-        <span class="wip-pill">v2+</span>
       </button>
     </div>
 

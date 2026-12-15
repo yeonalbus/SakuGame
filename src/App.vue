@@ -8,6 +8,7 @@ import ConfirmDialog from "./components/ConfirmDialog.vue";
 import HomeView from "./views/HomeView.vue";
 import CollectionWallView from "./views/CollectionWallView.vue";
 import GameDetailView from "./views/GameDetailView.vue";
+import RecommendView from "./views/RecommendView.vue";
 import TransferView from "./views/TransferView.vue";
 import SettingsView from "./views/SettingsView.vue";
 import { api, errorText, onScanFinished, onTransferState } from "./api";
@@ -31,8 +32,8 @@ import type {
 
 const view = ref<ViewKey>("home");
 const selectedGameId = ref<number | null>(null);
-/** v0.6.0：详情页来源（决定「← 返回」回到主页还是搬运页，以及侧栏高亮） */
-const detailOrigin = ref<"home" | "transfer">("home");
+/** v0.6.0：详情页来源（决定「← 返回」回到主页 / 搬运页 / 推荐页，以及侧栏高亮） */
+const detailOrigin = ref<"home" | "transfer" | "recommend">("home");
 /** v0.6.0：共享滚动容器 `.main`（搬运页 / 详情页滚动），注册给 scrollMemory */
 const mainEl = ref<HTMLElement | null>(null);
 const toast = ref<{ text: string; error: boolean } | null>(null);
@@ -137,6 +138,7 @@ function homeScopeActiveKey(scope: HomeScope): string {
 const sidebarActive = computed(() => {
   if (view.value === "detail") {
     if (detailOrigin.value === "transfer") return "transfer";
+    if (detailOrigin.value === "recommend") return "recommend";
     return homeScopeActiveKey(homeScope.value);
   }
   if (view.value === "home") return homeScopeActiveKey(homeScope.value);
@@ -257,6 +259,7 @@ function prepareListEntry(next: ViewKey) {
   const key = targetListKey(next);
   if (key === null) {
     clearScrollMemory();
+    if (next === "recommend") setContainerScrollTop("main", 0);
     return;
   }
   if (peekPendingReturnKey() !== key) {
@@ -290,7 +293,7 @@ function openCollection(id: number) {
   selectedGameId.value = null;
 }
 
-function openGame(id: number, origin: "home" | "transfer" = "home") {
+function openGame(id: number, origin: "home" | "transfer" | "recommend" = "home") {
   detailOrigin.value = origin;
   selectedGameId.value = id;
   view.value = "detail";
@@ -419,18 +422,15 @@ onUnmounted(() => {
         @toast="showToast"
         @changed="reload"
       />
-      <section v-else-if="view === 'recommend'" class="placeholder-view">
-        <div class="view-header">
-          <h1 class="view-title">推荐</h1>
-          <span class="view-sub">v0.5.0 v1 占位页面</span>
-        </div>
-        <div class="placeholder-page">
-          <div class="big">待开发</div>
-          <div class="desc">
-            「推荐」功能将在后续版本实现
-          </div>
-        </div>
-      </section>
+      <!-- v0.9.0：智能抽卡推荐页（v-show 保活：进详情再返回时不丢抽卡结果与筛选） -->
+      <RecommendView
+        v-show="view === 'recommend'"
+        :active="view === 'recommend'"
+        :games="games"
+        :repositories="repositories"
+        @open="(id) => openGame(id, 'recommend')"
+        @toast="showToast"
+      />
     </main>
 
     <!-- v0.7.0 v2：发现新版本的克制提示条（点击前往发布页，可关闭本次） -->
