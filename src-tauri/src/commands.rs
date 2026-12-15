@@ -20,14 +20,14 @@ use crate::plugins;
 use crate::models::{
     AlterRef, AlterSummary, AppPathsInfo, AppUpdateInfo, ArchivePlacement, ArchivePreflightResult,
     ArchiveVersionBrief, ArchiveVersionPlacement, BlocklistRow, CacheConfig, CacheUsage,
-    CollectionRow, DeleteCachePreview, EvictionFeedbackPayload, EvictionPlanResult, ExecutableRow,
-    ExeCandidate, GameDetail, GameMetadata, GameMetadataPatch, GameRow, GameVersionRow,
-    LocatorKind, MetaImageKind,
+    CollectionRow, DeleteCachePreview, DrawRecommendRequest, DrawRecommendResult,
+    EvictionFeedbackPayload, EvictionPlanResult, ExecutableRow, ExeCandidate, GameDetail,
+    GameMetadata, GameMetadataPatch, GameRow, GameVersionRow, LocatorKind, MetaImageKind,
     MetadataConflictChoice, MetadataCreators, MetadataDetailSection, MetadataFetchOutcome,
-    MetadataSearchItem, MissingGameRow, NetworkConfig, NewRepository, RepositoryDeletePreview,
-    RepositoryLocator, RepositoryRow, ScanPhase, ScanProgress, ScanScope, ScanSummary, SearchHint,
-    TransferPreflight, TransferTaskView, UnblockOutcome, VersionState, VideoAvailability,
-    WritebackCandidates,
+    MetadataSearchItem, MissingGameRow, NetworkConfig, NewRepository, RecommendFilter,
+    RecommendPoolCount, RepositoryDeletePreview, RepositoryLocator, RepositoryRow, ScanPhase,
+    ScanProgress, ScanScope, ScanSummary, SearchHint, TransferPreflight, TransferTaskView,
+    UnblockOutcome, VersionState, VideoAvailability, WritebackCandidates,
 };
 use crate::play_monitor;
 use crate::play_monitor::PlayMonitor;
@@ -2663,6 +2663,56 @@ pub fn submit_eviction_feedback(
         .db
         .with(|conn| recommend::submit_eviction_feedback(conn, &payload, now_ts))?;
     Ok(weights.to_vec())
+}
+
+// ---------------------------------------------------------------------------
+// v0.9.0 Phase 3：智能抽卡推荐
+// ---------------------------------------------------------------------------
+
+/// 抽卡推荐（即时 / 沉浸 + 贝叶斯先验 + UCB + MMR + 7 天冷却 + 6 维筛选）
+#[tauri::command]
+pub fn draw_recommendations(
+    state: State<'_, AppState>,
+    req: DrawRecommendRequest,
+) -> AppResult<DrawRecommendResult> {
+    let now_ts = recommend::now_ts();
+    state
+        .db
+        .with(|conn| recommend::draw_recommendations(conn, &req, now_ts, recommend::DrawOptions::default()))
+}
+
+/// 候选池计数：只做过滤与冷却统计，不写 shown 曝光
+#[tauri::command]
+pub fn count_recommend_pool(
+    state: State<'_, AppState>,
+    filter: RecommendFilter,
+) -> AppResult<RecommendPoolCount> {
+    let now_ts = recommend::now_ts();
+    state
+        .db
+        .with(|conn| recommend::count_recommend_pool(conn, &filter, now_ts))
+}
+
+/// 记录推荐反馈（shown / clicked / launched / dismissed）；仅 dismissed 写 7 天冷却
+#[tauri::command]
+pub fn record_recommend_feedback(
+    state: State<'_, AppState>,
+    game_id: i64,
+    mode: String,
+    action: String,
+) -> AppResult<()> {
+    let now_ts = recommend::now_ts();
+    state
+        .db
+        .with(|conn| recommend::record_recommend_feedback(conn, game_id, &mode, &action, now_ts))
+}
+
+/// 清空全部推荐冷却，返回被清除的记录数
+#[tauri::command]
+pub fn clear_recommend_cooldown(state: State<'_, AppState>) -> AppResult<usize> {
+    state
+        .db
+        .with(|conn| recommend::clear_recommend_cooldown(conn))
 }
 
 /// 版本所属仓库的存储类型（`hdd` / `ssd`）

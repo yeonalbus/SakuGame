@@ -13,6 +13,8 @@ import type {
   CacheUsage,
   CollectionRow,
   DeleteCachePreview,
+  DrawRecommendRequest,
+  DrawRecommendResult,
   EvictionFeedbackPayload,
   EvictionPlanResult,
   ExeCandidate,
@@ -33,6 +35,9 @@ import type {
   PlayStateEvent,
   PluginInfo,
   PluginPythonStatus,
+  RecommendFilter,
+  RecommendMode,
+  RecommendPoolCount,
   RepositoryDeletePreview,
   RepositoryRow,
   ScanProgress,
@@ -171,6 +176,17 @@ export const api = {
     }),
   submitEvictionFeedback: (payload: EvictionFeedbackPayload) =>
     invoke<number[]>("submit_eviction_feedback", { payload }),
+  // ---- v0.9.0 Phase 3：智能抽卡推荐 ----
+  drawRecommendations: (req: DrawRecommendRequest) =>
+    invoke<DrawRecommendResult>("draw_recommendations", { req }),
+  countRecommendPool: (filter: RecommendFilter) =>
+    invoke<RecommendPoolCount>("count_recommend_pool", { filter }),
+  recordRecommendFeedback: (
+    gameId: number,
+    mode: RecommendMode,
+    action: "shown" | "clicked" | "launched" | "dismissed",
+  ) => invoke<void>("record_recommend_feedback", { gameId, mode, action }),
+  clearRecommendCooldown: () => invoke<number>("clear_recommend_cooldown"),
   preflightTransfer: (versionId: number) =>
     invoke<TransferPreflight>("preflight_transfer", { versionId }),
 

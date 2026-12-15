@@ -308,6 +308,74 @@ export interface EvictionFeedbackPayload {
   candidate_features: [number, number[]][];
 }
 
+// ---- v0.9.0 Phase 3：多场景抽卡推荐 ----
+
+export type RecommendMode = "instant" | "immersive";
+
+/** 抽卡筛选条件（空数组 = 该维度不筛） */
+export interface RecommendFilter {
+  /** 作品类型 +（组内 OR；归一化中文名） */
+  include_work_types: string[];
+  exclude_work_types: string[];
+  /** 发售年份 +（"2024" 形式，组内 OR） */
+  include_years: string[];
+  exclude_years: string[];
+  /** 年龄标签（组内 OR） */
+  ages: string[];
+  /** 标签 +（组内 AND，词表 ID） */
+  include_tags: string[];
+  exclude_tags: string[];
+  /** 版本语言 +（组内 OR；__UNCONFIGURED__ = 未配置语言） */
+  include_languages: string[];
+  exclude_languages: string[];
+  /** 仓库 +（组内 OR；local / cache / repo:<id>） */
+  include_repos: string[];
+  exclude_repos: string[];
+}
+
+export interface DrawRecommendRequest {
+  mode: RecommendMode;
+  /** 1~10，默认 3 */
+  count: number;
+  filter: RecommendFilter;
+  /** 「换一批」时传上一批展示过的 game_id，优先避开 */
+  exclude_game_ids: number[];
+}
+
+export interface RecommendCardItem {
+  game_id: number;
+  display_name: string;
+  cover_path: string | null;
+  maker_name: string | null;
+  work_type: string | null;
+  release_year: number | null;
+  age_category: string | null;
+  languages: string[];
+  /** 元数据标签词表 ID 列表（与筛选词表一致） */
+  tags: string[];
+  rating: number | null;
+  /** ssd_local = 本机 SSD 即玩；hdd_cached = 已缓存即玩；hdd_cold = 未缓存需搬运 */
+  storage_kind: "ssd_local" | "hdd_cached" | "hdd_cold";
+  repo_name: string;
+  size_bytes: number;
+  selected_version_id: number | null;
+  reasons: EvictionReasonChip[];
+  score: number;
+}
+
+export interface DrawRecommendResult {
+  pool_total: number;
+  library_total: number;
+  cooldown_count: number;
+  items: RecommendCardItem[];
+}
+
+export interface RecommendPoolCount {
+  pool_total: number;
+  library_total: number;
+  cooldown_count: number;
+}
+
 export interface TransferPreflight {
   ok: boolean;
   reason: PreflightReason | null;
