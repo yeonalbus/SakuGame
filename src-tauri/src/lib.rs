@@ -61,6 +61,10 @@ pub fn run() {
             if let Err(e) = transfer::recover_on_startup(&db) {
                 logger::warn("startup", &format!("transfer::recover_on_startup 失败：{e}"));
             }
+            // 统一旧随笔配图目录到 SakuMeta/<repo_id>/<game_uuid>/user_notes/images/
+            if let Err(e) = metadata::migrate_legacy_user_notes_layout(&db) {
+                logger::warn("startup", &format!("随笔配图目录迁移失败：{e}"));
+            }
             // v0.4.0：扫描 SakuPlugin/ 并重建激活词表 / 数据源注册表（失败不阻断启动）
             if let Err(e) = plugins::scan(&db) {
                 logger::warn("startup", &format!("plugins::scan 失败：{e}"));
@@ -206,6 +210,8 @@ pub fn run() {
             commands::open_in_explorer,
             commands::open_repository_path,
             commands::open_version_path,
+            commands::get_game_direct_links,
+            commands::update_game_custom_links,
             commands::scan_plugins,
             commands::list_plugins,
             commands::set_plugin_enabled,

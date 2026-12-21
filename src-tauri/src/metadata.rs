@@ -322,15 +322,15 @@ const USER_NOTES_DIR: &str = "user_notes";
 /// 随笔配图图片子目录（预留其它随笔素材的扩展位）
 const USER_NOTES_IMAGE_DIR: &str = "images";
 
-/// 随笔配图根目录：`SakuMeta/<repo_id>/user_notes/`
+/// 随笔配图根目录（历史旧布局兼容用）：`SakuMeta/<repo_id>/user_notes/`
 pub fn repo_user_notes_dir(repo_id: i64) -> AppResult<PathBuf> {
     Ok(repo_meta_dir(repo_id)?.join(USER_NOTES_DIR))
 }
 
-/// 某游戏的随笔配图目录：`SakuMeta/<repo_id>/user_notes/<game_uuid>/images/`
+/// 某游戏的随笔配图目录：`SakuMeta/<repo_id>/<game_uuid>/user_notes/images/`
 pub fn user_notes_dir(repo_id: i64, game_uuid: &str) -> AppResult<PathBuf> {
-    Ok(repo_user_notes_dir(repo_id)?
-        .join(game_uuid)
+    Ok(game_meta_dir(repo_id, game_uuid)?
+        .join(USER_NOTES_DIR)
         .join(USER_NOTES_IMAGE_DIR))
 }
 
@@ -468,10 +468,18 @@ pub(crate) fn cleanup_game_user_notes_in(meta_root: &Path, repo_id: i64, game_uu
     }
     let game_dir = meta_root
         .join(repo_id.to_string())
-        .join(USER_NOTES_DIR)
-        .join(game_uuid);
+        .join(game_uuid)
+        .join(USER_NOTES_DIR);
     if scanner::extend_path(&game_dir).exists() {
         let _ = fs::remove_dir_all(scanner::extend_path(&game_dir));
+    }
+    // 兼容清理旧平级布局
+    let legacy_dir = meta_root
+        .join(repo_id.to_string())
+        .join(USER_NOTES_DIR)
+        .join(game_uuid);
+    if scanner::extend_path(&legacy_dir).exists() {
+        let _ = fs::remove_dir_all(scanner::extend_path(&legacy_dir));
     }
 }
 
@@ -604,10 +612,12 @@ pub(crate) fn migrate_game_meta_repo_in(
     game_uuid: &str,
 ) -> AppResult<Vec<(String, String)>> {
     let mut map = Vec::new();
+    // 新布局下 <repo_id>/<game_uuid>/ 内已包含 user_notes/，一次搬迁即可
     map.extend(move_tree_with_map(
         &meta_root.join(src_repo_id.to_string()).join(game_uuid),
         &meta_root.join(dst_repo_id.to_string()).join(game_uuid),
     )?);
+    // 兼容旧平级布局 SakuMeta/<src_repo>/user_notes/<uuid> → SakuMeta/<dst_repo>/<uuid>/user_notes
     map.extend(move_tree_with_map(
         &meta_root
             .join(src_repo_id.to_string())
@@ -615,8 +625,8 @@ pub(crate) fn migrate_game_meta_repo_in(
             .join(game_uuid),
         &meta_root
             .join(dst_repo_id.to_string())
-            .join(USER_NOTES_DIR)
-            .join(game_uuid),
+            .join(game_uuid)
+            .join(USER_NOTES_DIR),
     )?);
     Ok(map)
 }
@@ -656,16 +666,163 @@ pub(crate) fn migrate_user_notes_between_in(
     dst_repo_id: i64,
     dst_uuid: &str,
 ) -> AppResult<Vec<(String, String)>> {
-    move_tree_with_map(
+    let dst_dir = meta_root
+        .join(dst_repo_id.to_string())
+        .join(dst_uuid)
+        .join(USER_NOTES_DIR);
+    let mut map = move_tree_with_map(
+        &meta_root
+            .join(src_repo_id.to_string())
+            .join(src_uuid)
+            .join(USER_NOTES_DIR),
+        &dst_dir,
+    )?;
+    // 兼容旧平级布局
+    map.extend(move_tree_with_map(
         &meta_root
             .join(src_repo_id.to_string())
             .join(USER_NOTES_DIR)
             .join(src_uuid),
-        &meta_root
-            .join(dst_repo_id.to_string())
-            .join(USER_NOTES_DIR)
-            .join(dst_uuid),
-    )
+        &dst_dir,
+    )?);
+    Ok(map)
+}
+
+/// 将旧布局随笔路径 `.../SakuMeta/<repo_id>/user_notes/<game_uuid>/...`
+/// 改写为统一新布局 `.../SakuMeta/<repo_id>/<game_uuid>/user_notes/...`。
+pub(crate) fn rewrite_legacy_user_note_path(path: &str) -> String {
+    let backslash = path.contains('\\');
+    let normalized = path.replace('\\', "/");
+    let lower = normalized.to_ascii_lowercase();
+    let Some(meta_pos) = lower.find("sakumeta/") else {
+        return path.to_string();
+    };
+    if meta_pos > 0 && normalized.as_bytes().get(meta_pos - 1) != Some(&b'/') {
+        return path.to_string();
+    }
+    let after_meta = &normalized[meta_pos + "sakumeta/".len()..];
+    let Some((repo_seg, after_repo)) = split_first_segment(after_meta) else {
+        return path.to_string();
+    };
+    if repo_seg.is_empty() || !repo_seg.chars().all(|c| c.is_ascii_digit()) {
+        return path.to_string();
+    }
+    let after_repo_lower = after_repo.to_ascii_lowercase();
+    if !after_repo_lower.starts_with("user_notes/") {
+        return path.to_string();
+    }
+    let after_un = &after_repo["user_notes/".len()..];
+    let Some((uuid_seg, tail)) = split_first_segment(after_un) else {
+        return path.to_string();
+    };
+    if uuid_seg.is_empty() {
+        return path.to_string();
+    }
+    let mut out = String::with_capacity(normalized.len() + 8);
+    out.push_str(&normalized[..meta_pos + "sakumeta/".len()]);
+    out.push_str(repo_seg);
+    out.push('/');
+    out.push_str(uuid_seg);
+    out.push_str("/user_notes/");
+    out.push_str(tail);
+    if backslash {
+        out.replace('/', "\\")
+    } else {
+        out
+    }
+}
+
+/// 启动时自动将旧随笔目录 `SakuMeta/<repo_id>/user_notes/<game_uuid>/`
+/// 迁移到 `SakuMeta/<repo_id>/<game_uuid>/user_notes/`，并同步改写 `games.user_notes_json` 路径。
+pub fn migrate_legacy_user_notes_layout(db: &Db) -> AppResult<usize> {
+    let root = saku_meta_root()?;
+    migrate_legacy_user_notes_layout_in(db, &root)
+}
+
+pub(crate) fn migrate_legacy_user_notes_layout_in(db: &Db, meta_root: &Path) -> AppResult<usize> {
+    let mut moved_files = 0usize;
+    if let Ok(entries) = fs::read_dir(scanner::extend_path(meta_root)) {
+        for entry in entries.flatten() {
+            let repo_dir = entry.path();
+            if !repo_dir.is_dir() {
+                continue;
+            }
+            let repo_name = repo_dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if repo_name.is_empty() || !repo_name.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            let legacy_root = repo_dir.join(USER_NOTES_DIR);
+            if !legacy_root.is_dir() {
+                continue;
+            }
+            if let Ok(uuid_entries) = fs::read_dir(scanner::extend_path(&legacy_root)) {
+                for u_entry in uuid_entries.flatten() {
+                    let src_uuid_dir = u_entry.path();
+                    if !src_uuid_dir.is_dir() {
+                        continue;
+                    }
+                    let Some(uuid_name) = src_uuid_dir.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    let dst_dir = repo_dir.join(uuid_name).join(USER_NOTES_DIR);
+                    let moved = move_tree_with_map(&src_uuid_dir, &dst_dir)?;
+                    moved_files += moved.len();
+                }
+            }
+            // 若旧 user_notes 目录已空则删除
+            let is_empty = fs::read_dir(scanner::extend_path(&legacy_root))
+                .map(|mut it| it.next().is_none())
+                .unwrap_or(false);
+            if is_empty {
+                let _ = fs::remove_dir(scanner::extend_path(&legacy_root));
+            }
+        }
+    }
+
+    // 扫描并改写 DB 中残存的旧布局随笔图片路径
+    db.with_mut(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, user_notes_json FROM games WHERE user_notes_json != '[]' AND TRIM(user_notes_json) != ''",
+        )?;
+        let rows: Vec<(i64, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(stmt);
+        for (gid, raw_json) in rows {
+            let Ok(mut sections) = serde_json::from_str::<Vec<MetadataDetailSection>>(&raw_json)
+            else {
+                continue;
+            };
+            let mut changed = false;
+            for sec in &mut sections {
+                for im in &mut sec.images {
+                    let next_url = rewrite_legacy_user_note_path(&im.url);
+                    if next_url != im.url {
+                        im.url = next_url;
+                        changed = true;
+                    }
+                    if let Some(lp) = &im.local_path {
+                        let next_lp = rewrite_legacy_user_note_path(lp);
+                        if next_lp != *lp {
+                            im.local_path = Some(next_lp);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if changed {
+                let next_json = serde_json::to_string(&sections).unwrap_or_else(|_| "[]".into());
+                conn.execute(
+                    "UPDATE games SET user_notes_json=?1 WHERE id=?2",
+                    params![next_json, gid],
+                )?;
+            }
+        }
+        Ok(())
+    })?;
+
+    Ok(moved_files)
 }
 
 /// 把一个路径段拆分出首段（以 `/` 分隔）
@@ -1396,8 +1553,23 @@ fn build_steam_metadata(
         thumb_local: None,
         samples,
         videos,
+        source_url: Some(format!("https://store.steampowered.com/app/{appid}/")),
         updated_at: Db::now(),
     }
+}
+
+/// 计算「元数据来源」有效网址：优先取 `meta.source_url`；
+/// 存量 Steam 元数据若尚未记录 `source_url`，则按 `workno` 兜底拼装。
+pub fn effective_source_url(meta: &GameMetadata) -> Option<String> {
+    if let Some(u) = meta.source_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(u.to_string());
+    }
+    if meta.source.eq_ignore_ascii_case("steam") {
+        if let Some(id) = meta.workno.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(format!("https://store.steampowered.com/app/{id}/"));
+        }
+    }
+    None
 }
 // ---------------------------------------------------------------------------
 // v0.4.0：游戏标识层零配置自动识别（规格 L3.1）
@@ -1576,7 +1748,7 @@ pub fn load_game_metadata(conn: &Connection, game_id: i64) -> AppResult<Option<G
         .query_row(
             "SELECT source, workno, title, work_type, age_category, series_name, maker_name, maker_id,
                     release_date, rating, tags_json, raw_tags_json, creators_json, details_json, changelog_json,
-                    cover_url, cover_local, thumb_url, thumb_local, samples_json, videos_json, updated_at
+                    cover_url, cover_local, thumb_url, thumb_local, samples_json, videos_json, source_url, updated_at
              FROM game_metadata WHERE game_id=?1",
             params![game_id],
             |r| {
@@ -1610,7 +1782,8 @@ pub fn load_game_metadata(conn: &Connection, game_id: i64) -> AppResult<Option<G
                     thumb_local: r.get(18)?,
                     samples: serde_json::from_str(&samples_s).unwrap_or_default(),
                     videos: serde_json::from_str(&videos_s).unwrap_or_default(),
-                    updated_at: r.get(21)?,
+                    source_url: r.get(21)?,
+                    updated_at: r.get(22)?,
                 })
             },
         )
@@ -1624,8 +1797,8 @@ pub fn save_game_metadata_row(conn: &Connection, meta: &GameMetadata) -> AppResu
         "INSERT OR REPLACE INTO game_metadata(
             game_id, source, workno, title, work_type, age_category, series_name, maker_name, maker_id,
             release_date, rating, tags_json, raw_tags_json, creators_json, details_json, changelog_json,
-            cover_url, cover_local, thumb_url, thumb_local, samples_json, videos_json, updated_at
-         ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
+            cover_url, cover_local, thumb_url, thumb_local, samples_json, videos_json, source_url, updated_at
+         ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
         params![
             meta.game_id,
             meta.source,
@@ -1649,6 +1822,7 @@ pub fn save_game_metadata_row(conn: &Connection, meta: &GameMetadata) -> AppResu
             meta.thumb_local,
             serde_json::to_string(&meta.samples).unwrap_or_else(|_| "[]".into()),
             serde_json::to_string(&meta.videos).unwrap_or_else(|_| "[]".into()),
+            meta.source_url,
             meta.updated_at,
         ],
     )?;
@@ -2803,6 +2977,14 @@ pub fn fetch_and_prepare(
         ..Default::default()
     });
     merged_auto.source = new_meta.source.clone();
+    if let Some(url) = new_meta
+        .source_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        merged_auto.source_url = Some(url.to_string());
+    }
     merged_auto.updated_at = Db::now();
 
     let mut auto_filled = 0usize;
@@ -4598,8 +4780,8 @@ $J( function() {
         assert_eq!(
             std::fs::read(
                 root.join("2")
-                    .join("user_notes")
                     .join("g-uuid")
+                    .join("user_notes")
                     .join("images")
                     .join("n1.png")
             )
@@ -4734,5 +4916,73 @@ $J( function() {
             "https://a.com/a.webp"
         )
         .is_err());
+    }
+
+    #[test]
+    fn migrate_legacy_user_notes_layout_moves_files_and_rewrites_db() {
+        let base = std::env::temp_dir().join(format!("sakugame_un_mig_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let db = Db::open(&base.join("test.db")).unwrap();
+        let root = base.join("SakuMeta");
+        let legacy_img = root.join("1").join("g-uuid").join("images");
+        let old_dir = root.join("1").join("user_notes").join("g-uuid").join("images");
+        let _ = legacy_img;
+        std::fs::create_dir_all(&old_dir).unwrap();
+        let old_file = old_dir.join("n1.png");
+        std::fs::write(&old_file, b"PNGDATA").unwrap();
+
+        let notes_json = serde_json::to_string(&vec![MetadataDetailSection {
+            heading: Some("笔记".into()),
+            body: "正文".into(),
+            images: vec![MetadataImageAsset {
+                url: old_file.to_string_lossy().to_string(),
+                local_path: Some(old_file.to_string_lossy().to_string()),
+            }],
+            markdown: false,
+        }])
+        .unwrap();
+
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO repositories(id,name,relative_root,created_at) VALUES(1,'r','Game','x')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO games(id,repository_id,relative_path,layout,display_name,size_bytes,status,game_uuid,user_notes_json,created_at,updated_at)
+                 VALUES(1,1,'G','standard','G',0,'ok','g-uuid',?1,'x','x')",
+                params![notes_json],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let moved = migrate_legacy_user_notes_layout_in(&db, &root).unwrap();
+        assert_eq!(moved, 1);
+        assert!(!root.join("1").join("user_notes").exists());
+        let expected_new = root
+            .join("1")
+            .join("g-uuid")
+            .join("user_notes")
+            .join("images")
+            .join("n1.png");
+        assert_eq!(std::fs::read(&expected_new).unwrap(), b"PNGDATA");
+
+        let db_json: String = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT user_notes_json FROM games WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        let parsed: Vec<MetadataDetailSection> = serde_json::from_str(&db_json).unwrap();
+        assert_eq!(
+            parsed[0].images[0].local_path.as_deref(),
+            Some(expected_new.to_string_lossy().as_ref())
+        );
+        assert_eq!(parsed[0].images[0].url, expected_new.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

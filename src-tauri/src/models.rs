@@ -1045,7 +1045,36 @@ pub struct GameMetadata {
     pub samples: Vec<MetadataImageAsset>,
     #[serde(default)]
     pub videos: Vec<MetadataVideoAsset>,
+    #[serde(default)]
+    pub source_url: Option<String>,
     pub updated_at: String,
+}
+
+/// 用户自定义网址条目（详情页「直达链接」Tab 与「编辑档案 → 档案正文 → 直达链接」）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GameCustomLink {
+    pub name: String,
+    pub url: String,
+}
+
+/// 详情页「直达链接」Tab 中的单个版本目录信息
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameVersionLinkInfo {
+    pub version_id: i64,
+    pub display_name: String,
+    pub repo_path: Option<String>,
+    pub cache_path: Option<String>,
+}
+
+/// 详情页「直达链接」Tab 聚合视图
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameDirectLinks {
+    pub meta_dir: Option<String>,
+    pub repo_root: Option<String>,
+    pub repo_online: bool,
+    pub versions: Vec<GameVersionLinkInfo>,
+    pub auto_source_url: Option<String>,
+    pub custom_links: Vec<GameCustomLink>,
 }
 
 /// 编辑档案弹窗提交的元数据补丁（v0.3.0_2）

@@ -1949,6 +1949,7 @@ fn parse_plugin_metadata(
     }
     meta.cover_url = text("cover_url");
     meta.thumb_url = text("thumb_url");
+    meta.source_url = text("source_url");
     let _ = plugin_id;
     Ok(meta)
 }

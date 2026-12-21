@@ -18,7 +18,9 @@ import type {
   EvictionFeedbackPayload,
   EvictionPlanResult,
   ExeCandidate,
+  GameCustomLink,
   GameDetail,
+  GameDirectLinks,
   GameMetadataPatch,
   GameRow,
   GlobalNotePatch,
@@ -359,6 +361,10 @@ export const api = {
   /** `target = "repo"` 打开版本仓库目录，`"cache"` 打开缓存池目录 */
   openVersionPath: (versionId: number, target: "repo" | "cache") =>
     invoke<void>("open_version_path", { versionId, target }),
+  getGameDirectLinks: (gameId: number) =>
+    invoke<GameDirectLinks>("get_game_direct_links", { gameId }),
+  updateGameCustomLinks: (gameId: number, links: GameCustomLink[]) =>
+    invoke<GameCustomLink[]>("update_game_custom_links", { gameId, links }),
 
   // ---- v0.5.0：收藏架（多收藏夹） ----
   listCollections: () => invoke<CollectionRow[]>("list_collections"),

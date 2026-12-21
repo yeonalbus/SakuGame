@@ -15,7 +15,9 @@ import type {
   CollectionRow,
   ExecutableRow,
   ExeCandidate,
+  GameCustomLink,
   GameDetail,
+  GameDirectLinks,
   GameMetadataPatch,
   GameVersionRow,
   LauncherInfo,
@@ -34,6 +36,8 @@ const props = defineProps<{
   collections?: CollectionRow[];
   /** v0.7.0 v2：打开时默认停留的页签（详情页「调整启动方式」直达插件配置） */
   initialTab?: MetaTab;
+  /** 打开「档案正文」时默认停留的子页签 */
+  initialDetailSub?: "detail" | "changelog" | "notes" | "links";
 }>();
 
 const emit = defineEmits<{
@@ -133,7 +137,39 @@ const IMAGE_EXTS = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 // ---------------------------------------------------------------------------
 
 const activeMtab = ref<MetaTab>("version");
-const detailSub = ref<"detail" | "changelog" | "notes">("detail");
+const detailSub = ref<"detail" | "changelog" | "notes" | "links">("detail");
+
+/** 直达链接（自动条目只读预览 + 自定义网址编辑） */
+const directLinksData = ref<GameDirectLinks | null>(null);
+const linksDraft = ref<GameCustomLink[]>([]);
+const linksSnapshot = ref("[]");
+
+function serializeLinks(list: GameCustomLink[]): string {
+  return JSON.stringify(list.map((it) => ({ name: it.name, url: it.url })));
+}
+
+const linksDirty = computed(() => serializeLinks(linksDraft.value) !== linksSnapshot.value);
+
+async function loadDirectLinks() {
+  try {
+    const res = await api.getGameDirectLinks(props.detail.id);
+    directLinksData.value = res;
+    linksDraft.value = res.custom_links.map((it) => ({ ...it }));
+    linksSnapshot.value = serializeLinks(linksDraft.value);
+  } catch {
+    directLinksData.value = null;
+    linksDraft.value = [];
+    linksSnapshot.value = "[]";
+  }
+}
+
+function addCustomLinkRow() {
+  linksDraft.value.push({ name: "", url: "" });
+}
+
+function removeCustomLinkRow(idx: number) {
+  linksDraft.value.splice(idx, 1);
+}
 
 /**
  * v0.6.0 v2：我的随笔（独立于 metaDraft 存储与保存）。
@@ -349,7 +385,8 @@ const dirty = computed(
     versionDirty.value ||
     metaDirty.value ||
     collectionDirty.value ||
-    notesDirty.value,
+    notesDirty.value ||
+    linksDirty.value,
 );
 
 // ---------------------------------------------------------------------------
@@ -1271,24 +1308,6 @@ function isCached(v: GameVersionRow): boolean {
   return Boolean(states.value[v.id]?.cached);
 }
 
-// ---------------------------------------------------------------------------
-// v0.5.0：版本状态路径点击直达文件管理器
-// ---------------------------------------------------------------------------
-
-/** `target = "repo"` 打开仓库目录，`"cache"` 打开缓存池目录（后端离线/缺失时报错并 toast） */
-async function openVersionPath(v: GameVersionRow, target: "repo" | "cache") {
-  try {
-    await api.openVersionPath(v.id, target);
-  } catch (e) {
-    emit("toast", errorText(e), true);
-  }
-}
-
-/** 「所在位置」：已缓存去缓存池，否则回仓库目录 */
-function openVersionLocation(v: GameVersionRow) {
-  void openVersionPath(v, isCached(v) ? "cache" : "repo");
-}
-
 function anchorStateText(s: AlterSummary | undefined): string {
   switch (s?.anchor_state) {
     case "ok":
@@ -1585,7 +1604,7 @@ function langKey(list: string[] | null | undefined): string {
 
 function resetFromDetail() {
   activeMtab.value = props.initialTab ?? "version";
-  detailSub.value = "detail";
+  detailSub.value = props.initialDetailSub ?? "detail";
   drafts.value = buildDrafts();
   newDraft.value = null;
   activeKey.value = initialKey();
@@ -1598,6 +1617,7 @@ function resetFromDetail() {
   draftManualPath.value = "";
   resetMetaForm();
   resetNotesDraft();
+  void loadDirectLinks();
   void loadMarkdownDefault();
   initCollectionsFromProps();
   void loadCustomLanguages();
@@ -1913,6 +1933,7 @@ async function saveAll() {
   saving.value = true;
   const collectionChangedNow = collectionDirty.value;
   const notesChangedNow = notesDirty.value;
+  const linksChangedNow = linksDirty.value;
   try {
     if (metaDirty.value) {
       await saveMeta();
@@ -1922,6 +1943,12 @@ async function saveAll() {
     if (notesChangedNow) {
       await api.updateGameUserNotes(props.detail.id, notesForSave());
       notesSnapshot.value = serializeSections(notesDraft.value);
+    }
+
+    if (linksChangedNow) {
+      const savedLinks = await api.updateGameCustomLinks(props.detail.id, linksDraft.value);
+      linksDraft.value = savedLinks.map((it) => ({ ...it }));
+      linksSnapshot.value = serializeLinks(linksDraft.value);
     }
 
     // v0.5.0：收藏归属（先删后插覆盖设置；成功后更新快照清除脏标记）
@@ -2370,19 +2397,12 @@ async function requestClose() {
                 <div class="earc-meta-cell">
                   <span class="k">所在位置</span>
                   <span class="v">
-                    <button
-                      type="button"
-                      class="tag earc-path-link"
+                    <span
+                      class="tag"
                       :class="isCached(activeVersion) || isSsdRepo ? 'ok' : 'off'"
-                      :title="
-                        isCached(activeVersion) && !isSsdRepo
-                          ? '点击在文件管理器中打开缓存池目录'
-                          : '点击在文件管理器中打开仓库目录'
-                      "
-                      @click="openVersionLocation(activeVersion)"
                     >
                       {{ positionLabel(activeVersion) }}
-                    </button>
+                    </span>
                   </span>
                 </div>
                 <div class="earc-meta-cell">
@@ -2391,15 +2411,8 @@ async function requestClose() {
                 </div>
                 <div class="earc-meta-cell">
                   <span class="k">相对路径</span>
-                  <span class="v">
-                    <button
-                      type="button"
-                      class="mono earc-path-link earc-path-text"
-                      :title="`点击在文件管理器中打开仓库目录：${activeVersion.relative_path}`"
-                      @click="openVersionPath(activeVersion, 'repo')"
-                    >
-                      {{ activeVersion.relative_path }}
-                    </button>
+                  <span class="v mono earc-path-text" :title="activeVersion.relative_path">
+                    {{ activeVersion.relative_path }}
                   </span>
                 </div>
                 <div class="earc-meta-cell">
@@ -2768,15 +2781,25 @@ async function requestClose() {
               >
                 我的随笔（{{ notesDraft.length }} 段）
               </button>
+              <button
+                class="earc-stab"
+                :class="{ active: detailSub === 'links' }"
+                @click="detailSub = 'links'"
+              >
+                直达链接（{{ linksDraft.length }} 条）
+              </button>
             </div>
             <div class="earc-sub-actions">
-              <template v-if="detailSub !== 'changelog'">
+              <template v-if="detailSub === 'detail' || detailSub === 'notes'">
                 <button class="sm" @click="toggleAllDetails(true)">全部展开</button>
                 <button class="sm" @click="toggleAllDetails(false)">全部收起</button>
                 <button class="sm primary" @click="addDetailBlock">＋ 添加段落</button>
               </template>
-              <template v-else>
+              <template v-else-if="detailSub === 'changelog'">
                 <button class="sm primary" @click="addChangelogBlock">＋ 添加更新记录</button>
+              </template>
+              <template v-else>
+                <button class="sm primary" @click="addCustomLinkRow">＋ 添加网址</button>
               </template>
             </div>
           </div>
@@ -2788,8 +2811,74 @@ async function requestClose() {
             </span>
           </div>
 
+          <!-- 直达链接子页签（自动生成条目置灰只读 + 自定义网址编辑） -->
+          <div v-if="detailSub === 'links'" class="earc-links-panel">
+            <div class="earc-links-sec">
+              <div class="earc-links-sec-head">
+                <span>自动生成条目（只读）</span>
+                <span class="faint">悬浮条目查看说明</span>
+              </div>
+              <div class="earc-auto-list">
+                <div class="earc-auto-item" title="此条目由应用自动生成，无需配置">
+                  <span class="earc-auto-k">档案资源目录</span>
+                  <span class="earc-auto-v mono">{{ directLinksData?.meta_dir || "尚未生成" }}</span>
+                  <span class="earc-auto-pill">自动</span>
+                </div>
+                <div class="earc-auto-item" title="此条目由应用自动生成，无需配置">
+                  <span class="earc-auto-k">游戏仓库根目录</span>
+                  <span class="earc-auto-v mono">
+                    {{
+                      directLinksData?.repo_online
+                        ? (directLinksData.repo_root || "目录不存在")
+                        : "仓库未连接"
+                    }}
+                  </span>
+                  <span class="earc-auto-pill">自动</span>
+                </div>
+                <div class="earc-auto-item" title="此条目由应用自动生成，无需配置">
+                  <span class="earc-auto-k">版本目录</span>
+                  <span class="earc-auto-v mono">
+                    已自动关联 {{ directLinksData?.versions.length ?? versions.length }} 个版本目录（跟随版本管理）
+                  </span>
+                  <span class="earc-auto-pill">自动</span>
+                </div>
+                <div class="earc-auto-item" title="此条目由应用自动生成，无需配置">
+                  <span class="earc-auto-k">元数据来源</span>
+                  <span class="earc-auto-v mono">
+                    {{ directLinksData?.auto_source_url || "每次下载在线元数据后自动更新" }}
+                  </span>
+                  <span class="earc-auto-pill">自动</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="earc-links-sec">
+              <div class="earc-links-sec-head">
+                <span>自定义网址条目</span>
+              </div>
+              <div v-if="linksDraft.length === 0" class="earc-empty-guide">
+                暂无自定义网址，点击右上角「＋ 添加网址」新增常用攻略、补丁发布页等外链。
+              </div>
+              <div v-else class="earc-custom-url-list">
+                <div v-for="(item, idx) in linksDraft" :key="idx" class="earc-custom-url-row">
+                  <input
+                    v-model="item.name"
+                    placeholder="条目名称（如：攻略 Wiki）"
+                  />
+                  <input
+                    v-model="item.url"
+                    placeholder="https://..."
+                  />
+                  <button type="button" class="sm danger" @click="removeCustomLinkRow(idx)">
+                    删除
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- 详情介绍 / 我的随笔：共用同一套可折叠段落卡片 + 段落配图 -->
-          <div v-if="detailSub !== 'changelog'" class="earc-acc-list">
+          <div v-else-if="detailSub !== 'changelog'" class="earc-acc-list">
             <div
               v-for="(sec, i) in sectionList"
               :key="i"

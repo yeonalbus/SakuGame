@@ -4768,6 +4768,190 @@ pub fn open_version_path(
 }
 
 // ---------------------------------------------------------------------------
+// 详情页「直达链接」Tab（本地目录 + 元数据来源 + 自定义网址）
+// ---------------------------------------------------------------------------
+
+fn get_game_direct_links_impl(
+    db: &Db,
+    game_id: i64,
+    meta_root: Option<&Path>,
+) -> AppResult<crate::models::GameDirectLinks> {
+    let (repo_id, game_rel, game_uuid, custom_links_json): (i64, String, Option<String>, String) =
+        db.with(|conn| {
+            conn.query_row(
+                "SELECT repository_id, relative_path, game_uuid, custom_links_json
+                 FROM games WHERE id=?1",
+                params![game_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+            .ok_or(AppError::GameNotFound(game_id))
+        })?;
+
+    let meta_dir = game_uuid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|uuid| {
+            let p = match meta_root {
+                Some(root) => root.join(repo_id.to_string()).join(uuid),
+                None => metadata::game_meta_dir(repo_id, uuid).ok()?,
+            };
+            if scanner::extend_path(&p).is_dir() {
+                Some(p.to_string_lossy().to_string())
+            } else {
+                None
+            }
+        });
+
+    let resolved_root = resolve_repository(db, repo_id).ok();
+    let repo_online = resolved_root
+        .as_deref()
+        .map(|r| scanner::extend_path(Path::new(r)).is_dir())
+        .unwrap_or(false);
+    let repo_root = if repo_online {
+        resolved_root.as_deref().and_then(|r| {
+            let p = join_rel(Path::new(r), &game_rel);
+            if scanner::extend_path(&p).is_dir() {
+                Some(p.to_string_lossy().to_string())
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
+    let pool_root = cache::pool_root(db).ok();
+    let ver_rows: Vec<(i64, String, String, String, Option<String>)> = db.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT gv.id, gv.display_name, gv.relative_path, gv.status, ce.dest_rel
+             FROM game_versions gv
+             LEFT JOIN cache_entries ce ON ce.version_id = gv.id AND ce.status = 'ok'
+             WHERE gv.game_id = ?1
+             ORDER BY gv.created_at ASC, gv.id ASC",
+        )?;
+        let rows = stmt.query_map(params![game_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    })?;
+
+    let versions = ver_rows
+        .into_iter()
+        .map(|(vid, display_name, vrel, status, dest_rel)| {
+            let repo_path = if repo_online && status != "missing" {
+                resolved_root.as_deref().and_then(|r| {
+                    let p = join_rel(Path::new(r), &vrel);
+                    if scanner::extend_path(&p).exists() {
+                        Some(p.to_string_lossy().to_string())
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            let cache_path = dest_rel.and_then(|drel| {
+                let pool = pool_root.as_deref()?;
+                let p = join_rel(pool, &drel);
+                if scanner::extend_path(&p).exists() {
+                    Some(p.to_string_lossy().to_string())
+                } else {
+                    None
+                }
+            });
+            crate::models::GameVersionLinkInfo {
+                version_id: vid,
+                display_name,
+                repo_path,
+                cache_path,
+            }
+        })
+        .collect();
+
+    let auto_source_url = db
+        .with(|conn| metadata::load_game_metadata(conn, game_id))?
+        .and_then(|m| metadata::effective_source_url(&m));
+
+    let custom_links: Vec<crate::models::GameCustomLink> =
+        serde_json::from_str(&custom_links_json).unwrap_or_default();
+
+    Ok(crate::models::GameDirectLinks {
+        meta_dir,
+        repo_root,
+        repo_online,
+        versions,
+        auto_source_url,
+        custom_links,
+    })
+}
+
+fn update_game_custom_links_impl(
+    conn: &rusqlite::Connection,
+    game_id: i64,
+    links: Vec<crate::models::GameCustomLink>,
+) -> AppResult<Vec<crate::models::GameCustomLink>> {
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM games WHERE id=?1",
+        params![game_id],
+        |r| r.get(0),
+    )?;
+    if exists == 0 {
+        return Err(AppError::GameNotFound(game_id));
+    }
+    let mut cleaned: Vec<crate::models::GameCustomLink> = Vec::with_capacity(links.len());
+    for item in links {
+        let name = item.name.trim().to_string();
+        let url = item.url.trim().to_string();
+        if name.is_empty() && url.is_empty() {
+            continue;
+        }
+        let lower = url.to_ascii_lowercase();
+        if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+            return Err(AppError::InvalidInput(format!(
+                "网址必须以 http:// 或 https:// 开头：{}",
+                if url.is_empty() { &name } else { &url }
+            )));
+        }
+        cleaned.push(crate::models::GameCustomLink {
+            name: if name.is_empty() {
+                "自定义网址".to_string()
+            } else {
+                name
+            },
+            url,
+        });
+    }
+    let json = serde_json::to_string(&cleaned)
+        .map_err(|e| AppError::Internal(format!("序列化自定义网址失败: {e}")))?;
+    conn.execute(
+        "UPDATE games SET custom_links_json=?1, updated_at=?2 WHERE id=?3",
+        params![json, Db::now(), game_id],
+    )?;
+    Ok(cleaned)
+}
+
+#[tauri::command]
+pub fn get_game_direct_links(
+    state: State<'_, AppState>,
+    game_id: i64,
+) -> AppResult<crate::models::GameDirectLinks> {
+    get_game_direct_links_impl(&state.db, game_id, None)
+}
+
+#[tauri::command]
+pub fn update_game_custom_links(
+    state: State<'_, AppState>,
+    game_id: i64,
+    links: Vec<crate::models::GameCustomLink>,
+) -> AppResult<Vec<crate::models::GameCustomLink>> {
+    state
+        .db
+        .with(|conn| update_game_custom_links_impl(conn, game_id, links))
+}
+
+// ---------------------------------------------------------------------------
 // v0.5.0：收藏架（多收藏夹，多对多归属）
 // ---------------------------------------------------------------------------
 
@@ -8466,8 +8650,8 @@ mod tests {
         let new_meta = meta_root.join(hdd_id.to_string()).join(src_uuid);
         let new_notes_images = meta_root
             .join(hdd_id.to_string())
-            .join("user_notes")
             .join(src_uuid)
+            .join("user_notes")
             .join("images");
         assert!(!old_meta.exists() && !old_notes_images.exists(), "源 SakuMeta 目录应迁出");
         assert_eq!(std::fs::read(new_meta.join("cover.jpg")).unwrap(), b"cover");
@@ -8754,8 +8938,8 @@ mod tests {
         let new_notes = f
             .meta_root
             .join(f.hdd_id.to_string())
-            .join("user_notes")
             .join(target_uuid)
+            .join("user_notes")
             .join("images");
         assert!(!old_src_meta.exists() && !old_src_notes.exists(), "源元数据 / 随笔目录应迁出并清理");
         assert_eq!(std::fs::read(new_meta.join("cover.jpg")).unwrap(), b"src-cover");
@@ -8902,8 +9086,8 @@ mod tests {
         let new_notes_dir = f
             .meta_root
             .join(f.hdd_id.to_string())
-            .join("user_notes")
             .join(target_uuid)
+            .join("user_notes")
             .join("images");
         assert!(new_notes_dir.join("n1.png").exists());
         let new_note_path = new_notes_dir.join("n1.png").to_string_lossy().to_string();
@@ -9137,6 +9321,102 @@ mod tests {
         db.with(|c| delete_global_note_impl(c, first.id)).unwrap();
         db.with(|c| delete_global_note_impl(c, second.id)).unwrap();
         assert!(db.with(list_global_notes_impl).unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn game_direct_links_and_custom_links_crud() {
+        let dir = std::env::temp_dir().join(format!("sakugame_links_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo_root = dir.join("repo");
+        let game_dir = repo_root.join("G01");
+        let ver_dir = game_dir.join("Ver1");
+        let meta_root = dir.join("SakuMeta");
+        let meta_game_dir = meta_root.join("1").join("g-uuid-1");
+        std::fs::create_dir_all(&ver_dir).unwrap();
+        std::fs::create_dir_all(&meta_game_dir).unwrap();
+
+        let db = Db::open(&dir.join("test.db")).unwrap();
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "INSERT INTO repositories(id,name,relative_root,active_locator,created_at) VALUES(1,'R','Game',?1,'x')",
+                params![repo_root.to_string_lossy().to_string()],
+            )?;
+            c.execute(
+                "INSERT INTO repository_locators(repository_id,kind,path_template) VALUES(1,'drive',?1)",
+                params![repo_root.to_string_lossy().to_string()],
+            )?;
+            c.execute(
+                "INSERT INTO games(id,repository_id,relative_path,layout,display_name,size_bytes,status,game_uuid,created_at,updated_at)
+                 VALUES(1,1,'G01','standard','Game 01',0,'ok','g-uuid-1','x','x')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO game_versions(id,game_id,relative_path,version_label,display_name,game_type,size_bytes,source,status,created_at,updated_at)
+                 VALUES(1,1,'G01/Ver1','Ver1','Ver1','folder',0,'scan','ok','x','x')",
+                [],
+            )?;
+            metadata::save_game_metadata_row(
+                c,
+                &crate::models::GameMetadata {
+                    game_id: 1,
+                    source: "steam".into(),
+                    workno: Some("123450".into()),
+                    updated_at: "x".into(),
+                    ..Default::default()
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 校验 Steam 兜底 source_url 与本地目录汇总
+        let links = get_game_direct_links_impl(&db, 1, Some(&meta_root)).unwrap();
+        assert_eq!(links.meta_dir.as_deref(), Some(meta_game_dir.to_string_lossy().as_ref()));
+        assert_eq!(links.repo_root.as_deref(), Some(game_dir.to_string_lossy().as_ref()));
+        assert!(links.repo_online);
+        assert_eq!(links.versions.len(), 1);
+        assert_eq!(links.versions[0].repo_path.as_deref(), Some(ver_dir.to_string_lossy().as_ref()));
+        assert_eq!(links.auto_source_url.as_deref(), Some("https://store.steampowered.com/app/123450/"));
+
+        // 自定义网址保存与校验
+        assert!(db
+            .with(|c| {
+                update_game_custom_links_impl(
+                    c,
+                    1,
+                    vec![crate::models::GameCustomLink {
+                        name: "坏网址".into(),
+                        url: "ftp://bad.example".into(),
+                    }],
+                )
+            })
+            .is_err());
+
+        let saved = db
+            .with(|c| {
+                update_game_custom_links_impl(
+                    c,
+                    1,
+                    vec![
+                        crate::models::GameCustomLink {
+                            name: "".into(),
+                            url: "".into(),
+                        },
+                        crate::models::GameCustomLink {
+                            name: "攻略 Wiki".into(),
+                            url: "https://wiki.example.com".into(),
+                        },
+                    ],
+                )
+            })
+            .unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].name, "攻略 Wiki");
+
+        let links2 = get_game_direct_links_impl(&db, 1, Some(&meta_root)).unwrap();
+        assert_eq!(links2.custom_links, saved);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

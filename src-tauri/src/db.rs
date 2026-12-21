@@ -70,6 +70,21 @@ impl Db {
                 [],
             )?;
         }
+        // v19 → v20：game_metadata 追加 source_url（元数据来源网址）；games 追加 custom_links_json（自定义网址条目）
+        if table_exists(&conn, "game_metadata")?
+            && !table_has_column(&conn, "game_metadata", "source_url")?
+        {
+            conn.execute(
+                "ALTER TABLE game_metadata ADD COLUMN source_url TEXT",
+                [],
+            )?;
+        }
+        if !table_has_column(&conn, "games", "custom_links_json")? {
+            conn.execute(
+                "ALTER TABLE games ADD COLUMN custom_links_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
         if !table_has_column(&conn, "games", "missing_resolved")? {
             conn.execute(
                 "ALTER TABLE games ADD COLUMN missing_resolved INTEGER NOT NULL DEFAULT 0",
@@ -180,7 +195,8 @@ impl Db {
 ///     追加 algo_weights / eviction_events / recommend_feedback 三张算法状态表与索引。
 /// v18（v1.0.0）：追加 global_notes 表（工具栏全局便签，支持置顶、Markdown 与本地配图）。
 /// v19：transfer_tasks 追加 keep_cache 列（1 = 仅同步存档不移出缓存，0 = 移出回写或其他任务）。
-pub const SCHEMA_VERSION: i32 = 19;
+/// v20：game_metadata 追加 source_url 列（元数据来源网址）；games 追加 custom_links_json 列（自定义网址条目）。
+pub const SCHEMA_VERSION: i32 = 20;
 
 /// 仓库根级目录排除名单默认值（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）
 pub const DEFAULT_ROOT_EXCLUDED_DIRS: &str = r##"["#recycle","@eaDir","#snapshot","$RECYCLE.BIN","System Volume Information","lost+found",".Trash*",".DS_Store"]"##;
@@ -236,6 +252,7 @@ CREATE TABLE IF NOT EXISTS games (
     status              TEXT    NOT NULL DEFAULT 'ok' CHECK (status IN ('ok','missing')),
     missing_resolved    INTEGER NOT NULL DEFAULT 0,
     user_notes_json     TEXT    NOT NULL DEFAULT '[]',
+    custom_links_json   TEXT    NOT NULL DEFAULT '[]',
     created_at          TEXT    NOT NULL,
     updated_at          TEXT    NOT NULL,
     UNIQUE (repository_id, relative_path)
@@ -438,6 +455,7 @@ CREATE TABLE IF NOT EXISTS game_metadata (
     thumb_local     TEXT,
     samples_json    TEXT    NOT NULL DEFAULT '[]',
     videos_json     TEXT    NOT NULL DEFAULT '[]',
+    source_url      TEXT,
     updated_at      TEXT    NOT NULL
 );
 
@@ -910,7 +928,7 @@ mod tests {
         let (db, dir) = temp_db("meta");
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("19")
+            Some("20")
         );
         db.with(|c| {
             assert!(table_has_column(c, "games", "missing_resolved")?);
@@ -981,7 +999,7 @@ mod tests {
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("19")
+            Some("20")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1061,7 +1079,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("19")
+            Some("20")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1142,7 +1160,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("19")
+            Some("20")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1502,7 +1520,7 @@ mod tests {
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("19")
+            Some("20")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1563,7 +1581,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("19")
+            Some("20")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1666,7 +1684,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("19")
+            Some("20")
         );
 
         // 二次打开：幂等，不重复迁移、不丢数据
@@ -1727,7 +1745,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("19")
+            Some("20")
         );
 
         // 二次打开：列已存在，不重复 ALTER；已写入的类型原样保留
@@ -1846,7 +1864,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("19")
+            Some("20")
         );
 
         // 二次打开：列已存在，不重复 ALTER；已写入的启动配置原样保留
@@ -2023,7 +2041,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("19")
+            Some("20")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

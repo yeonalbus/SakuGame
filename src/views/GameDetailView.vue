@@ -26,6 +26,7 @@ import WritebackDialog from "../components/WritebackDialog.vue";
 import type {
   CollectionRow,
   GameDetail,
+  GameDirectLinks,
   GameVersionRow,
   LauncherInfo,
   PlayStateEvent,
@@ -67,8 +68,9 @@ const busyVersion = ref(0);
 
 // 编辑档案弹窗（接管版本配置 / 新建 / 删除）
 const editOpen = ref(false);
-/** v0.7.0 v2：打开时停留的页签（「调整启动方式」直达插件配置） */
-const editTab = ref<"version" | "plugins">("version");
+/** v0.7.0 v2：打开时停留的页签（「调整启动方式」直达插件配置；「去编辑」直达直达链接） */
+const editTab = ref<"version" | "details" | "plugins">("version");
+const editDetailSub = ref<"detail" | "changelog" | "notes" | "links">("detail");
 
 // v0.6.0 v2：启动项专门小弹窗（已缓存但未配置启动项时取代编辑档案入口）
 const launchOpen = ref(false);
@@ -93,7 +95,51 @@ const archiveTask = ref<TransferTaskView | null>(null);
 
 // v0.3.0：详情页元数据、灯箱与 Tab 状态
 const metaDialogOpen = ref(false);
-const activeTab = ref<"detail" | "changelog" | "notes">("detail");
+const activeTab = ref<"detail" | "changelog" | "notes" | "links">("detail");
+const directLinks = ref<GameDirectLinks | null>(null);
+const copiedKey = ref<string | null>(null);
+let copiedTimer: number | null = null;
+
+async function loadDirectLinks() {
+  try {
+    directLinks.value = await api.getGameDirectLinks(props.gameId);
+  } catch {
+    directLinks.value = null;
+  }
+}
+
+async function openLinkDir(path: string | null | undefined) {
+  if (!path) return;
+  try {
+    await api.openInExplorer(path);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
+async function openLinkUrl(url: string | null | undefined) {
+  if (!url) return;
+  try {
+    await openUrl(url);
+  } catch {
+    emit("toast", "外链不可达，请检查网络代理设置", true);
+  }
+}
+
+async function copyLinkText(val: string | null | undefined, key: string) {
+  if (!val) return;
+  try {
+    await navigator.clipboard.writeText(val);
+    copiedKey.value = key;
+    if (copiedTimer !== null) window.clearTimeout(copiedTimer);
+    copiedTimer = window.setTimeout(() => {
+      if (copiedKey.value === key) copiedKey.value = null;
+    }, 1200);
+    emit("toast", `已复制：${val}`);
+  } catch {
+    emit("toast", "复制失败，请检查剪贴板权限", true);
+  }
+}
 const activeMediaIdx = ref(0);
 const videoPlaying = ref(false);
 const videoStates = ref<VideoAvailability[]>([]);
@@ -770,6 +816,7 @@ async function load() {
     syncSelectedVer();
     await loadStates();
     await loadArchiveTask();
+    void loadDirectLinks();
     // v0.7.0 v2：启动方式摘要需要启动器展示名（插件停用也不阻断详情页）
     void loadLaunchers();
   } catch (e) {
@@ -1296,12 +1343,21 @@ async function rescan() {
 
 function openEditArchive() {
   editTab.value = "version";
+  editDetailSub.value = "detail";
   editOpen.value = true;
 }
 
 /** v0.7.0 v2：从启动方式摘要直达「编辑档案 → 插件配置」页签 */
 function openLaunchConfigTab() {
   editTab.value = "plugins";
+  editDetailSub.value = "detail";
+  editOpen.value = true;
+}
+
+/** 从「直达链接」Tab 直达「编辑档案 → 档案正文 → 直达链接」 */
+function openEditLinksTab() {
+  editTab.value = "details";
+  editDetailSub.value = "links";
   editOpen.value = true;
 }
 
@@ -1943,6 +1999,13 @@ onUnmounted(() => {
       >
         我的随笔
       </button>
+      <button
+        class="tab"
+        :class="{ active: activeTab === 'links' }"
+        @click="activeTab = 'links'"
+      >
+        直达链接
+      </button>
     </div>
 
     <!-- Tab 1：详情介绍 -->
@@ -1985,7 +2048,7 @@ onUnmounted(() => {
     </section>
 
     <!-- Tab 3：我的随笔（v0.6.0 v2；v0.6.0 v3 起按段落 md 开关渲染，外链走系统浏览器） -->
-    <section v-else class="gdet-tab-panel">
+    <section v-else-if="activeTab === 'notes'" class="gdet-tab-panel">
       <div class="gdet-detail-sections" @click="onNoteLinkClick">
         <div
           v-for="(sec, idx) in validUserNotes"
@@ -2017,6 +2080,210 @@ onUnmounted(() => {
         </div>
       </div>
     </section>
+
+    <!-- Tab 4：直达链接（本地目录 + 元数据来源 + 自定义网址） -->
+    <section v-else class="gdet-tab-panel gdet-links-grid">
+      <div class="gdet-links-card">
+        <div class="gdet-links-card-head">
+          <span class="gdet-links-card-title">本地目录</span>
+          <span class="gdet-links-card-sub">点击路径直接打开文件管理器，右侧图标复制完整路径</span>
+        </div>
+        <div class="gdet-link-rows">
+          <div class="gdet-link-row">
+            <span class="gdet-link-label">档案资源目录</span>
+            <div class="gdet-link-val-box">
+              <button
+                type="button"
+                class="gdet-path-btn"
+                :class="{ 'is-disabled': !directLinks?.meta_dir }"
+                :disabled="!directLinks?.meta_dir"
+                :title="directLinks?.meta_dir || '尚未生成（下载元数据或添加随笔配图后自动创建）'"
+                @click="openLinkDir(directLinks?.meta_dir)"
+              >
+                <span class="gdet-path-text">
+                  {{ directLinks?.meta_dir || "尚未生成（下载元数据或添加随笔配图后自动创建）" }}
+                </span>
+              </button>
+              <button
+                type="button"
+                class="icon-btn gdet-copy-btn"
+                :class="{ copied: copiedKey === 'meta' }"
+                :disabled="!directLinks?.meta_dir"
+                title="复制路径"
+                @click="copyLinkText(directLinks?.meta_dir, 'meta')"
+              >
+                {{ copiedKey === "meta" ? "✓" : "❐" }}
+              </button>
+            </div>
+          </div>
+
+          <div class="gdet-link-row">
+            <span class="gdet-link-label">游戏仓库根目录</span>
+            <div class="gdet-link-val-box">
+              <button
+                type="button"
+                class="gdet-path-btn"
+                :class="{ 'is-disabled': !directLinks?.repo_root }"
+                :disabled="!directLinks?.repo_root"
+                :title="directLinks?.repo_root || (directLinks?.repo_online ? '目录不存在' : '仓库未连接')"
+                @click="openLinkDir(directLinks?.repo_root)"
+              >
+                <span class="gdet-path-text">
+                  {{
+                    directLinks?.repo_root ||
+                    (directLinks?.repo_online ? "目录不存在" : "仓库未连接")
+                  }}
+                </span>
+              </button>
+              <button
+                type="button"
+                class="icon-btn gdet-copy-btn"
+                :class="{ copied: copiedKey === 'repo' }"
+                :disabled="!directLinks?.repo_root"
+                title="复制路径"
+                @click="copyLinkText(directLinks?.repo_root, 'repo')"
+              >
+                {{ copiedKey === "repo" ? "✓" : "❐" }}
+              </button>
+            </div>
+          </div>
+
+          <div class="gdet-link-row is-versions">
+            <span class="gdet-link-label">版本目录</span>
+            <div v-if="(directLinks?.versions.length ?? 0) === 0" class="faint" style="font-size: 12.5px;">
+              暂无版本目录
+            </div>
+            <div v-else class="gdet-ver-dir-block">
+              <div
+                v-for="v in directLinks?.versions ?? []"
+                :key="v.version_id"
+                class="gdet-ver-dir-item"
+              >
+                <span class="gdet-ver-dir-name" :title="v.display_name">{{ v.display_name }}</span>
+                <div class="gdet-ver-dir-targets">
+                  <div class="gdet-ver-target-pair">
+                    <span class="gdet-scope-pill repo">仓库</span>
+                    <button
+                      type="button"
+                      class="gdet-path-btn"
+                      :class="{ 'is-disabled': !v.repo_path }"
+                      :disabled="!v.repo_path"
+                      :title="v.repo_path || (directLinks?.repo_online ? '目录缺失' : '仓库未连接')"
+                      @click="openLinkDir(v.repo_path)"
+                    >
+                      <span class="gdet-path-text">
+                        {{ v.repo_path || (directLinks?.repo_online ? "目录缺失" : "仓库未连接") }}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-btn gdet-copy-btn"
+                      :class="{ copied: copiedKey === `vr-${v.version_id}` }"
+                      :disabled="!v.repo_path"
+                      title="复制路径"
+                      @click="copyLinkText(v.repo_path, `vr-${v.version_id}`)"
+                    >
+                      {{ copiedKey === `vr-${v.version_id}` ? "✓" : "❐" }}
+                    </button>
+                  </div>
+
+                  <div v-if="v.cache_path" class="gdet-ver-target-pair">
+                    <span class="gdet-scope-pill cache">缓存</span>
+                    <button
+                      type="button"
+                      class="gdet-path-btn"
+                      :title="v.cache_path"
+                      @click="openLinkDir(v.cache_path)"
+                    >
+                      <span class="gdet-path-text">{{ v.cache_path }}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-btn gdet-copy-btn"
+                      :class="{ copied: copiedKey === `vc-${v.version_id}` }"
+                      title="复制路径"
+                      @click="copyLinkText(v.cache_path, `vc-${v.version_id}`)"
+                    >
+                      {{ copiedKey === `vc-${v.version_id}` ? "✓" : "❐" }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="gdet-links-card">
+        <div class="gdet-links-card-head">
+          <span class="gdet-links-card-title">网址条目</span>
+          <span class="gdet-links-card-sub">点击网址使用系统默认浏览器打开</span>
+        </div>
+        <div class="gdet-link-rows">
+          <div class="gdet-link-row">
+            <span class="gdet-link-label">
+              <span>元数据来源</span>
+              <span class="earc-auto-pill" title="此条目由应用自动生成，无需配置">自动</span>
+            </span>
+            <div class="gdet-link-val-box">
+              <button
+                type="button"
+                class="gdet-path-btn is-url"
+                :class="{ 'is-disabled': !directLinks?.auto_source_url }"
+                :disabled="!directLinks?.auto_source_url"
+                :title="directLinks?.auto_source_url || '尚未下载在线元数据'"
+                @click="openLinkUrl(directLinks?.auto_source_url)"
+              >
+                <span class="gdet-path-text">
+                  {{ directLinks?.auto_source_url || "尚未下载在线元数据" }}
+                </span>
+              </button>
+              <button
+                type="button"
+                class="icon-btn gdet-copy-btn"
+                :class="{ copied: copiedKey === 'auto-url' }"
+                :disabled="!directLinks?.auto_source_url"
+                title="复制链接"
+                @click="copyLinkText(directLinks?.auto_source_url, 'auto-url')"
+              >
+                {{ copiedKey === "auto-url" ? "✓" : "❐" }}
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-for="(item, idx) in directLinks?.custom_links ?? []"
+            :key="idx"
+            class="gdet-link-row"
+          >
+            <span class="gdet-link-label" :title="item.name">{{ item.name }}</span>
+            <div class="gdet-link-val-box">
+              <button
+                type="button"
+                class="gdet-path-btn is-url"
+                :title="item.url"
+                @click="openLinkUrl(item.url)"
+              >
+                <span class="gdet-path-text">{{ item.url }}</span>
+              </button>
+              <button
+                type="button"
+                class="icon-btn gdet-copy-btn"
+                :class="{ copied: copiedKey === `cu-${idx}` }"
+                title="复制链接"
+                @click="copyLinkText(item.url, `cu-${idx}`)"
+              >
+                {{ copiedKey === `cu-${idx}` ? "✓" : "❐" }}
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="gdet-links-foot">
+          <span>如需新增或修改自定义网址，请在「✎ 编辑档案 → 档案正文 → 直达链接」中维护。</span>
+          <button type="button" class="xs" @click="openEditLinksTab">去编辑</button>
+        </div>
+      </div>
+    </section>
   </div>
 
   <!-- 4. 编辑档案弹窗（版本配置 / 新建 / 删除） -->
@@ -2026,6 +2293,7 @@ onUnmounted(() => {
     :detail="detail"
     :collections="collections ?? []"
     :initial-tab="editTab"
+    :initial-detail-sub="editDetailSub"
     @close="editOpen = false"
     @saved="onArchiveSaved"
     @refresh="onArchiveRefresh"

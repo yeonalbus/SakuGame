@@ -718,7 +718,32 @@ export interface GameMetadata {
   thumb_local: string | null;
   samples: MetadataImageAsset[];
   videos: MetadataVideoAsset[];
+  source_url?: string | null;
   updated_at: string;
+}
+
+/** 详情页「直达链接」自定义网址条目 */
+export interface GameCustomLink {
+  name: string;
+  url: string;
+}
+
+/** 详情页「直达链接」版本目录信息 */
+export interface GameVersionLinkInfo {
+  version_id: number;
+  display_name: string;
+  repo_path: string | null;
+  cache_path: string | null;
+}
+
+/** 详情页「直达链接」聚合结构 */
+export interface GameDirectLinks {
+  meta_dir: string | null;
+  repo_root: string | null;
+  repo_online: boolean;
+  versions: GameVersionLinkInfo[];
+  auto_source_url: string | null;
+  custom_links: GameCustomLink[];
 }
 
 /** 编辑档案弹窗提交的元数据补丁（v0.3.0_2）：文字字段、段落与图集；不含缩略图 / 视频 */

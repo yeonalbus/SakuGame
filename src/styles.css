@@ -10924,3 +10924,296 @@ button.gdet-tag-pill:hover {
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* ==================== 详情页「直达链接」Tab & 编辑档案直达链接子页签 ==================== */
+.gdet-links-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.gdet-links-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+
+.gdet-links-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.gdet-links-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.gdet-links-card-sub {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.gdet-link-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gdet-link-row {
+  display: grid;
+  grid-template-columns: 126px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: 30px;
+}
+
+.gdet-link-row.is-versions {
+  align-items: start;
+}
+
+.gdet-link-row.is-versions > .gdet-link-label {
+  padding-top: 8px;
+}
+
+.gdet-link-label {
+  font-size: 12.5px;
+  color: var(--text-dim);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gdet-link-val-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gdet-path-btn {
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: #b8cdfa;
+  justify-content: flex-start;
+  text-align: left;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12px;
+}
+
+.gdet-path-btn:hover:not(:disabled) {
+  background: rgba(91, 140, 255, 0.1);
+  border-color: var(--accent-dim);
+  color: #dbe6ff;
+}
+
+.gdet-path-btn.is-url {
+  color: #9cd4ff;
+  font-family: inherit;
+  font-size: 12.5px;
+}
+
+.gdet-path-btn.is-disabled {
+  color: var(--text-faint);
+  background: rgba(255, 255, 255, 0.02);
+  border-style: dashed;
+  cursor: not-allowed;
+}
+
+.gdet-path-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.gdet-copy-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  font-size: 13px;
+  border-radius: 6px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+.gdet-copy-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.gdet-copy-btn.copied {
+  color: var(--ok);
+  border-color: rgba(76, 175, 125, 0.4);
+  background: rgba(76, 175, 125, 0.1);
+}
+
+.gdet-ver-dir-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gdet-ver-dir-item {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.gdet-ver-dir-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gdet-ver-dir-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.gdet-ver-target-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.gdet-scope-pill {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  font-weight: 600;
+}
+
+.gdet-scope-pill.repo {
+  background: rgba(91, 140, 255, 0.14);
+  color: #90b4ff;
+}
+
+.gdet-scope-pill.cache {
+  background: rgba(76, 175, 125, 0.15);
+  color: #7ee0a8;
+}
+
+.gdet-links-foot {
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--text-faint);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.earc-links-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.earc-links-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+  margin-bottom: 8px;
+}
+
+.earc-auto-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.earc-auto-item {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px dashed var(--border);
+  color: var(--text-faint);
+  opacity: 0.72;
+  cursor: not-allowed;
+  user-select: none;
+}
+
+.earc-auto-item:hover {
+  opacity: 0.88;
+  border-color: #3d4454;
+}
+
+.earc-auto-k {
+  font-size: 12.5px;
+}
+
+.earc-auto-v {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.earc-auto-pill {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.earc-custom-url-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.earc-custom-url-row {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .gdet-link-row,
+  .gdet-ver-dir-item,
+  .earc-auto-item,
+  .earc-custom-url-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+}
