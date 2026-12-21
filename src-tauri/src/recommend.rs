@@ -1361,6 +1361,7 @@ struct RecommendGame {
     languages: Vec<String>,
     tags: Vec<String>,
     rating: Option<f64>,
+    user_rating: Option<f64>,
     storage_kind: &'static str,
     repo_id: i64,
     repo_name: String,
@@ -1369,6 +1370,16 @@ struct RecommendGame {
     total_play_count: i64,
     total_duration_secs: i64,
     last_played_ts: Option<i64>,
+}
+
+impl RecommendGame {
+    fn effective_rating(&self) -> Option<f64> {
+        self.user_rating.or(self.rating)
+    }
+
+    fn is_user_rating(&self) -> bool {
+        self.user_rating.is_some()
+    }
 }
 
 fn normalize_work_type(raw: Option<&str>) -> Option<String> {
@@ -1494,7 +1505,7 @@ fn load_recommend_library(conn: &Connection) -> AppResult<Vec<RecommendGame>> {
         "SELECT g.id, g.display_name, g.cover_path, g.selected_version_id,
                 g.repository_id, r.name, r.storage_type,
                 gm.maker_name, gm.maker_id, gm.series_name, gm.work_type, gm.age_category,
-                gm.release_date, gm.rating, gm.tags_json, gm.cover_local
+                gm.release_date, gm.rating, g.user_rating, gm.tags_json, gm.cover_local
          FROM games g
          JOIN repositories r ON r.id = g.repository_id
          LEFT JOIN game_metadata gm ON gm.game_id = g.id
@@ -1517,8 +1528,9 @@ fn load_recommend_library(conn: &Connection) -> AppResult<Vec<RecommendGame>> {
             r.get::<_, Option<String>>(11)?,
             r.get::<_, Option<String>>(12)?,
             r.get::<_, Option<f64>>(13)?,
-            r.get::<_, Option<String>>(14)?,
+            r.get::<_, Option<f64>>(14)?,
             r.get::<_, Option<String>>(15)?,
+            r.get::<_, Option<String>>(16)?,
         ))
     })?;
     for row in rows {
@@ -1537,6 +1549,7 @@ fn load_recommend_library(conn: &Connection) -> AppResult<Vec<RecommendGame>> {
             age_category,
             release_date,
             rating,
+            user_rating,
             tags_json,
             meta_cover_local,
         ) = row?;
@@ -1586,6 +1599,7 @@ fn load_recommend_library(conn: &Connection) -> AppResult<Vec<RecommendGame>> {
             languages: agg.languages.clone(),
             tags,
             rating,
+            user_rating,
             storage_kind,
             repo_id,
             repo_name,
@@ -1785,7 +1799,7 @@ fn library_rating_mean(library: &[RecommendGame]) -> f64 {
     let mut sum = 0.0;
     let mut n = 0usize;
     for g in library {
-        if let Some(r) = rating_normalized(g.rating) {
+        if let Some(r) = rating_normalized(g.effective_rating()) {
             sum += r;
             n += 1;
         }
@@ -1841,7 +1855,7 @@ fn recommend_feature_vector(
     n_shown: i64,
 ) -> [f64; 5] {
     let sim = profile.similarity(g.game_id).clamp(0.0, 1.0);
-    let q_hat = bayesian_q_hat(g.rating, rating_mean);
+    let q_hat = bayesian_q_hat(g.effective_rating(), rating_mean);
     let ready = recommend_ready(g);
     let cost = recommend_cost(g);
     let explore = recommend_explore(g.total_play_count, n_shown, n_draw);
@@ -1876,10 +1890,15 @@ fn build_recommend_reasons(
         });
     }
     if mode == "immersive" {
-        if let Some(rating) = g.rating {
+        if let Some(rating) = g.effective_rating() {
             if rating >= RECOMMEND_HIGH_RATING {
+                let label = if g.is_user_rating() {
+                    format!("个人高分 {rating:.1}")
+                } else {
+                    format!("高口碑先验 {rating:.1}")
+                };
                 chips.push(EvictionReasonChip {
-                    label: format!("高口碑先验 {rating:.1}"),
+                    label,
                     tone: "pos".to_string(),
                 });
             }
@@ -2099,7 +2118,8 @@ pub fn draw_recommendations(
             age_category: g.age_category.clone(),
             languages: g.languages.clone(),
             tags: g.tags.clone(),
-            rating: g.rating,
+            rating: g.effective_rating(),
+            rating_is_user: g.is_user_rating(),
             storage_kind: g.storage_kind.to_string(),
             repo_name: g.repo_name.clone(),
             size_bytes: g.size_bytes,
@@ -2981,6 +3001,7 @@ mod tests {
             languages: Vec::new(),
             tags: tags.iter().map(|s| s.to_string()).collect(),
             rating: None,
+            user_rating: None,
             storage_kind: "hdd_cached",
             repo_id: 1,
             repo_name: "R".to_string(),
@@ -3471,6 +3492,56 @@ mod tests {
         assert!(matches!(run("instant", 0), Err(AppError::InvalidInput(_))));
         assert!(matches!(run("instant", 11), Err(AppError::InvalidInput(_))));
         assert!(run("instant", 3).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_rating_overrides_community_rating_in_recommend() {
+        let (db, dir) = temp_db("rec_user_rating");
+        insert_game(&db, &GameSpec::unplayed(1, &["RPG"]));
+        insert_game(&db, &GameSpec::unplayed(2, &["RPG"]));
+        db.with(|c| {
+            c.execute("UPDATE game_metadata SET rating = 4.9 WHERE game_id = 1", [])?;
+            c.execute("UPDATE game_metadata SET rating = 2.0 WHERE game_id = 2", [])?;
+            c.execute("UPDATE games SET user_rating = 1.2 WHERE id = 1", [])?;
+            c.execute("UPDATE games SET user_rating = 4.8 WHERE id = 2", [])?;
+            Ok(())
+        })
+        .unwrap();
+
+        let res = db
+            .with(|c| {
+                draw_recommendations(
+                    c,
+                    &DrawRecommendRequest {
+                        mode: "immersive".into(),
+                        count: 2,
+                        filter: RecommendFilter::default(),
+                        exclude_game_ids: vec![],
+                    },
+                    NOW,
+                    DrawOptions {
+                        seed: Some(1),
+                        enable_mmr: false,
+                    },
+                )
+            })
+            .unwrap();
+        let g1 = res.items.iter().find(|i| i.game_id == 1).unwrap();
+        let g2 = res.items.iter().find(|i| i.game_id == 2).unwrap();
+        assert_eq!(g1.rating, Some(1.2));
+        assert!(g1.rating_is_user);
+        assert!(
+            !g1.reasons.iter().any(|r| r.label.contains("高口碑先验")),
+            "用户低分覆盖后不应再触发高口碑先验"
+        );
+        assert_eq!(g2.rating, Some(4.8));
+        assert!(g2.rating_is_user);
+        assert!(
+            g2.reasons.iter().any(|r| r.label == "个人高分 4.8"),
+            "用户高分应触发个人高分理由胶囊: {:?}",
+            g2.reasons
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

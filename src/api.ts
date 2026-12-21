@@ -77,6 +77,8 @@ export const api = {
     gameCode: string | null,
     coverPath: string | null,
   ) => invoke<void>("update_game", { gameId, displayName, gameCode, coverPath }),
+  setGameUserRating: (gameId: number, userRating: number | null) =>
+    invoke<void>("set_game_user_rating", { gameId, userRating }),
   deleteGame: (gameId: number) => invoke<void>("delete_game", { gameId }),
   listMissingGames: (repositoryId: number) =>
     invoke<MissingGameRow[]>("list_missing_games", { repositoryId }),

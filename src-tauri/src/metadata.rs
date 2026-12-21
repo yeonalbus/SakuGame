@@ -3263,7 +3263,7 @@ fn build_conflict_field(
         "maker_name" => "社团 / 品牌",
         "maker_id" => "社团 / 品牌 ID",
         "release_date" => "发售日期",
-        "rating" => "精确评分",
+        "rating" => "社区评分",
         "tags" => "官方标签",
         "creators" => "制作人员（画师/脚本/声优/音乐）",
         "details" => "长图文详情报告",

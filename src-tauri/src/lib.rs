@@ -115,6 +115,7 @@ pub fn run() {
             commands::list_games,
             commands::get_game,
             commands::update_game,
+            commands::set_game_user_rating,
             commands::update_version,
             commands::update_version_play_stats,
             commands::get_custom_languages,

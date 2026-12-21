@@ -150,6 +150,22 @@ function serializeLinks(list: GameCustomLink[]): string {
 
 const linksDirty = computed(() => serializeLinks(linksDraft.value) !== linksSnapshot.value);
 
+/** 用户评分独立草稿（存 games.user_rating，不触碰元数据记录） */
+const userRatingDraft = ref("");
+const userRatingSnapshot = ref("");
+const userRatingDirty = computed(
+  () => userRatingDraft.value.trim() !== userRatingSnapshot.value.trim(),
+);
+
+function resetUserRatingDraft() {
+  const val =
+    props.detail.user_rating === null || props.detail.user_rating === undefined
+      ? ""
+      : String(props.detail.user_rating);
+  userRatingDraft.value = val;
+  userRatingSnapshot.value = val;
+}
+
 async function loadDirectLinks() {
   try {
     const res = await api.getGameDirectLinks(props.detail.id);
@@ -386,7 +402,8 @@ const dirty = computed(
     metaDirty.value ||
     collectionDirty.value ||
     notesDirty.value ||
-    linksDirty.value,
+    linksDirty.value ||
+    userRatingDirty.value,
 );
 
 // ---------------------------------------------------------------------------
@@ -1616,6 +1633,7 @@ function resetFromDetail() {
   manualOk.value = "";
   draftManualPath.value = "";
   resetMetaForm();
+  resetUserRatingDraft();
   resetNotesDraft();
   void loadDirectLinks();
   void loadMarkdownDefault();
@@ -1854,7 +1872,7 @@ async function saveMeta() {
   if (form.rating.trim()) {
     const parsed = Number(form.rating.trim());
     if (!Number.isFinite(parsed) || parsed < 0 || parsed > 5) {
-      emit("toast", "精确评分需在 0 ~ 5 之间", true);
+      emit("toast", "社区评分需在 0 ~ 5 之间", true);
       throw new Error("invalid");
     }
     rating = parsed;
@@ -1930,13 +1948,32 @@ async function saveAll() {
     }
   }
 
+  // 用户评分校验（非空时需在 0 ~ 5 之间）
+  let parsedUserRating: number | null = null;
+  if (userRatingDirty.value && userRatingDraft.value.trim()) {
+    const parsed = Number(userRatingDraft.value.trim());
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 5) {
+      emit("toast", "用户评分需在 0 ~ 5 之间", true);
+      return;
+    }
+    parsedUserRating = parsed;
+  }
+
   saving.value = true;
   const collectionChangedNow = collectionDirty.value;
   const notesChangedNow = notesDirty.value;
   const linksChangedNow = linksDirty.value;
+  const userRatingChangedNow = userRatingDirty.value;
   try {
     if (metaDirty.value) {
       await saveMeta();
+    }
+
+    if (userRatingChangedNow) {
+      await api.setGameUserRating(props.detail.id, parsedUserRating);
+      const nextText = parsedUserRating === null ? "" : String(parsedUserRating);
+      userRatingDraft.value = nextText;
+      userRatingSnapshot.value = nextText;
     }
 
     // v0.6.0 v2：我的随笔独立落库 —— 不触碰 game_metadata，未下载元数据也能保存
@@ -2012,6 +2049,7 @@ async function saveAll() {
     newDraft.value = null;
     const parts: string[] = [];
     if (metaDirty.value) parts.push("档案元数据");
+    if (userRatingChangedNow) parts.push("用户评分");
     if (notesChangedNow) parts.push("我的随笔");
     if (collectionChangedNow) parts.push("收藏归属");
     if (nd) parts.push("新建版本");
@@ -2721,12 +2759,19 @@ async function requestClose() {
               <label class="earc-label">发售日</label>
               <input v-model="metaDraft.releaseDate" class="mono" placeholder="YYYY-MM-DD" />
             </div>
-            <div>
-              <label class="earc-label">
-                <span>精确评分</span>
-                <span class="earc-label-sub">0.00 ~ 5.00</span>
-              </label>
-              <input v-model="metaDraft.rating" class="mono" placeholder="例如 4.51" />
+            <div class="earc-rating-pair">
+              <div>
+                <label class="earc-label">
+                  <span>社区评分</span>
+                </label>
+                <input v-model="metaDraft.rating" class="mono" placeholder="0.00 ~ 5.00" />
+              </div>
+              <div>
+                <label class="earc-label">
+                  <span>用户评分</span>
+                </label>
+                <input v-model="userRatingDraft" class="mono" placeholder="0.00 ~ 5.00" />
+              </div>
             </div>
 
             <!-- v0.5.0：所属收藏夹（整行；随「保存更改」一并提交） -->

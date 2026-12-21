@@ -25,13 +25,28 @@ const imgFailed = ref(false);
 const missing = computed(() => props.game.status === "missing");
 const badge = computed(() => (props.game.game_code ? props.game.game_code : null));
 const tags = computed(() => props.game.meta_tags ?? []);
-const ratingText = computed(() => {
-  const r = props.game.meta_rating;
-  return r === null || r === undefined ? "0 分" : r.toFixed(2);
-});
-const hasRating = computed(
-  () => props.game.meta_rating !== null && props.game.meta_rating !== undefined,
+const isUserRating = computed(
+  () => props.game.user_rating !== null && props.game.user_rating !== undefined,
 );
+const effectiveRating = computed<number | null>(
+  () => props.game.user_rating ?? props.game.meta_rating ?? null,
+);
+const ratingText = computed(() => {
+  const r = effectiveRating.value;
+  return r === null ? "0 分" : r.toFixed(2);
+});
+const hasRating = computed(() => effectiveRating.value !== null);
+const ratingTooltip = computed(() => {
+  const u = props.game.user_rating;
+  const c = props.game.meta_rating;
+  if (u !== null && u !== undefined) {
+    return c !== null && c !== undefined
+      ? `用户评分 ${u.toFixed(2)}（社区评分 ${c.toFixed(2)}）`
+      : `用户评分 ${u.toFixed(2)}`;
+  }
+  if (c !== null && c !== undefined) return `社区评分 ${c.toFixed(2)}`;
+  return "暂无评分";
+});
 
 const coverSrc = computed(() => {
   const path = props.game.meta_cover_path || props.game.cover_path;
@@ -144,7 +159,11 @@ function open() {
       </div>
 
       <div class="card-rating-row">
-        <span class="card-rating-score" :class="{ zero: !hasRating }">
+        <span
+          class="card-rating-score"
+          :class="{ zero: !hasRating, 'is-user': isUserRating }"
+          :title="ratingTooltip"
+        >
           <span>★</span>
           <span>{{ ratingText }}</span>
         </span>

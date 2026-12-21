@@ -2279,7 +2279,11 @@ button.xs {
   align-items: center;
   gap: 4px;
   font-weight: 600;
-  color: #e5a93c;
+  color: #d9b45a;
+}
+
+.card-rating-score.is-user {
+  color: #ff8533;
 }
 
 .card-rating-score.zero {
@@ -3105,7 +3109,11 @@ button.xs {
 .gdet-score-chip {
   font-size: 13px;
   font-weight: 600;
-  color: #e5a93c;
+  color: #d9b45a;
+}
+
+.gdet-score-chip.is-user {
+  color: #ff8533;
 }
 
 .gdet-score-chip.is-empty {
@@ -4022,6 +4030,16 @@ button.gdet-tag-pill:hover {
 }
 
 .earc-grid2 > * {
+  min-width: 0;
+}
+
+.earc-rating-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.earc-rating-pair > div {
   min-width: 0;
 }
 
@@ -10610,7 +10628,12 @@ button.gdet-tag-pill:hover {
   border-radius: 6px;
   background: rgba(20, 22, 26, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  color: #ffd37a;
+  color: #e6c675;
+}
+
+.recv-rating.is-user {
+  color: #ff8a3d;
+  border-color: rgba(255, 133, 51, 0.45);
 }
 
 .recv-body {
@@ -11364,4 +11387,58 @@ button.gdet-tag-pill:hover {
   padding: 6px 10px;
   font-size: 12px;
   color: var(--text-faint);
+}
+
+.home-ctx-rating-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(255, 133, 51, 0.08);
+  border: 1px solid rgba(255, 133, 51, 0.35);
+}
+
+.home-ctx-rating-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 118px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  border: 1px solid #394254;
+  background: #141820;
+  color: var(--text);
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  outline: none;
+}
+
+.home-ctx-rating-input:focus {
+  border-color: #ff8533;
+}
+
+.home-ctx-rating-ok {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 133, 51, 0.45);
+  background: rgba(255, 133, 51, 0.16);
+  color: #ff9c59;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.home-ctx-rating-ok:hover:not(:disabled) {
+  background: rgba(255, 133, 51, 0.28);
+  color: #fff;
+}
+
+.home-ctx-rating-ok:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }

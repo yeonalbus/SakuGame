@@ -107,6 +107,8 @@ export interface GameRow {
   version_languages: string[];
   /** v0.7.0：所属仓库的存储类型（hdd = 缓存池搬运；ssd = 本机原地直玩） */
   repo_storage_type: StorageType;
+  /** 用户评分（0.00 ~ 5.00），独立于元数据社区评分；存在时展示与推荐优先采用 */
+  user_rating?: number | null;
 }
 
 /** 版本内的可执行文件 */
@@ -354,6 +356,7 @@ export interface RecommendCardItem {
   /** 元数据标签词表 ID 列表（与筛选词表一致） */
   tags: string[];
   rating: number | null;
+  rating_is_user?: boolean;
   /** ssd_local = 本机 SSD 即玩；hdd_cached = 已缓存即玩；hdd_cold = 未缓存需搬运 */
   storage_kind: "ssd_local" | "hdd_cached" | "hdd_cold";
   repo_name: string;

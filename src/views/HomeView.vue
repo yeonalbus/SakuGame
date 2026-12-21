@@ -196,6 +196,10 @@ const ctxLinks = ref<GameDirectLinks | null>(null);
 const ctxStates = ref<Record<number, VersionState>>({});
 const ctxSubKey = ref<"col" | "dir" | null>(null);
 const ctxSubFlipLeft = ref(false);
+const ctxRatingEditing = ref(false);
+const ctxRatingInput = ref("");
+const ctxRatingSaving = ref(false);
+const ctxRatingInputEl = ref<HTMLInputElement | null>(null);
 let ctxReqSeq = 0;
 let subCloseTimer: number | null = null;
 let unlistenTransfer: UnlistenFn | null = null;
@@ -278,6 +282,9 @@ function closeCtxMenu() {
   }
   ctxOpen.value = false;
   ctxSubKey.value = null;
+  ctxRatingEditing.value = false;
+  ctxRatingInput.value = "";
+  ctxRatingSaving.value = false;
   ctxGame.value = null;
 }
 
@@ -289,7 +296,13 @@ function onGlobalClick(e: MouseEvent) {
 }
 
 function onGlobalKeydown(e: KeyboardEvent) {
-  if (e.key === "Escape" && ctxOpen.value) closeCtxMenu();
+  if (e.key === "Escape" && ctxOpen.value) {
+    if (ctxRatingEditing.value) {
+      ctxRatingEditing.value = false;
+      return;
+    }
+    closeCtxMenu();
+  }
 }
 
 async function onCardContextMenu(game: GameRow, ev: MouseEvent) {
@@ -299,6 +312,9 @@ async function onCardContextMenu(game: GameRow, ev: MouseEvent) {
   ctxLinks.value = null;
   ctxStates.value = {};
   ctxSubKey.value = null;
+  ctxRatingEditing.value = false;
+  ctxRatingInput.value = "";
+  ctxRatingSaving.value = false;
   ctxOpen.value = true;
   ctxPos.value = { x: ev.clientX, y: ev.clientY };
   await nextTick();
@@ -373,6 +389,54 @@ function ctxOpenDetail() {
   if (!g) return;
   closeCtxMenu();
   onOpenCard(g.id);
+}
+
+async function openCtxRatingEditor() {
+  const g = ctxGame.value;
+  if (!g) return;
+  ctxSubKey.value = null;
+  ctxRatingInput.value =
+    g.user_rating !== null && g.user_rating !== undefined ? String(g.user_rating) : "";
+  ctxRatingEditing.value = true;
+  await nextTick();
+  ctxRatingInputEl.value?.focus();
+  ctxRatingInputEl.value?.select();
+}
+
+function cancelCtxRating() {
+  ctxRatingEditing.value = false;
+}
+
+async function submitCtxRating() {
+  const g = ctxGame.value;
+  if (!g || ctxRatingSaving.value) return;
+  const raw = ctxRatingInput.value.trim();
+  let val: number | null = null;
+  if (raw) {
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 5) {
+      emit("toast", "用户评分需在 0 ~ 5 之间", true);
+      await nextTick();
+      ctxRatingInputEl.value?.focus();
+      ctxRatingInputEl.value?.select();
+      return;
+    }
+    val = parsed;
+  }
+  ctxRatingSaving.value = true;
+  try {
+    await api.setGameUserRating(g.id, val);
+    closeCtxMenu();
+    emit(
+      "toast",
+      val === null ? "已清除用户评分" : `已更新用户评分：${val.toFixed(2)}`,
+    );
+    emit("refreshGames");
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    ctxRatingSaving.value = false;
+  }
 }
 
 async function ctxToggleCollection(col: CollectionRow) {
@@ -652,6 +716,42 @@ onUnmounted(() => {
             </svg>
           </span>
           搬运到缓存
+        </span>
+      </button>
+      <div v-if="ctxRatingEditing" class="home-ctx-rating-inline" @click.stop>
+        <input
+          ref="ctxRatingInputEl"
+          v-model="ctxRatingInput"
+          type="text"
+          inputmode="decimal"
+          class="home-ctx-rating-input"
+          :placeholder="
+            ctxGame.meta_rating != null
+              ? `0~5（社区 ${ctxGame.meta_rating.toFixed(2)}）`
+              : '0 ~ 5（留空清除）'
+          "
+          :disabled="ctxRatingSaving"
+          @keydown.enter.prevent="submitCtxRating"
+          @keydown.esc.stop.prevent="cancelCtxRating"
+        />
+        <button
+          type="button"
+          class="home-ctx-rating-ok"
+          title="保存评分"
+          :disabled="ctxRatingSaving"
+          @click="submitCtxRating"
+        >
+          ✓
+        </button>
+      </div>
+      <button v-else type="button" class="home-ctx-item" @click.stop="openCtxRatingEditor">
+        <span class="home-ctx-left">
+          <span class="home-ctx-ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+            </svg>
+          </span>
+          用户评分
         </span>
       </button>
       <button type="button" class="home-ctx-item" @click="ctxOpenDetail">

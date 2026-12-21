@@ -289,7 +289,7 @@ pub fn delete_repository(state: State<'_, AppState>, repository_id: i64) -> AppR
 /// 索引对照见 `map_game_row`：`0..=12` 档案自身 → `13` tags_json / `14` rating / `15` cover_local →
 /// `16` has_cached_version → `17..=24` 元数据搜索字段 → `25` archive_time_secs →
 /// `26` series_name（v0.6.0，所属系列名搜索字段）→ `27` meta_fetched（v0.6.0 v3，元数据获取状态）→
-/// `28` repo_storage_type（v0.7.0，所属仓库类型 hdd / ssd）。
+/// `28` repo_storage_type（v0.7.0，所属仓库类型 hdd / ssd）→ `29` user_rating（用户评分）。
 const GAME_ROW_SQL: &str = "SELECT g.id, g.repository_id, g.relative_path, g.layout, g.display_name,
         g.game_code, g.cover_path, g.size_bytes, g.status, g.selected_version_id, g.updated_at,
         (SELECT COUNT(*) FROM game_versions v WHERE v.game_id = g.id AND v.status = 'ok'),
@@ -314,7 +314,8 @@ const GAME_ROW_SQL: &str = "SELECT g.id, g.repository_id, g.relative_path, g.lay
          WHERE v.game_id = g.id AND v.status = 'ok'),
         gm.series_name,
         CASE WHEN gm.game_id IS NOT NULL AND gm.source <> 'manual' THEN 1 ELSE 0 END AS meta_fetched,
-        r.storage_type
+        r.storage_type,
+        g.user_rating
    FROM games g
    LEFT JOIN game_metadata gm ON gm.game_id = g.id
    JOIN repositories r ON r.id = g.repository_id";
@@ -399,6 +400,37 @@ pub fn update_game(
         }
         Ok(())
     })
+}
+
+pub(crate) fn update_game_user_rating_in_conn(
+    conn: &rusqlite::Connection,
+    game_id: i64,
+    user_rating: Option<f64>,
+) -> AppResult<()> {
+    if let Some(r) = user_rating {
+        if !r.is_finite() || !(0.0..=5.0).contains(&r) {
+            return Err(AppError::InvalidInput("用户评分需在 0 ~ 5 之间".into()));
+        }
+    }
+    let affected = conn.execute(
+        "UPDATE games SET user_rating=?1, updated_at=?2 WHERE id=?3",
+        params![user_rating, Db::now(), game_id],
+    )?;
+    if affected == 0 {
+        return Err(AppError::GameNotFound(game_id));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_game_user_rating(
+    state: State<'_, AppState>,
+    game_id: i64,
+    user_rating: Option<f64>,
+) -> AppResult<()> {
+    state
+        .db
+        .with(|conn| update_game_user_rating_in_conn(conn, game_id, user_rating))
 }
 
 #[tauri::command]
@@ -1948,6 +1980,8 @@ fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRow> {
         version_languages: Vec::new(),
         // 索引 28：v0.7.0 所属仓库存储类型（hdd / ssd）
         repo_storage_type: r.get(28)?,
+        // 索引 29：用户评分（0.0 ~ 5.0）
+        user_rating: r.get(29)?,
     })
 }
 
@@ -9513,5 +9547,50 @@ mod tests {
         drop(check_conn);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_game_user_rating_validates_and_persists() {
+        let (db, _dir) = temp_db("user_rating");
+        let (_repo_id, game_id, _version_id) = seed_game_with_version(&db, "G0001", "G0001/v1");
+
+        db.with(|c| {
+            // 越界 / NaN 拒绝
+            assert!(matches!(
+                update_game_user_rating_in_conn(c, game_id, Some(-0.1)),
+                Err(AppError::InvalidInput(_))
+            ));
+            assert!(matches!(
+                update_game_user_rating_in_conn(c, game_id, Some(5.01)),
+                Err(AppError::InvalidInput(_))
+            ));
+            assert!(matches!(
+                update_game_user_rating_in_conn(c, game_id, Some(f64::NAN)),
+                Err(AppError::InvalidInput(_))
+            ));
+
+            // 合法写入（含边界 0 与小数）
+            update_game_user_rating_in_conn(c, game_id, Some(4.75))?;
+            let sql = format!("{GAME_ROW_SQL} WHERE g.id=?1");
+            let row = c.query_row(&sql, params![game_id], map_game_row)?;
+            assert_eq!(row.user_rating, Some(4.75));
+
+            update_game_user_rating_in_conn(c, game_id, Some(0.0))?;
+            let row0 = c.query_row(&sql, params![game_id], map_game_row)?;
+            assert_eq!(row0.user_rating, Some(0.0));
+
+            // 清空回退为 None
+            update_game_user_rating_in_conn(c, game_id, None)?;
+            let row_none = c.query_row(&sql, params![game_id], map_game_row)?;
+            assert_eq!(row_none.user_rating, None);
+
+            // 不存在的游戏报错
+            assert!(matches!(
+                update_game_user_rating_in_conn(c, 99999, Some(3.0)),
+                Err(AppError::GameNotFound(99999))
+            ));
+            Ok(())
+        })
+        .unwrap();
     }
 }

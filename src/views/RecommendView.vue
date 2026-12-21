@@ -756,7 +756,16 @@ watch(
           <span class="recv-storage" :class="storageBadgeClass(item.storage_kind)">
             {{ storageBadgeText(item) }}
           </span>
-          <span v-if="item.rating != null" class="recv-rating">★ {{ item.rating.toFixed(1) }}</span>
+          <span
+            v-if="item.rating != null"
+            class="recv-rating"
+            :class="{ 'is-user': Boolean(item.rating_is_user) }"
+            :title="
+              item.rating_is_user
+                ? `用户评分 ${item.rating.toFixed(2)}`
+                : `社区评分 ${item.rating.toFixed(2)}`
+            "
+          >★ {{ item.rating.toFixed(1) }}</span>
         </div>
         <div class="recv-body">
           <h3 class="recv-card-title">{{ item.display_name }}</h3>

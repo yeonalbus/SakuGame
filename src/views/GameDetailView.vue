@@ -171,6 +171,23 @@ type LightboxItem =
 
 const meta = computed(() => detail.value?.metadata ?? null);
 const hasMetadata = computed(() => Boolean(meta.value));
+const isUserRating = computed(
+  () => detail.value?.user_rating !== null && detail.value?.user_rating !== undefined,
+);
+const effectiveRating = computed<number | null>(
+  () => detail.value?.user_rating ?? meta.value?.rating ?? null,
+);
+const ratingTooltip = computed(() => {
+  const u = detail.value?.user_rating;
+  const c = meta.value?.rating;
+  if (u !== null && u !== undefined) {
+    return c !== null && c !== undefined
+      ? `用户评分 ${u.toFixed(2)}（社区评分 ${c.toFixed(2)}）`
+      : `用户评分 ${u.toFixed(2)}`;
+  }
+  if (c !== null && c !== undefined) return `社区评分 ${c.toFixed(2)}`;
+  return "暂无评分";
+});
 
 // ---------------------------------------------------------------------------
 // v0.6.0 v2：我的随笔（独立于在线元数据，全空段落视为无内容）
@@ -1661,9 +1678,10 @@ onUnmounted(() => {
               </span>
               <span
                 class="gdet-score-chip"
-                :class="{ 'is-empty': meta?.rating === null || meta?.rating === undefined }"
+                :class="{ 'is-empty': effectiveRating === null, 'is-user': isUserRating }"
+                :title="ratingTooltip"
               >
-                ★ {{ meta?.rating !== null && meta?.rating !== undefined ? meta.rating.toFixed(2) : "暂无评分" }}
+                ★ {{ effectiveRating !== null ? effectiveRating.toFixed(2) : "暂无评分" }}
               </span>
               <span v-if="meta?.release_date" class="gdet-date-chip">
                 发售日：{{ meta.release_date }}

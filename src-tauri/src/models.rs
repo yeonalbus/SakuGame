@@ -421,6 +421,9 @@ pub struct GameRow {
     /// 供详情页 / 主页区分「本地 SSD 原地直玩」与「HDD 缓存池」两套逻辑。
     #[serde(default = "default_storage_type")]
     pub repo_storage_type: String,
+    /// 用户评分（0.00 ~ 5.00），独立于元数据社区评分；存在时展示与推荐优先采用。
+    #[serde(default)]
+    pub user_rating: Option<f64>,
 }
 
 /// 收藏夹行（v11；一个游戏可同时属于多个收藏夹）
@@ -1339,6 +1342,8 @@ pub struct RecommendCardItem {
     /// 元数据标签词表 ID 列表（与筛选词表一致）
     pub tags: Vec<String>,
     pub rating: Option<f64>,
+    #[serde(default)]
+    pub rating_is_user: bool,
     /// `ssd_local` / `hdd_cached` / `hdd_cold`
     pub storage_kind: String,
     pub repo_name: String,
