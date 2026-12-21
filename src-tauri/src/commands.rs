@@ -22,7 +22,8 @@ use crate::models::{
     ArchiveVersionBrief, ArchiveVersionPlacement, BlocklistRow, CacheConfig, CacheUsage,
     CollectionRow, DeleteCachePreview, DrawRecommendRequest, DrawRecommendResult,
     EvictionFeedbackPayload, EvictionPlanResult, ExecutableRow, ExeCandidate, GameDetail,
-    GameMetadata, GameMetadataPatch, GameRow, GameVersionRow, LocatorKind, MetaImageKind,
+    GameMetadata, GameMetadataPatch, GameRow, GameVersionRow, GlobalNotePatch, GlobalNoteRow,
+    LocatorKind, MetaImageKind,
     MetadataConflictChoice, MetadataCreators, MetadataDetailSection, MetadataFetchOutcome,
     MetadataSearchItem, MissingGameRow, NetworkConfig, NewRepository, RecommendFilter,
     RecommendPoolCount, RepositoryDeletePreview, RepositoryLocator, RepositoryRow, ScanPhase,
@@ -3912,6 +3913,214 @@ pub fn import_user_note_image(
 ) -> AppResult<String> {
     let (repository_id, game_uuid) = game_meta_identity(&state, game_id)?;
     metadata::import_user_note_image(repository_id, &game_uuid, Path::new(&source_path))
+}
+
+// ---------------------------------------------------------------------------
+// v1.0.0：全局便签 CRUD 与 SakuMeta\Notes 配图管理
+// ---------------------------------------------------------------------------
+
+fn row_to_global_note(r: &rusqlite::Row<'_>) -> rusqlite::Result<GlobalNoteRow> {
+    Ok(GlobalNoteRow {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        body: r.get(2)?,
+        markdown: r.get::<_, i64>(3)? != 0,
+        pinned: r.get::<_, i64>(4)? != 0,
+        image_path: r.get(5)?,
+        created_at: r.get(6)?,
+        updated_at: r.get(7)?,
+    })
+}
+
+fn load_global_note_by_id(conn: &Connection, note_id: i64) -> AppResult<GlobalNoteRow> {
+    conn.query_row(
+        "SELECT id, title, body, markdown, pinned, image_path, created_at, updated_at
+         FROM global_notes WHERE id=?1",
+        params![note_id],
+        row_to_global_note,
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => {
+            AppError::InvalidInput(format!("便签 #{note_id} 不存在"))
+        }
+        other => AppError::Db(other),
+    })
+}
+
+fn collect_global_note_image_keep(conn: &Connection) -> AppResult<HashSet<String>> {
+    let mut stmt =
+        conn.prepare("SELECT image_path FROM global_notes WHERE image_path IS NOT NULL")?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .filter_map(|r| r.ok())
+        .filter(|p| !p.trim().is_empty())
+        .collect();
+    Ok(rows)
+}
+
+fn cleanup_global_note_images_from_db(conn: &Connection) {
+    if let Ok(keep) = collect_global_note_image_keep(conn) {
+        metadata::cleanup_unused_global_note_images(&keep);
+    }
+}
+
+fn validate_global_note_patch(patch: &GlobalNotePatch) -> AppResult<(String, Option<String>)> {
+    let title = patch.title.trim().to_string();
+    let image_path = patch
+        .image_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if title.is_empty() && patch.body.trim().is_empty() && image_path.is_none() {
+        return Err(AppError::InvalidInput(
+            "标题、正文和配图不能同时为空".to_string(),
+        ));
+    }
+    Ok((title, image_path))
+}
+
+fn list_global_notes_impl(conn: &Connection) -> AppResult<Vec<GlobalNoteRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, title, body, markdown, pinned, image_path, created_at, updated_at
+         FROM global_notes
+         ORDER BY pinned DESC, updated_at DESC, id DESC",
+    )?;
+    let rows = stmt
+        .query_map([], row_to_global_note)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+fn create_global_note_impl(conn: &Connection, patch: GlobalNotePatch) -> AppResult<GlobalNoteRow> {
+    let (title, image_path) = validate_global_note_patch(&patch)?;
+    let now = Db::now();
+    conn.execute(
+        "INSERT INTO global_notes(title, body, markdown, pinned, image_path, created_at, updated_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            title,
+            patch.body,
+            if patch.markdown { 1 } else { 0 },
+            if patch.pinned { 1 } else { 0 },
+            image_path,
+            now,
+            now,
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    load_global_note_by_id(conn, id)
+}
+
+fn update_global_note_impl(
+    conn: &Connection,
+    note_id: i64,
+    patch: GlobalNotePatch,
+) -> AppResult<GlobalNoteRow> {
+    let (title, image_path) = validate_global_note_patch(&patch)?;
+    let now = Db::now();
+    let affected = conn.execute(
+        "UPDATE global_notes
+         SET title=?1, body=?2, markdown=?3, pinned=?4, image_path=?5, updated_at=?6
+         WHERE id=?7",
+        params![
+            title,
+            patch.body,
+            if patch.markdown { 1 } else { 0 },
+            if patch.pinned { 1 } else { 0 },
+            image_path,
+            now,
+            note_id,
+        ],
+    )?;
+    if affected == 0 {
+        return Err(AppError::InvalidInput(format!("便签 #{note_id} 不存在")));
+    }
+    load_global_note_by_id(conn, note_id)
+}
+
+fn toggle_global_note_pin_impl(
+    conn: &Connection,
+    note_id: i64,
+    pinned: bool,
+) -> AppResult<GlobalNoteRow> {
+    let affected = conn.execute(
+        "UPDATE global_notes SET pinned=?1 WHERE id=?2",
+        params![if pinned { 1 } else { 0 }, note_id],
+    )?;
+    if affected == 0 {
+        return Err(AppError::InvalidInput(format!("便签 #{note_id} 不存在")));
+    }
+    load_global_note_by_id(conn, note_id)
+}
+
+fn delete_global_note_impl(conn: &Connection, note_id: i64) -> AppResult<()> {
+    let affected = conn.execute("DELETE FROM global_notes WHERE id=?1", params![note_id])?;
+    if affected == 0 {
+        return Err(AppError::InvalidInput(format!("便签 #{note_id} 不存在")));
+    }
+    Ok(())
+}
+
+/// 读取全部全局便签（置顶优先，按更新时间倒序）。
+#[tauri::command]
+pub fn list_global_notes(state: State<'_, AppState>) -> AppResult<Vec<GlobalNoteRow>> {
+    state.db.with(list_global_notes_impl)
+}
+
+/// 新建全局便签。
+#[tauri::command]
+pub fn create_global_note(
+    state: State<'_, AppState>,
+    patch: GlobalNotePatch,
+) -> AppResult<GlobalNoteRow> {
+    state.db.with(|conn| {
+        let row = create_global_note_impl(conn, patch)?;
+        cleanup_global_note_images_from_db(conn);
+        Ok(row)
+    })
+}
+
+/// 更新全局便签并清理被替换/移除的孤立配图。
+#[tauri::command]
+pub fn update_global_note(
+    state: State<'_, AppState>,
+    note_id: i64,
+    patch: GlobalNotePatch,
+) -> AppResult<GlobalNoteRow> {
+    state.db.with(|conn| {
+        let row = update_global_note_impl(conn, note_id, patch)?;
+        cleanup_global_note_images_from_db(conn);
+        Ok(row)
+    })
+}
+
+/// 切换全局便签置顶状态（保留原更新时间）。
+#[tauri::command]
+pub fn toggle_global_note_pin(
+    state: State<'_, AppState>,
+    note_id: i64,
+    pinned: bool,
+) -> AppResult<GlobalNoteRow> {
+    state
+        .db
+        .with(|conn| toggle_global_note_pin_impl(conn, note_id, pinned))
+}
+
+/// 删除全局便签并清理关联配图。
+#[tauri::command]
+pub fn delete_global_note(state: State<'_, AppState>, note_id: i64) -> AppResult<()> {
+    state.db.with(|conn| {
+        delete_global_note_impl(conn, note_id)?;
+        cleanup_global_note_images_from_db(conn);
+        Ok(())
+    })
+}
+
+/// 导入全局便签配图到 `SakuMeta\Notes\`，返回落盘绝对路径。
+#[tauri::command]
+pub fn import_global_note_image(source_path: String) -> AppResult<String> {
+    metadata::import_global_note_image(Path::new(&source_path))
 }
 
 // ---------------------------------------------------------------------------
@@ -8734,6 +8943,110 @@ mod tests {
             })
             .unwrap();
         assert_eq!(n, 0, "被拦截时不得产生 archive 任务行");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn global_notes_crud_ordering_and_image_cleanup() {
+        let (db, dir) = temp_db("global_notes");
+
+        // 全空拦截
+        let empty_err = db
+            .with(|c| {
+                create_global_note_impl(
+                    c,
+                    GlobalNotePatch {
+                        title: "   ".into(),
+                        body: "  ".into(),
+                        markdown: true,
+                        pinned: false,
+                        image_path: Some("  ".into()),
+                    },
+                )
+            })
+            .unwrap_err();
+        assert!(matches!(empty_err, AppError::InvalidInput(_)));
+
+        // 创建两条：先普通，再置顶
+        let first = db
+            .with(|c| {
+                create_global_note_impl(
+                    c,
+                    GlobalNotePatch {
+                        title: "普通便签".into(),
+                        body: "内容 A".into(),
+                        markdown: false,
+                        pinned: false,
+                        image_path: None,
+                    },
+                )
+            })
+            .unwrap();
+        let second = db
+            .with(|c| {
+                create_global_note_impl(
+                    c,
+                    GlobalNotePatch {
+                        title: "置顶便签".into(),
+                        body: "内容 B".into(),
+                        markdown: true,
+                        pinned: true,
+                        image_path: None,
+                    },
+                )
+            })
+            .unwrap();
+
+        let listed = db.with(list_global_notes_impl).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].id, second.id);
+        assert!(listed[0].pinned);
+        assert_eq!(listed[1].id, first.id);
+
+        // 切换置顶应保留原 updated_at，并更新排序
+        let toggled = db
+            .with(|c| toggle_global_note_pin_impl(c, first.id, true))
+            .unwrap();
+        assert!(toggled.pinned);
+        assert_eq!(toggled.updated_at, first.updated_at);
+
+        // 更新并绑定配图，验证孤立图清理
+        let notes_img_dir = dir.join("Notes");
+        std::fs::create_dir_all(&notes_img_dir).unwrap();
+        let keep_img = notes_img_dir.join("keep.png");
+        let orphan_img = notes_img_dir.join("orphan.png");
+        std::fs::write(&keep_img, b"png1").unwrap();
+        std::fs::write(&orphan_img, b"png2").unwrap();
+
+        let updated = db
+            .with(|c| {
+                update_global_note_impl(
+                    c,
+                    first.id,
+                    GlobalNotePatch {
+                        title: "普通便签（改）".into(),
+                        body: "内容 A2".into(),
+                        markdown: true,
+                        pinned: false,
+                        image_path: Some(keep_img.to_string_lossy().to_string()),
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(updated.title, "普通便签（改）");
+        assert!(!updated.pinned);
+
+        let keep_set = db.with(collect_global_note_image_keep).unwrap();
+        let removed = metadata::cleanup_unused_global_note_images_in(&notes_img_dir, &keep_set);
+        assert_eq!(removed, 1);
+        assert!(keep_img.exists());
+        assert!(!orphan_img.exists());
+
+        // 删除
+        db.with(|c| delete_global_note_impl(c, first.id)).unwrap();
+        db.with(|c| delete_global_note_impl(c, second.id)).unwrap();
+        assert!(db.with(list_global_notes_impl).unwrap().is_empty());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

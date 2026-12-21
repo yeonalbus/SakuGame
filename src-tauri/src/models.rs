@@ -1329,3 +1329,28 @@ pub struct RecommendPoolCount {
     pub library_total: usize,
     pub cooldown_count: usize,
 }
+
+// ---------------------------------------------------------------------------
+// v1.0.0：全局便签
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalNoteRow {
+    pub id: i64,
+    pub title: String,
+    pub body: String,
+    pub markdown: bool,
+    pub pinned: bool,
+    pub image_path: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalNotePatch {
+    pub title: String,
+    pub body: String,
+    pub markdown: bool,
+    pub pinned: bool,
+    pub image_path: Option<String>,
+}

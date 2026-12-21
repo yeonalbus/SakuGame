@@ -79,6 +79,7 @@ SakuGame/
 | `views/RecommendView.vue` | v0.9.0 智能抽卡推荐页：顶部一体控制台（候选池计数 / 脏态提示 / 重置筛选 / 六维筛选 / 即时·沉浸模式 / 抽 1·3·5 / 抽卡按钮）、结果卡片网格（存储角标、评分、标签、理由胶囊、直接启动 / 搬运并游玩 / 详情 / 暂不感兴趣）、清空冷却；由 App 以 `v-show` 保活以保留筛选与抽卡结果 |
 | `views/HistoryView.vue` | 浏览历史页：按今天 / 昨天 / 近 7 天 / 更早分组展示最近 100 条详情页浏览记录，支持单条移除与清空 |
 | `views/WordCloudView.vue` | 库藏标签词云页：拱面紧凑螺旋词云（内置 5 大组色系 + 插件 `color` 透传兜底 `#6ca4ff`）、来源与 Top N 过滤、图例聚焦与点击直达主页筛选 |
+| `views/NotesView.vue` | 全局便签页（工具栏最下方「便签」）：便利贴卡片墙、置顶排序、搜索与仅置顶筛选、复用「我的随笔」Markdown 子集与默认开关、单张配图落盘 `SakuMeta/Notes/`、全文阅读与灯箱 |
 | `assets/vue.svg` | Vite 模板图标（可清理） |
 
 ## 三、后端 `src-tauri/`
@@ -99,7 +100,7 @@ SakuGame/
 | `src/plugins.rs` | v0.4.0 扩展插槽引擎（v0.7.0 扩展启动器）：`SakuPlugin/` 扫描与 `plugin.json` 清单解析、插件词表/映射按启用状态并入激活词表、Python 短进程 JSON CLI、插件配置（含 `file`/`select` 控件）与数据源注册、`capabilities.launchers` 分层启动链求值（`resolve_launcher_chain`） |
 | `src/scanner.rs` | 扫描器：两层枚举（游戏标识层 → 版本标识层）、版本大小递归统计（含子目录）、压缩白名单与分卷聚合、排除名单、根级目录排除、可见性告警 |
 | `src/store.rs` | 两层结构幂等落库：游戏 + 版本 + 可执行文件，重扫保护矩阵，黑名单跳过 |
-| `src/db.rs` | SQLite 持久化层（WAL、外键、schema v17：v2–v16 基础与随笔/语言/仓库类型/启动配置/入库方向字段 + v17 `game_versions.last_played_at` 与 `algo_weights` / `eviction_events` / `recommend_feedback` 三张算法状态表及索引） |
+| `src/db.rs` | SQLite 持久化层（WAL、外键、schema v18：v2–v17 基础与算法状态表 + v18 `global_notes` 全局便签表及排序索引） |
 | `src/cache.rs` | 缓存池：配置读写与校验（`paths_overlap` 双向重叠校验、有缓存时锁路径）、槽位号分配（最小可用号）、容量记账（已用 / 预留 / 安全线）、预检（拒绝 SSD 仓库）、池内路径约定（`R{槽位}`）、对账（`missing` 标记）、从缓存池移除与联动清理 |
 | `src/hdd_writer.rs` | v0.8.0 HDD 串行写入与校验引擎：staging 写入、全量 Blake3 回读校验、进度与失败文件清单产出 |
 | `src/transfer.rs` | 搬运机：任务创建与预留（兜底拒绝 SSD 仓库）、调度线程（全局 32 通道 + 按文件数定档 4/8/16/32，v2.1 回写优先 + v0.8.0 入库调度 + 可抢占搬运）、staging 复制与进度、L1 校验、原子 rename、注入与基线阶段、暂停 / 恢复 / 取消、失败重试、崩溃恢复、回写与整游戏入库执行器（紧凑型升格、`SakuMeta` 迁移、删源或单版本入池）；v0.9.0 入队成功后触发 14 天内回搬后悔信号 |
@@ -144,6 +145,7 @@ SakuGame/
 | 智能抽卡推荐页（v0.9.0） | `RecommendView.vue`、`App.vue`、`Sidebar.vue`、`DualStateFilterDropdown.vue` | `commands.rs`（`draw_recommendations` / `count_recommend_pool` / `record_recommend_feedback` / `clear_recommend_cooldown`）、`recommend.rs` |
 | 浏览历史 | `HistoryView.vue`、`viewHistoryState.ts`、`App.vue`、`Sidebar.vue` | — |
 | 库藏标签词云 | `WordCloudView.vue`、`App.vue`、`Sidebar.vue`、`homeFilterState.ts` | `plugins.rs`（`GroupInfo.color` 透传） |
+| 全局便签 | `NotesView.vue`、`App.vue`、`Sidebar.vue`、`noteMarkdown.ts`、`MarkdownSubsetCard.vue` | `commands.rs`（`list_global_notes` / `create_global_note` / `update_global_note` / `toggle_global_note_pin` / `delete_global_note` / `import_global_note_image`）、`metadata.rs`（`SakuMeta/Notes/`）、`db.rs`（`global_notes`） |
 | 用户兴趣画像与在线权重（v0.9.0） | — | `recommend.rs`、`db.rs`（`algo_weights` / `eviction_events` / `recommend_feedback`）、`play_monitor.rs`（`last_played_at`） |
 | 变更组注入与 mtime 基线 | —（搬运阶段自动） | `alter.rs`、`transfer.rs`、事件 `transfer://state` |
 | 用户路径配置 | `GameDetailView.vue` | `commands.rs`（`set_version_user_path`）、`anchor.rs` |
@@ -162,7 +164,7 @@ SakuGame/
 
 v0.9.0 推荐链路：`play_monitor.rs` 落库最近游玩时间后，`recommend.rs` 基于全库标签 / 社团 / 系列 / 作品类型与隐式行为构建兴趣画像；推荐页调用 `draw_recommendations`（贝叶斯先验 + UCB + 噪声 → MMR 重排）并写 `recommend_feedback` 曝光；缓存池配额不足时 `get_eviction_plan` 产出全集候选与 0-1 背包预选，用户确认后 `submit_eviction_feedback` 更新 `eviction` 权重并逐项移出（有变更走回写），后续 14 天内回搬触发后悔信号微调权重。
 
-## 六、数据模型（v0.9.0 / schema v17）
+## 六、数据模型（v1.0.0 / schema v18）
 
 | 表 | 含义 |
 | --- | --- |
@@ -182,6 +184,7 @@ v0.9.0 推荐链路：`play_monitor.rs` 落库最近游玩时间后，`recommend
 | `algo_weights` | v0.9.0 算法权重：`model_key`（`eviction` / `rec_instant` / `rec_immersive`）→ `weights_json` 与 `updated_at` |
 | `eviction_events` | v0.9.0 淘汰与后悔追踪：版本 / 游戏、`action`（`recommended_accepted` / `user_unpicked` / `user_picked` / `re_cached`）、特征 JSON 快照与时间 |
 | `recommend_feedback` | v0.9.0 抽卡曝光与反馈：游戏、`mode`、`action`（`shown` / `clicked` / `launched` / `dismissed`）、`cooldown_until` 与时间 |
+| `global_notes` | v1.0.0 全局便签：标题、正文、`markdown` 开关、`pinned` 置顶标记、`image_path`（`SakuMeta/Notes/`）与创建/更新时间 |
 
 ## 七、维护提示
 

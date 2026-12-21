@@ -4,17 +4,21 @@ import { pinnedCollectionsOf } from "../collectionPin";
 import type { CollectionRow, HomeScope, RepositoryRow } from "../types";
 
 const props = defineProps<{
-  /** 当前高亮项：`all` | `local` | `cache` | `repo:<id>` | `collection:<id>` | `collections` | `transfer` | `settings` | `recommend` | `history` | `wordcloud` */
+  /** 当前高亮项：`all` | `local` | `cache` | `repo:<id>` | `collection:<id>` | `collections` | `transfer` | `settings` | `recommend` | `history` | `wordcloud` | `notes` */
   active: string;
   repositories: RepositoryRow[];
   /** v0.5.0：收藏夹列表（侧栏仅展示已置顶，最多 5 个） */
   collections?: CollectionRow[];
   /** 侧栏徽章计数（由 App.vue 统一计算） */
   counts: { all: number; local: number; cache: number; byRepo: Record<number, number> };
+  /** v1.0.0：全局便签总数 */
+  notesCount?: number;
 }>();
 
 const emit = defineEmits<{
-  navigate: [key: "collections" | "transfer" | "settings" | "recommend" | "history" | "wordcloud"];
+  navigate: [
+    key: "collections" | "transfer" | "settings" | "recommend" | "history" | "wordcloud" | "notes",
+  ];
   selectScope: [scope: HomeScope];
   createCollection: [];
 }>();
@@ -250,6 +254,21 @@ const pinnedCollections = computed(() => pinnedCollectionsOf(props.collections ?
           <path d="M7 18a4.5 4.5 0 0 1-.4-8.98A5.5 5.5 0 0 1 17.3 7.5 4 4 0 0 1 18 15.5H7z" />
         </svg>
         <span class="nav-label">词云</span>
+      </button>
+
+      <button
+        type="button"
+        class="nav-item"
+        :class="{ active: active === 'notes' }"
+        @click="emit('navigate', 'notes')"
+      >
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M15 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <path d="M14 3v5h5" />
+          <path d="M8 13h8M8 17h5" />
+        </svg>
+        <span class="nav-label">便签</span>
+        <span v-if="(notesCount ?? 0) > 0" class="nav-badge">{{ notesCount }}</span>
       </button>
     </div>
 

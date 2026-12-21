@@ -21,6 +21,8 @@ import type {
   GameDetail,
   GameMetadataPatch,
   GameRow,
+  GlobalNotePatch,
+  GlobalNoteRow,
   LauncherInfo,
   LaunchMode,
   MetadataConflictChoice,
@@ -375,6 +377,19 @@ export const api = {
   /** 清除收藏夹自定义封面，恢复默认 */
   clearCollectionCover: (collectionId: number) =>
     invoke<void>("clear_collection_cover", { collectionId }),
+
+  // ---- v1.0.0：全局便签 ----
+  listGlobalNotes: () => invoke<GlobalNoteRow[]>("list_global_notes"),
+  createGlobalNote: (patch: GlobalNotePatch) =>
+    invoke<GlobalNoteRow>("create_global_note", { patch }),
+  updateGlobalNote: (noteId: number, patch: GlobalNotePatch) =>
+    invoke<GlobalNoteRow>("update_global_note", { noteId, patch }),
+  toggleGlobalNotePin: (noteId: number, pinned: boolean) =>
+    invoke<GlobalNoteRow>("toggle_global_note_pin", { noteId, pinned }),
+  deleteGlobalNote: (noteId: number) =>
+    invoke<void>("delete_global_note", { noteId }),
+  importGlobalNoteImage: (sourcePath: string) =>
+    invoke<string>("import_global_note_image", { sourcePath }),
 };
 
 export function onScanProgress(cb: (p: ScanProgress) => void): Promise<UnlistenFn> {

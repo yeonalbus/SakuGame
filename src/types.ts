@@ -557,7 +557,8 @@ export type ViewKey =
   | "detail"
   | "recommend"
   | "history"
-  | "wordcloud";
+  | "wordcloud"
+  | "notes";
 
 /**
  * v0.5.0：主页次级筛选范围（只影响最终呈现，不参与首级筛选）
@@ -931,4 +932,23 @@ export interface ActiveProvider {
   subSources: PluginSubSource[];
   urlPatterns: string[];
   idPatterns: string[];
+}
+
+export interface GlobalNoteRow {
+  id: number;
+  title: string;
+  body: string;
+  markdown: boolean;
+  pinned: boolean;
+  image_path: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GlobalNotePatch {
+  title: string;
+  body: string;
+  markdown: boolean;
+  pinned: boolean;
+  image_path: string | null;
 }

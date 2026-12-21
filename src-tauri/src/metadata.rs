@@ -389,6 +389,75 @@ pub fn cleanup_unused_user_note_images(
     removed
 }
 
+// ---------------------------------------------------------------------------
+// v1.0.0：全局便签本地配图（独立目录 `SakuMeta/Notes/`）
+// ---------------------------------------------------------------------------
+
+const GLOBAL_NOTES_DIR: &str = "Notes";
+
+/// 全局便签配图目录：`SakuMeta/Notes/`
+pub fn global_notes_dir() -> AppResult<PathBuf> {
+    Ok(saku_meta_root()?.join(GLOBAL_NOTES_DIR))
+}
+
+/// 导入全局便签本地配图：校验格式与存在性，复制到 `SakuMeta/Notes/{uuid}.{ext}`，返回绝对路径。
+pub fn import_global_note_image(source: &Path) -> AppResult<String> {
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !DETAIL_IMAGE_EXTS.contains(&ext.as_str()) {
+        return Err(AppError::InvalidInput(format!(
+            "不支持的图片格式：{ext}（仅支持 jpg / png / webp / gif / bmp）"
+        )));
+    }
+    if !source.is_file() {
+        return Err(AppError::InvalidInput(format!(
+            "图片不存在：{}",
+            source.to_string_lossy()
+        )));
+    }
+    let dir = global_notes_dir()?;
+    fs::create_dir_all(scanner::extend_path(&dir))?;
+    let dest = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
+    fs::copy(scanner::extend_path(source), scanner::extend_path(&dest))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+/// 指定目录下清理全局便签不再被引用的孤立图片，保留 `keep` 中列出的文件；返回删除数量。
+pub(crate) fn cleanup_unused_global_note_images_in(
+    dir: &Path,
+    keep: &HashSet<String>,
+) -> usize {
+    if !dir.exists() {
+        return 0;
+    }
+    let keep_keys: HashSet<String> = keep.iter().map(|p| normalize_media_path_key(p)).collect();
+    let Ok(entries) = fs::read_dir(scanner::extend_path(dir)) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() || keep_keys.contains(&normalize_media_path_key(&path.to_string_lossy())) {
+            continue;
+        }
+        if fs::remove_file(scanner::extend_path(&path)).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// 清理 `SakuMeta/Notes/` 下不再被引用的孤立图片。
+pub fn cleanup_unused_global_note_images(keep: &HashSet<String>) -> usize {
+    let Ok(dir) = global_notes_dir() else {
+        return 0;
+    };
+    cleanup_unused_global_note_images_in(&dir, keep)
+}
+
 /// 删除某游戏的全部随笔配图目录（`delete_game` 用；删仓库时由 `cleanup_repo_meta` 连带清理）。
 pub(crate) fn cleanup_game_user_notes_in(meta_root: &Path, repo_id: i64, game_uuid: &str) {
     if game_uuid.trim().is_empty() {

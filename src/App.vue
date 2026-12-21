@@ -13,6 +13,7 @@ import RecommendView from "./views/RecommendView.vue";
 import TransferView from "./views/TransferView.vue";
 import SettingsView from "./views/SettingsView.vue";
 import WordCloudView from "./views/WordCloudView.vue";
+import NotesView from "./views/NotesView.vue";
 import { api, errorText, onScanFinished, onTransferState } from "./api";
 import { isPinnedInSidebar } from "./collectionPin";
 import { jumpToSearchNoHistory, jumpToTagFilter, jumpToWorkTypeFilter } from "./homeFilterState";
@@ -50,6 +51,7 @@ const repositories = ref<RepositoryRow[]>([]);
 const games = ref<GameRow[]>([]);
 /** v0.5.0：收藏夹（侧边栏收藏架 / 主页收藏夹视图 / 编辑档案共用同一份数据） */
 const collections = ref<CollectionRow[]>([]);
+const notesCount = ref(0);
 const loading = ref(true);
 const homeScope = ref<HomeScope>({ kind: "all" });
 /** 极简「新建收藏」弹窗 */
@@ -164,19 +166,30 @@ function ensureScopeValid() {
 
 async function reload() {
   try {
-    const [repos, list, colls] = await Promise.all([
+    const [repos, list, colls, notes] = await Promise.all([
       api.listRepositories(),
       api.listGames(null),
       api.listCollections(),
+      api.listGlobalNotes(),
     ]);
     repositories.value = repos;
     games.value = list;
     collections.value = colls;
+    notesCount.value = notes.length;
     ensureScopeValid();
   } catch (e) {
     showToast(errorText(e), true);
   } finally {
     loading.value = false;
+  }
+}
+
+async function reloadNotesCount() {
+  try {
+    const notes = await api.listGlobalNotes();
+    notesCount.value = notes.length;
+  } catch {
+    /* 计数刷新失败不打断当前视图 */
   }
 }
 
@@ -372,6 +385,7 @@ onUnmounted(() => {
       :repositories="repositories"
       :collections="collections"
       :counts="counts"
+      :notes-count="notesCount"
       @navigate="navigate"
       @select-scope="selectScope"
       @create-collection="openCreateCollectionModal"
@@ -383,7 +397,7 @@ onUnmounted(() => {
     <main
       ref="mainEl"
       class="main"
-      :class="{ 'is-home': view === 'home' || view === 'collections' }"
+      :class="{ 'is-home': view === 'home' || view === 'collections' || view === 'notes' }"
     >
       <HomeView
         v-if="view === 'home'"
@@ -440,6 +454,11 @@ onUnmounted(() => {
         v-else-if="view === 'wordcloud'"
         :games="games"
         @jump-tag="onJumpTag"
+      />
+      <NotesView
+        v-else-if="view === 'notes'"
+        @changed="reloadNotesCount"
+        @toast="showToast"
       />
       <!-- v0.9.0：智能抽卡推荐页（v-show 保活：进详情再返回时不丢抽卡结果与筛选） -->
       <RecommendView

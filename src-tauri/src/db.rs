@@ -171,7 +171,8 @@ impl Db {
 ///     target_repository_id / cleanup_mode / keep_version_id / warning_message（整游戏入库任务）。
 /// v17（v0.9.0）：game_versions 追加 last_played_at（最近游玩落盘时间）；
 ///     追加 algo_weights / eviction_events / recommend_feedback 三张算法状态表与索引。
-pub const SCHEMA_VERSION: i32 = 17;
+/// v18（v1.0.0）：追加 global_notes 表（工具栏全局便签，支持置顶、Markdown 与本地配图）。
+pub const SCHEMA_VERSION: i32 = 18;
 
 /// 仓库根级目录排除名单默认值（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）
 pub const DEFAULT_ROOT_EXCLUDED_DIRS: &str = r##"["#recycle","@eaDir","#snapshot","$RECYCLE.BIN","System Volume Information","lost+found",".Trash*",".DS_Store"]"##;
@@ -476,6 +477,18 @@ CREATE TABLE IF NOT EXISTS recommend_feedback (
     cooldown_until TEXT,
     created_at     TEXT    NOT NULL
 );
+
+-- 全局便签（v18；工具栏「便签」页，支持置顶、Markdown 与 SakuMeta\Notes 配图）
+CREATE TABLE IF NOT EXISTS global_notes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    title      TEXT    NOT NULL DEFAULT '',
+    body       TEXT    NOT NULL DEFAULT '',
+    markdown   INTEGER NOT NULL DEFAULT 0,
+    pinned     INTEGER NOT NULL DEFAULT 0,
+    image_path TEXT,
+    created_at TEXT    NOT NULL,
+    updated_at TEXT    NOT NULL
+);
 "#;
 
 const INDEXES: &str = r#"
@@ -499,6 +512,7 @@ CREATE INDEX IF NOT EXISTS idx_baseline_version ON mtime_baseline(version_id, sc
 CREATE INDEX IF NOT EXISTS idx_collection_games_game_id ON collection_games(game_id);
 CREATE INDEX IF NOT EXISTS idx_eviction_version ON eviction_events(version_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_rec_fb_game ON recommend_feedback(game_id, action, cooldown_until);
+CREATE INDEX IF NOT EXISTS idx_global_notes_order ON global_notes(pinned DESC, updated_at DESC, id DESC);
 "#;
 
 fn table_exists(conn: &Connection, name: &str) -> AppResult<bool> {
@@ -887,7 +901,7 @@ mod tests {
         let (db, dir) = temp_db("meta");
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("17")
+            Some("18")
         );
         db.with(|c| {
             assert!(table_has_column(c, "games", "missing_resolved")?);
@@ -958,7 +972,7 @@ mod tests {
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("17")
+            Some("18")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1038,7 +1052,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("17")
+            Some("18")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1119,7 +1133,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("17")
+            Some("18")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1479,7 +1493,7 @@ mod tests {
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("17")
+            Some("18")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1540,7 +1554,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("17")
+            Some("18")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1643,7 +1657,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("17")
+            Some("18")
         );
 
         // 二次打开：幂等，不重复迁移、不丢数据
@@ -1704,7 +1718,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("17")
+            Some("18")
         );
 
         // 二次打开：列已存在，不重复 ALTER；已写入的类型原样保留
@@ -1823,7 +1837,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("17")
+            Some("18")
         );
 
         // 二次打开：列已存在，不重复 ALTER；已写入的启动配置原样保留
@@ -2000,7 +2014,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("17")
+            Some("18")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
