@@ -4525,6 +4525,65 @@ pub fn get_app_paths(app: AppHandle) -> AppResult<AppPathsInfo> {
     })
 }
 
+fn backup_database_impl(db: &Db, current_db_path: &Path, dest_path: &Path) -> AppResult<u64> {
+    if dest_path.as_os_str().is_empty() || !dest_path.is_absolute() {
+        return Err(AppError::InvalidInput("备份目标必须是有效的绝对路径".into()));
+    }
+    let Some(parent) = dest_path.parent() else {
+        return Err(AppError::InvalidInput("无效的备份目标路径".into()));
+    };
+    if !parent.is_dir() {
+        return Err(AppError::InvalidInput(format!(
+            "备份目标目录不存在：{}",
+            parent.display()
+        )));
+    }
+    let cur_norm = current_db_path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    let dst_norm = dest_path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if cur_norm == dst_norm {
+        return Err(AppError::InvalidInput(
+            "不能覆盖当前正在使用的数据库文件，请另选路径或文件名".into(),
+        ));
+    }
+    if scanner::extend_path(dest_path).exists() {
+        std::fs::remove_file(scanner::extend_path(dest_path))?;
+    }
+    let dest_str = dest_path.to_string_lossy().to_string();
+    db.with(|conn| {
+        conn.execute("VACUUM INTO ?1", params![dest_str])?;
+        Ok(())
+    })?;
+    let bytes = std::fs::metadata(scanner::extend_path(dest_path))?.len();
+    Ok(bytes)
+}
+
+/// 安全导出数据库热备（基于 SQLite `VACUUM INTO`，自动合并 WAL，运行中可用）。
+#[tauri::command]
+pub fn backup_database(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dest_path: String,
+) -> AppResult<u64> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| AppError::Internal(format!("无法获取应用数据目录: {e}")))?;
+    let current_db = data_dir.join("sakugame.db");
+    let target = PathBuf::from(dest_path.trim());
+    let bytes = backup_database_impl(&state.db, &current_db, &target)?;
+    crate::logger::info(
+        "backup",
+        &format!("已导出数据库安全备份：{} ({bytes} bytes)", target.display()),
+    );
+    Ok(bytes)
+}
+
 /// 前端未捕获异常 / 关键错误转发至 `SakuLog/`。
 #[tauri::command]
 pub fn log_frontend_error(level: String, source: String, message: String) {
@@ -9417,6 +9476,41 @@ mod tests {
 
         let links2 = get_game_direct_links_impl(&db, 1, Some(&meta_root)).unwrap();
         assert_eq!(links2.custom_links, saved);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_database_exports_consistent_copy() {
+        let dir = std::env::temp_dir().join(format!("sakugame_backup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("sakugame.db");
+        let db = Db::open(&db_path).unwrap();
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "INSERT INTO repositories(id,name,relative_root,created_at) VALUES(1,'测试仓库','Game','x')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 拒绝覆盖当前正在使用的数据库
+        assert!(backup_database_impl(&db, &db_path, &db_path).is_err());
+
+        // 若目标已存在旧文件，也能安全覆盖导出
+        let bak_path = dir.join("sakugame-backup.db");
+        std::fs::write(&bak_path, b"old-garbage").unwrap();
+        let size = backup_database_impl(&db, &db_path, &bak_path).unwrap();
+        assert!(size > 0);
+
+        let check_conn = rusqlite::Connection::open(&bak_path).unwrap();
+        let repo_name: String = check_conn
+            .query_row("SELECT name FROM repositories WHERE id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(repo_name, "测试仓库");
+        drop(check_conn);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

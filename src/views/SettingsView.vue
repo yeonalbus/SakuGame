@@ -2,7 +2,7 @@
 import { ref, reactive, computed, onMounted, onUnmounted } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorText, formatBytes, onScanFailed, onScanFinished, onScanProgress } from "../api";
 import MarkdownSubsetCard from "../components/MarkdownSubsetCard.vue";
@@ -683,6 +683,34 @@ async function openAppPath(key: keyof AppPathsInfo, select: boolean) {
     await api.openInExplorer(paths[key], select);
   } catch (e) {
     emit("toast", errorText(e), true);
+  }
+}
+
+const backingUpDb = ref(false);
+
+async function exportDbBackup() {
+  if (backingUpDb.value) return;
+  const today = new Date().toISOString().slice(0, 10);
+  let picked: string | null = null;
+  try {
+    picked = await saveDialog({
+      title: "导出数据库安全备份",
+      defaultPath: `sakugame-backup-${today}.db`,
+      filters: [{ name: "SQLite 数据库", extensions: ["db"] }],
+    });
+  } catch (e) {
+    emit("toast", errorText(e), true);
+    return;
+  }
+  if (!picked) return;
+  backingUpDb.value = true;
+  try {
+    const bytes = await api.backupDatabase(picked);
+    emit("toast", `数据库备份已导出（${formatBytes(bytes)}）`);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    backingUpDb.value = false;
   }
 }
 
@@ -1463,16 +1491,27 @@ onUnmounted(() => {
           </dd>
           <dt>SakuGame 数据库路径</dt>
           <dd>
-            <button
-              v-if="appPaths"
-              type="button"
-              class="path-link mono"
-              title="点击在文件管理器中打开并定位该文件"
-              @click="openAppPath('db_path', true)"
-            >
-              {{ appPaths.db_path }}
-            </button>
-            <span v-else class="faint">获取中…</span>
+            <div class="row-gap" style="flex-wrap: wrap;">
+              <button
+                v-if="appPaths"
+                type="button"
+                class="path-link mono"
+                title="点击在文件管理器中打开并定位该文件"
+                @click="openAppPath('db_path', true)"
+              >
+                {{ appPaths.db_path }}
+              </button>
+              <span v-else class="faint">获取中…</span>
+              <button
+                type="button"
+                class="sm"
+                :disabled="backingUpDb"
+                title="使用 SQLite VACUUM INTO 导出完整干净的单文件备份（运行中安全可用）"
+                @click="exportDbBackup"
+              >
+                {{ backingUpDb ? "导出中…" : "导出安全备份" }}
+              </button>
+            </div>
           </dd>
           <dt>SakuGame 插件库路径</dt>
           <dd>

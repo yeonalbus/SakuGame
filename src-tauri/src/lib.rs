@@ -204,6 +204,7 @@ pub fn run() {
             commands::import_global_note_image_from_url,
             commands::open_plugin_dir,
             commands::get_app_paths,
+            commands::backup_database,
             commands::log_frontend_error,
             // v0.7.0 v2：Git 版本更新检测
             commands::check_app_update,
