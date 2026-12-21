@@ -15,6 +15,8 @@ const emit = defineEmits<{
   toggleSelect: [id: number];
   /** v0.6.0 v3：快捷下载元数据（未获取档案的封面右下角按钮） */
   downloadMeta: [id: number];
+  /** 主页卡片右键菜单 */
+  contextmenu: [game: GameRow, ev: MouseEvent];
 }>();
 
 const tagsBoxEl = ref<HTMLElement | null>(null);
@@ -102,6 +104,7 @@ function open() {
     :class="{ missing, selected: selectable && selected, selectable }"
     :title="missing ? '缺失：仓库中已找不到该游戏' : game.display_name"
     @click="open"
+    @contextmenu.prevent="(e) => emit('contextmenu', game, e)"
   >
     <div class="cover">
       <img v-if="coverSrc" :src="coverSrc" alt="" @error="imgFailed = true" />

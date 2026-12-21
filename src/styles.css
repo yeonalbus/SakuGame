@@ -11217,3 +11217,139 @@ button.gdet-tag-pill:hover {
     gap: 6px;
   }
 }
+
+/* ==================== 主页卡片右键上下文菜单 ==================== */
+.home-ctx-menu {
+  position: fixed;
+  z-index: 120;
+  min-width: 196px;
+  padding: 5px;
+  border-radius: 10px;
+  background: #1b1f27;
+  border: 1px solid #323949;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.58);
+}
+
+.home-ctx-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.home-ctx-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.home-ctx-item:hover:not(:disabled):not(.disabled) {
+  background: var(--bg-hover);
+  color: #fff;
+}
+
+.home-ctx-item.highlight {
+  color: #f3b869;
+}
+
+.home-ctx-item.highlight:hover:not(:disabled) {
+  background: rgba(224, 169, 92, 0.14);
+  color: #ffd08d;
+}
+
+.home-ctx-item.danger {
+  color: #e57a7a;
+}
+
+.home-ctx-item.danger:hover:not(:disabled) {
+  background: rgba(224, 92, 92, 0.14);
+}
+
+.home-ctx-item.disabled,
+.home-ctx-item:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.home-ctx-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.home-ctx-ic {
+  width: 15px;
+  text-align: center;
+  font-size: 12px;
+  opacity: 0.9;
+}
+
+.home-ctx-arrow {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.home-ctx-sub {
+  position: absolute;
+  top: -5px;
+  left: calc(100% + 4px);
+  min-width: 185px;
+  padding: 5px;
+  border-radius: 10px;
+  background: #1b1f27;
+  border: 1px solid #323949;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.58);
+  display: none;
+}
+
+.home-ctx-sub::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -10px;
+  width: 12px;
+}
+
+.home-ctx-item.sub-left > .home-ctx-sub {
+  left: auto;
+  right: calc(100% + 4px);
+}
+
+.home-ctx-item.sub-left > .home-ctx-sub::before {
+  left: auto;
+  right: -10px;
+}
+
+.home-ctx-item.sub-open {
+  background: var(--bg-hover);
+  color: #fff;
+}
+
+.home-ctx-item.sub-open > .home-ctx-sub {
+  display: block;
+}
+
+.home-ctx-check {
+  width: 14px;
+  display: inline-block;
+  color: var(--ok);
+  font-weight: 700;
+}
+
+.home-ctx-empty {
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
