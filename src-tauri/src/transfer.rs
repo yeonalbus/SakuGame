@@ -99,6 +99,8 @@ pub struct TaskRow {
     pub keep_version_id: Option<i64>,
     /// v0.8.0：非致命警告
     pub warning_message: Option<String>,
+    /// true = 仅同步存档（不移出缓存）；false = 移出回写或其他任务
+    pub keep_cache: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -438,7 +440,7 @@ fn load_by_status(db: &Db, status: &str) -> AppResult<Vec<TaskRow>> {
         let mut stmt = conn.prepare(
             "SELECT id, repository_id, game_id, version_id, repo_no, source_rel, dest_rel,
                     total_bytes, total_files, concurrency, status, direction, stage,
-                    target_repository_id, cleanup_mode, keep_version_id, warning_message
+                    target_repository_id, cleanup_mode, keep_version_id, warning_message, keep_cache
              FROM transfer_tasks WHERE status=?1 ORDER BY created_at ASC, id ASC",
         )?;
         let rows = stmt.query_map(params![status], |r| {
@@ -460,6 +462,7 @@ fn load_by_status(db: &Db, status: &str) -> AppResult<Vec<TaskRow>> {
                 cleanup_mode: r.get(14)?,
                 keep_version_id: r.get(15)?,
                 warning_message: r.get(16)?,
+                keep_cache: r.get::<_, i64>(17)? != 0,
             })
         })?;
         Ok(rows.filter_map(|r| r.ok()).collect())
@@ -472,7 +475,7 @@ pub fn load_task(db: &Db, task_id: i64) -> AppResult<Option<TaskRow>> {
             .query_row(
                 "SELECT id, repository_id, game_id, version_id, repo_no, source_rel, dest_rel,
                         total_bytes, total_files, concurrency, status, direction, stage,
-                        target_repository_id, cleanup_mode, keep_version_id, warning_message
+                        target_repository_id, cleanup_mode, keep_version_id, warning_message, keep_cache
                  FROM transfer_tasks WHERE id=?1",
                 params![task_id],
                 |r| {
@@ -494,6 +497,7 @@ pub fn load_task(db: &Db, task_id: i64) -> AppResult<Option<TaskRow>> {
                         cleanup_mode: r.get(14)?,
                         keep_version_id: r.get(15)?,
                         warning_message: r.get(16)?,
+                        keep_cache: r.get::<_, i64>(17)? != 0,
                     })
                 },
             )
@@ -558,6 +562,19 @@ fn run_writeback_task(
     };
     if stage.is_empty() || stage == "detect" {
         let candidates = crate::alter::detect(db, version_id)?;
+        // 仅同步存档且未检测到变动文件时，直接完成任务，不弹确认窗
+        if task.keep_cache && candidates.files.is_empty() {
+            db.with(|conn| {
+                conn.execute(
+                    "UPDATE transfer_tasks SET status='done', stage=NULL, total_files=0, total_bytes=0,
+                        finished_at=?1, updated_at=?1 WHERE id=?2",
+                    params![Db::now(), task.id],
+                )?;
+                Ok(())
+            })?;
+            emit_state(Some(app), task_view(db, task.id));
+            return Ok(());
+        }
         let total_files = candidates.files.len() as i64;
         let total_bytes: i64 = candidates.files.iter().map(|f| f.size_bytes).sum();
         crate::alter::save_plan(db, task.id, version_id, &candidates)?;
@@ -2024,7 +2041,8 @@ fn archive_move_selected_to_cache(
 const TASK_VIEW_SELECT: &str = "SELECT t.id, t.repository_id, t.game_id, t.version_id, t.repo_no, g.display_name,
         v.version_label, t.total_bytes, t.written_bytes, t.total_files,
         t.written_files, t.status, t.error_message, t.failed_files, t.direction, t.stage,
-        t.concurrency, t.target_repository_id, t.cleanup_mode, t.keep_version_id, t.warning_message
+        t.concurrency, t.target_repository_id, t.cleanup_mode, t.keep_version_id, t.warning_message,
+        t.keep_cache
  FROM transfer_tasks t
  JOIN games g ON g.id = t.game_id
  LEFT JOIN game_versions v ON v.id = t.version_id";
@@ -2069,6 +2087,7 @@ fn task_view_from_row(r: &Row<'_>) -> rusqlite::Result<TransferTaskView> {
         cleanup_mode: r.get(18)?,
         keep_version_id: r.get(19)?,
         warning_message: r.get(20)?,
+        keep_cache: r.get::<_, i64>(21)? != 0,
     })
 }
 
@@ -2093,8 +2112,9 @@ pub fn list_tasks(db: &Db) -> AppResult<Vec<TransferTaskView>> {
 }
 
 /// v2.1：创建回写任务（`direction=writeback`，`stage=detect`）。
-/// 调度器启动后先做检测，完成后停在 `waiting_confirm` 并释放额度。
-pub fn start_writeback(engine: &TransferEngine, version_id: i64) -> AppResult<i64> {
+/// `keep_cache=true` 时仅同步存档，不移出缓存副本；`keep_cache=false` 时回写并移出缓存。
+/// 调度器启动后先做检测，完成后停在 `waiting_confirm` 并释放额度（`keep_cache=true` 且 0 变更直接 `done`）。
+pub fn start_writeback(engine: &TransferEngine, version_id: i64, keep_cache: bool) -> AppResult<i64> {
     let db = &engine.db;
     let meta = cache::load_version_meta(db, version_id)?;
     // v0.7.0：SSD 仓库没有缓存副本可回写（commands 层已拦，这里兜底）
@@ -2107,7 +2127,7 @@ pub fn start_writeback(engine: &TransferEngine, version_id: i64) -> AppResult<i6
         return Err(AppError::ArchiveUnsupported);
     }
     if !cache::is_cached(db, version_id)? {
-        return Err(AppError::InvalidInput("该版本不在缓存池中，无法移出".into()));
+        return Err(AppError::InvalidInput("该版本不在缓存池中，无法执行回写".into()));
     }
     if cache::has_active_task(db, version_id)? {
         return Err(AppError::TransferBusy);
@@ -2120,7 +2140,7 @@ pub fn start_writeback(engine: &TransferEngine, version_id: i64) -> AppResult<i6
                 |r| r.get(0),
             )
             .optional()?
-            .ok_or_else(|| AppError::InvalidInput("该版本不在缓存池中，无法移出".into()))?)
+            .ok_or_else(|| AppError::InvalidInput("该版本不在缓存池中，无法执行回写".into()))?)
     })?;
 
     // 用基线规模估算档位（检测阶段不预先全扫）
@@ -2138,13 +2158,14 @@ pub fn start_writeback(engine: &TransferEngine, version_id: i64) -> AppResult<i6
         Ok((f.max(1), b))
     })?;
     let concurrency = pick_concurrency(files);
+    let keep_cache_int: i64 = if keep_cache { 1 } else { 0 };
 
     let task_id = db.with(|conn| {
         conn.execute(
             "INSERT INTO transfer_tasks(repository_id, game_id, version_id, repo_no, source_rel,
                 dest_rel, total_bytes, total_files, written_bytes, written_files, concurrency,
-                direction, stage, status, created_at, updated_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0,0,?9,'writeback','detect','queued',?10,?10)",
+                direction, stage, status, keep_cache, created_at, updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0,0,?9,'writeback','detect','queued',?10,?11,?11)",
             params![
                 meta.repository_id,
                 meta.game_id,
@@ -2155,6 +2176,7 @@ pub fn start_writeback(engine: &TransferEngine, version_id: i64) -> AppResult<i6
                 bytes,
                 files,
                 concurrency,
+                keep_cache_int,
                 Db::now()
             ],
         )?;
@@ -2283,7 +2305,7 @@ pub fn retry_task(engine: &TransferEngine, task_id: i64) -> AppResult<i64> {
         Ok(())
     })?;
     if task.direction.as_str() == "writeback" {
-        return start_writeback(engine, version_id);
+        return start_writeback(engine, version_id, task.keep_cache);
     }
     start_transfer(engine, version_id)
 }
@@ -2470,7 +2492,7 @@ mod tests {
             matches!(err, AppError::InvalidInput(ref m) if m == "SSD 仓库直接原地启动，无需缓存池操作"),
             "搬运入口应拒绝 SSD 仓库，实际: {err}"
         );
-        let err = start_writeback(&engine, 1).unwrap_err();
+        let err = start_writeback(&engine, 1, false).unwrap_err();
         assert!(
             matches!(err, AppError::InvalidInput(ref m) if m == "SSD 仓库直接原地启动，无需缓存池操作"),
             "回写入口应拒绝 SSD 仓库，实际: {err}"
@@ -2509,6 +2531,7 @@ mod tests {
             cleanup_mode: None,
             keep_version_id: None,
             warning_message: None,
+            keep_cache: false,
         }
     }
 
@@ -3398,5 +3421,37 @@ mod tests {
         );
         assert!(!env.ssd_root.join("GameA").exists());
         let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    /// 仅同步存档（keep_cache=true）重试出错回写任务时应保留 keep_cache=true 标志
+    #[test]
+    fn writeback_keep_cache_retry_preserves_flag() {
+        let (base, pool, engine, old_task_id) = setup("wb_keep_retry");
+        let pool_vroot = pool.join("R01").join("G001").join("Ver1");
+        std::fs::create_dir_all(&pool_vroot).unwrap();
+        engine
+            .db
+            .with(|conn| {
+                conn.execute("DELETE FROM transfer_tasks WHERE id=?1", params![old_task_id])?;
+                conn.execute(
+                    "INSERT INTO cache_entries(repository_id, game_id, version_id, repo_no, dest_rel, size_bytes, file_count, status, created_at)
+                     VALUES(1, 1, 1, 'R01', 'R01/G001/Ver1', 100, 1, 'ok', 'x')",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO transfer_tasks(id, repository_id, game_id, version_id, repo_no, source_rel, dest_rel,
+                        total_bytes, total_files, concurrency, direction, stage, status, keep_cache, created_at, updated_at)
+                     VALUES(99, 1, 1, 1, 'R01', 'G001/Ver1', 'R01/G001/Ver1', 100, 1, 4, 'writeback', 'store', 'error', 1, 'x', 'x')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let new_id = retry_task(&engine, 99).unwrap();
+        let row = load_task(&engine.db, new_id).unwrap().unwrap();
+        assert_eq!(row.direction, "writeback");
+        assert!(row.keep_cache, "重试同步存档任务必须保留 keep_cache=true");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

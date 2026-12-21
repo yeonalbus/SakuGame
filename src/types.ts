@@ -419,6 +419,8 @@ export interface TransferTaskView {
   keep_version_id: number | null;
   /** v0.8.0：非致命警告（如删源被占用未删净） */
   warning_message: string | null;
+  /** true = 仅同步存档（不移出缓存）；false = 移出回写或其他任务 */
+  keep_cache?: boolean;
 }
 
 export interface TransferProgressEvent {
@@ -534,6 +536,8 @@ export interface WritebackCandidates {
   alter_ready: boolean;
   /** 未入库文件过多未能逐项列出时的说明；null = 全部列出 */
   hidden_note: string | null;
+  /** true = 仅同步存档（不移出缓存）；false = 移出回写 */
+  keep_cache?: boolean;
 }
 
 /** 变更组摘要（详情页配置抽屉） */

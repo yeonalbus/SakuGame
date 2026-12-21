@@ -2913,17 +2913,23 @@ pub fn remove_cache(app: AppHandle, state: State<'_, AppState>, version_id: i64)
 // v2.1：变更组 / 回写 / 用户路径
 // ---------------------------------------------------------------------------
 
-/// 启动回写流程：建 writeback 任务 → 调度器执行检测 → 停在 `waiting_confirm`
+/// 启动回写流程：建 writeback 任务 → 调度器执行检测 → 停在 `waiting_confirm`（keep_cache=true 时 0 变更直接完成）
 #[tauri::command]
-pub fn start_writeback(state: State<'_, AppState>, version_id: i64) -> AppResult<i64> {
+pub fn start_writeback(
+    state: State<'_, AppState>,
+    version_id: i64,
+    keep_cache: Option<bool>,
+) -> AppResult<i64> {
+    let keep_cache = keep_cache.unwrap_or(false);
     // v0.7.0：SSD 仓库没有缓存副本，移出缓存 / 回写均不适用
     ensure_cache_ops_allowed(&state.db, version_id)?;
-    // v0.5.0：游玩中（starting / playing）不允移出缓存，避免边玩边删缓存或触发回写
+    // v0.5.0：游玩中（starting / playing）不允移出缓存或同步存档，避免边玩边删缓存或拷到写一半的存档
     state.play.ensure_cache_removable(version_id)?;
-    let res = transfer::start_writeback(&state.transfer, version_id);
+    let mode_label = if keep_cache { "同步存档" } else { "移出回写" };
+    let res = transfer::start_writeback(&state.transfer, version_id, keep_cache);
     match &res {
-        Ok(task_id) => crate::logger::info("writeback", &format!("开始移出检测 version_id={version_id} task_id={task_id}")),
-        Err(e) => crate::logger::warn("writeback", &format!("开始移出检测失败 version_id={version_id}: {e}")),
+        Ok(task_id) => crate::logger::info("writeback", &format!("开始{mode_label}检测 version_id={version_id} task_id={task_id}")),
+        Err(e) => crate::logger::warn("writeback", &format!("开始{mode_label}检测失败 version_id={version_id}: {e}")),
     }
     res
 }

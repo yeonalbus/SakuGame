@@ -692,6 +692,9 @@ pub struct TransferTaskView {
     /// v0.8.0：非致命警告（如源目录被占用未删净）
     #[serde(default)]
     pub warning_message: Option<String>,
+    /// true = 仅同步存档（不移出缓存）；false = 移出回写或其他任务
+    #[serde(default)]
+    pub keep_cache: bool,
 }
 
 /// 进度事件负载（节流 200ms）
@@ -868,6 +871,9 @@ pub struct WritebackCandidates {
     pub alter_ready: bool,
     /// 未入库文件过多、未能逐项列出时的说明；None = 全部列出
     pub hidden_note: Option<String>,
+    /// true = 仅同步存档（不移出缓存）；false = 移出回写
+    #[serde(default)]
+    pub keep_cache: bool,
 }
 
 /// 变更组摘要（详情页展示）

@@ -76,6 +76,7 @@ function groupsOf(scope: "bg" | "ud"): DirGroup[] {
 const bgGroups = computed(() => groupsOf("bg"));
 const udGroups = computed(() => groupsOf("ud"));
 const hasFiles = computed(() => displayFiles.value.length > 0);
+const isSyncOnly = computed(() => Boolean(plan.value?.keep_cache));
 const requiredCount = computed(
   () => plan.value?.files.filter((f) => f.required).length ?? 0,
 );
@@ -158,7 +159,7 @@ async function confirm() {
   busy.value = true;
   try {
     await api.confirmWriteback(props.taskId, selection.value);
-    emit("toast", "已确认回写");
+    emit("toast", isSyncOnly.value ? "已确认同步存档" : "已确认回写");
     emit("confirmed");
     emit("close");
   } catch (e) {
@@ -173,7 +174,10 @@ async function cancel() {
   busy.value = true;
   try {
     await api.abortWriteback(props.taskId);
-    emit("toast", "已中止回写，游戏仍保留在缓存池");
+    emit(
+      "toast",
+      isSyncOnly.value ? "已中止同步，游戏仍保留在缓存池" : "已中止回写，游戏仍保留在缓存池",
+    );
     emit("close");
   } catch (e) {
     emit("toast", errorText(e), true);
@@ -189,20 +193,34 @@ async function cancel() {
       <header class="wb-head">
         <div>
           <h3>
-            确认变更组文件
+            {{ isSyncOnly ? "确认同步存档文件" : "确认变更组文件" }}
             <span v-if="plan" class="wb-sub">
               {{ plan.game_name }} · {{ plan.version_label }}
             </span>
           </h3>
           <p class="wb-hint">
-            <template v-if="requiredCount > 0 && hasFiles">
-              {{ requiredCount }} 个已入库文件内容已变更，将自动回写；请勾选需要额外存入 SakuAlter 的文件。
+            <template v-if="isSyncOnly">
+              <template v-if="requiredCount > 0 && hasFiles">
+                {{ requiredCount }} 个已入库文件内容已变更，将自动同步；请勾选需要额外存入 HDD 仓库 SakuAlter 的文件（缓存池副本将保留）。
+              </template>
+              <template v-else-if="requiredCount > 0">
+                {{ requiredCount }} 个已入库文件内容已变更，确认后将直接同步至 HDD 仓库（缓存池副本将保留）。
+              </template>
+              <template v-else-if="hasFiles">
+                请勾选需要同步到 HDD 仓库 SakuAlter 的文件（缓存池副本将保留）。
+              </template>
+              <template v-else>没有检测到需要同步的文件。</template>
             </template>
-            <template v-else-if="requiredCount > 0">
-              {{ requiredCount }} 个已入库文件内容已变更，确认后将直接回写。
+            <template v-else>
+              <template v-if="requiredCount > 0 && hasFiles">
+                {{ requiredCount }} 个已入库文件内容已变更，将自动回写；请勾选需要额外存入 SakuAlter 的文件。
+              </template>
+              <template v-else-if="requiredCount > 0">
+                {{ requiredCount }} 个已入库文件内容已变更，确认后将直接回写。
+              </template>
+              <template v-else-if="hasFiles">请勾选需要存入 SakuAlter 的文件。</template>
+              <template v-else>没有检测到需要回写的文件，确认后将直接移除缓存副本。</template>
             </template>
-            <template v-else-if="hasFiles">请勾选需要存入 SakuAlter 的文件。</template>
-            <template v-else>没有检测到需要回写的文件，确认后将直接移除缓存副本。</template>
           </p>
         </div>
         <button class="wb-x" title="中止回写" @click="cancel">✕</button>
@@ -336,13 +354,13 @@ async function cancel() {
 
       <footer class="wb-foot">
         <span class="faint">
-          未勾选的变动文件将随缓存清理丢弃 · 已选
-          {{ selection.length }} 个 / {{ formatBytes(selectedBytes) }}
+          {{ isSyncOnly ? "未勾选的变动文件本次不会同步，仍保留在缓存池" : "未勾选的变动文件将随缓存清理丢弃" }}
+          · 已选 {{ selection.length }} 个 / {{ formatBytes(selectedBytes) }}
         </span>
         <div class="wb-actions">
           <button :disabled="busy" @click="cancel">取消（保持中止）</button>
           <button class="primary" :disabled="busy || !plan" @click="confirm">
-            确认并开始回写
+            {{ isSyncOnly ? "确认并同步存档" : "确认回写并移出" }}
           </button>
         </div>
       </footer>

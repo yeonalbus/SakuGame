@@ -483,6 +483,7 @@ pub fn detect(db: &Db, version_id: i64) -> AppResult<WritebackCandidates> {
         } else {
             Some(hidden.join("；"))
         },
+        keep_cache: false,
     })
 }
 
@@ -582,9 +583,22 @@ pub fn save_plan(db: &Db, task_id: i64, version_id: i64, candidates: &WritebackC
 
 /// 读取已落盘的检测候选（供 IPC 展示；不重扫）
 pub fn plan_view(db: &Db, task_id: i64) -> AppResult<WritebackCandidates> {
-    load_plan(db, task_id)?.ok_or_else(|| {
-        AppError::WritebackNotConfirmable("尚未完成检测，请稍候或重新移出缓存".into())
-    })
+    let mut plan = load_plan(db, task_id)?.ok_or_else(|| {
+        AppError::WritebackNotConfirmable("尚未完成检测，请稍候或重新发起回写".into())
+    })?;
+    let keep_cache: i64 = db
+        .with(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT keep_cache FROM transfer_tasks WHERE id=?1",
+                    params![task_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0))
+        })?;
+    plan.keep_cache = keep_cache != 0;
+    Ok(plan)
 }
 
 fn load_plan(db: &Db, task_id: i64) -> AppResult<Option<WritebackCandidates>> {
@@ -702,6 +716,17 @@ pub fn abort(db: &Db, task_id: i64) -> AppResult<()> {
 pub fn run_writeback(app: Option<&AppHandle>, db: &Db, task_id: i64) -> AppResult<()> {
     let pool = cache::pool_root(db)?;
     let (version_id, repository_id, version_rel, game_rel, user_path) = load_task_context(db, task_id)?;
+    let keep_cache: bool = db.with(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT keep_cache FROM transfer_tasks WHERE id=?1",
+                params![task_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0)
+            != 0)
+    })?;
     let manifest = load_confirmed_manifest(db, task_id)?;
 
     let version_root = join_rel(&pool, &dest_rel_of(db, version_id)?);
@@ -791,17 +816,21 @@ pub fn run_writeback(app: Option<&AppHandle>, db: &Db, task_id: i64) -> AppResul
         return Err(e);
     }
 
-    // ---- ③ 落位成功后再清理缓存池副本与记账 ----
-    set_stage(app, db, task_id, "clean")?;
-    let dest_rel = dest_rel_of(db, version_id)?;
-    let pool_version_root = join_rel(&pool, &dest_rel);
-    if pool_version_root.exists() {
-        std::fs::remove_dir_all(extend_path(&pool_version_root))?;
+    // ---- ③ 落位成功后的收尾：仅同步存档时保留缓存并刷新已回写文件的基线；否则清理缓存池副本与记账 ----
+    if keep_cache {
+        refresh_synced_baseline(db, version_id, &version_root, user_path.as_deref(), &final_manifest.files)?;
+    } else {
+        set_stage(app, db, task_id, "clean")?;
+        let dest_rel = dest_rel_of(db, version_id)?;
+        let pool_version_root = join_rel(&pool, &dest_rel);
+        if pool_version_root.exists() {
+            std::fs::remove_dir_all(extend_path(&pool_version_root))?;
+        }
+        db.with(|conn| {
+            conn.execute("DELETE FROM cache_entries WHERE version_id=?1", params![version_id])?;
+            Ok(())
+        })?;
     }
-    db.with(|conn| {
-        conn.execute("DELETE FROM cache_entries WHERE version_id=?1", params![version_id])?;
-        Ok(())
-    })?;
 
     // 收尾：删包 + 任务完成
     let _ = std::fs::remove_dir_all(extend_path(&wdir));
@@ -821,6 +850,46 @@ pub fn run_writeback(app: Option<&AppHandle>, db: &Db, task_id: i64) -> AppResul
 
 fn manifest_total(m: &WritebackManifest) -> i64 {
     m.files.iter().map(|f| f.size_bytes).sum()
+}
+
+/// 仅同步存档完成后，刷新本次已回写文件在 `mtime_baseline` 中的记录，
+/// 避免下次同步或移出时重复检出；未勾选跳过的文件保留原状以便真正移出时再决定。
+fn refresh_synced_baseline(
+    db: &Db,
+    version_id: i64,
+    version_root: &Path,
+    user_path: Option<&str>,
+    synced_files: &[ManifestFile],
+) -> AppResult<()> {
+    if synced_files.is_empty() {
+        return Ok(());
+    }
+    let mut updates: Vec<(&str, &str, i64, i64)> = Vec::with_capacity(synced_files.len());
+    for mf in synced_files {
+        let p = current_path(version_root, user_path, &mf.scope, &mf.rel_path);
+        if let Ok(meta) = std::fs::metadata(extend_path(&p)) {
+            if meta.is_file() {
+                updates.push((&mf.scope, &mf.rel_path, meta.len() as i64, mtime_ms(&meta)));
+            }
+        }
+    }
+    if updates.is_empty() {
+        return Ok(());
+    }
+    db.with_mut(|conn| {
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO mtime_baseline(version_id, scope, rel_path, size_bytes, mtime_ms)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (scope, rel_path, size_bytes, mtime) in updates {
+                stmt.execute(params![version_id, scope, rel_path, size_bytes, mtime])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    })
 }
 
 /// v0.8.0：把回写包内容写回仓库层的 `SakuAlter`（BG/UD）。
@@ -1841,5 +1910,55 @@ mod tests {
         assert_eq!(files.len(), 1, "临时目录内容不得进入扫描清单");
         assert_eq!(files[0].rel_path, "a.dat");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 仅同步存档（keep_cache=true）：SakuAlter 收到新文件、缓存池与 cache_entries 保留、
+    /// 已回写文件基线刷新（下次 detect 不再检出），未勾选文件仍被 detect 检出。
+    #[test]
+    fn run_writeback_keep_cache_preserves_cache_and_refreshes_baseline() {
+        let (db, base, task_id, vroot_repo, pool_vroot) = seed_writeback_task("wb_keep_cache");
+        // 在缓存池多放一个未勾选的临时文件 skip.dat，以及为已回写文件建初始旧基线
+        std::fs::write(pool_vroot.join("skip.dat"), b"SKIP").unwrap();
+        db.with(|c| {
+            c.execute("UPDATE transfer_tasks SET keep_cache=1 WHERE id=?1", params![task_id])?;
+            c.execute(
+                "INSERT INTO mtime_baseline(version_id, scope, rel_path, size_bytes, mtime_ms)
+                 VALUES(1, 'bg', 'save.dat', 1, 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        run_writeback(None, &db, task_id).unwrap();
+
+        let alter = anchor::alter_dir(&vroot_repo);
+        assert_eq!(std::fs::read(alter.join(BG_DIR).join("save.dat")).unwrap(), b"NEWSAVE");
+        assert_eq!(std::fs::read(alter.join(BG_DIR).join("new.dat")).unwrap(), b"NEWFILE");
+        assert!(pool_vroot.exists(), "仅同步存档不得删除缓存池副本");
+
+        let (status, cache_n): (String, i64) = db
+            .with(|c| {
+                Ok((
+                    c.query_row("SELECT status FROM transfer_tasks WHERE id=?1", params![task_id], |r| r.get(0))?,
+                    c.query_row("SELECT COUNT(*) FROM cache_entries WHERE version_id=1", [], |r| r.get(0))?,
+                ))
+            })
+            .unwrap();
+        assert_eq!(status, "done");
+        assert_eq!(cache_n, 1, "cache_entries 应完好保留");
+
+        // 再次检测：已同步的 save.dat / new.dat 已刷新基线不应再检出，未勾选的 skip.dat 仍检出
+        let next = detect(&db, 1).unwrap();
+        assert!(
+            !next.files.iter().any(|f| f.rel_path == "save.dat" || f.rel_path == "new.dat"),
+            "已同步文件基线应已刷新，实际: {:?}",
+            next.files.iter().map(|f| &f.rel_path).collect::<Vec<_>>()
+        );
+        assert!(
+            next.files.iter().any(|f| f.rel_path == "skip.dat"),
+            "未勾选文件仍应检出"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

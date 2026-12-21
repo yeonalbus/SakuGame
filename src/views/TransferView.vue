@@ -147,12 +147,18 @@ function pipelineOf(t: TransferTaskView): { key: string; label: string; state: S
           ["cleaning", t.cleanup_mode === "move_to_cache" ? "④入池" : "④清理"],
         ]
       : t.direction === "writeback"
-        ? [
-            ["detect", "①检测"],
-            ["extract", "②提取"],
-            ["clean", "③清理"],
-            ["store", "④存储"],
-          ]
+        ? t.keep_cache
+          ? [
+              ["detect", "①检测"],
+              ["extract", "②提取"],
+              ["store", "③存储"],
+            ]
+          : [
+              ["detect", "①检测"],
+              ["extract", "②提取"],
+              ["store", "③存储"],
+              ["clean", "④清理"],
+            ]
         : [
             ["transfer", "①传输"],
             ["inject", "②注入"],
@@ -219,17 +225,23 @@ function messageOf(t: TransferTaskView): { text: string; tone: string } {
   if (t.direction === "archive") return archiveMessageOf(t);
   if (t.status === "waiting_confirm") {
     return {
-      text: `检测到 ${t.total_files} 个变动文件，等待确认回写范围`,
+      text: `检测到 ${t.total_files} 个变动文件，等待确认${t.keep_cache ? "同步" : "回写"}范围`,
       tone: "warn",
     };
   }
   if (t.status === "error") return { text: t.error || "出错", tone: "err" };
   if (t.status === "paused") return { text: "已暂停，可恢复续传", tone: "" };
   if (t.status === "done") {
-    return {
-      text: t.direction === "writeback" ? "变更组已回写" : "已搬运至缓存池",
-      tone: "ok",
-    };
+    if (t.direction === "writeback") {
+      if (t.keep_cache) {
+        return {
+          text: t.total_files === 0 ? "未检测到变动文件，无需同步" : "存档已同步至 HDD 仓库",
+          tone: "ok",
+        };
+      }
+      return { text: "变更组已回写并移出缓存", tone: "ok" };
+    }
+    return { text: "已搬运至缓存池", tone: "ok" };
   }
   if (t.status === "queued") return { text: "等待调度", tone: "" };
   switch (t.stage) {
@@ -463,9 +475,25 @@ onUnmounted(() => {
         <div class="tv-task-head" @click="onOpenTask(t.game_id)">
           <span
             class="tv-dir"
-            :class="t.direction === 'writeback' ? 'up' : t.direction === 'archive' ? 'archive' : 'down'"
+            :class="
+              t.direction === 'writeback'
+                ? t.keep_cache
+                  ? 'sync'
+                  : 'up'
+                : t.direction === 'archive'
+                  ? 'archive'
+                  : 'down'
+            "
           >
-            {{ t.direction === "writeback" ? "↑ 回写" : t.direction === "archive" ? "⇥ 入库" : "↓ 搬运" }}
+            {{
+              t.direction === "writeback"
+                ? t.keep_cache
+                  ? "↑ 同步存档"
+                  : "↑ 移出回写"
+                : t.direction === "archive"
+                  ? "⇥ 入库"
+                  : "↓ 搬运"
+            }}
           </span>
           <span class="tv-task-name">{{ t.game_name }}</span>
           <span class="tv-tag">{{ t.version_label }}</span>

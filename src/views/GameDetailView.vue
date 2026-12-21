@@ -551,12 +551,15 @@ function ssdBlockReason(v: GameVersionRow): string | null {
   return null;
 }
 
-/** 主按钮悬停提示（仅 SSD 的拦截态给出明确原因） */
+/** 主按钮悬停提示 */
 function launchHint(v: GameVersionRow): string {
   if (archiveTask.value) return "该游戏正在移入 HDD 仓库，完成后再启动";
   const reason = ssdBlockReason(v);
   if (reason === "仓库未连接") return "仓库未连接：请检查该仓库的盘符 / IP / 主机名是否可达";
   if (reason === "版本目录已缺失") return "版本目录已缺失：请重扫该档案或检查仓库内目录";
+  if (isSsdRepo.value || (!taskOf(v) && versionStates.value[v.id]?.cached)) {
+    return canLaunch(v) ? "启动游戏" : "在启动配置中配置启动项";
+  }
   return "";
 }
 
@@ -616,10 +619,31 @@ const launchModeBadge = computed(() => {
   return `via ${[...envs, ...hooks].map((l) => l.label).join(" + ")}`;
 });
 
-/** 「启动配置」Tab 是否需要红点提示（未配置或启动项已失效） */
+/** 「启动配置」Tab 是否需要红点提示（未配置且非 Steam 协议启动，或启动项已失效） */
 const launchConfigNeedsAttn = computed(() =>
-  Boolean(currentVersion.value && (!launchExe.value || launchExeInvalid.value)),
+  Boolean(currentVersion.value && !canLaunch(currentVersion.value)),
 );
+
+const canEditLaunchExe = computed(() => {
+  const v = currentVersion.value;
+  if (!v || v.game_type === "archive") return false;
+  return isSsdRepo.value || currentCached.value;
+});
+
+const editLaunchExeTitle = computed(() => {
+  const v = currentVersion.value;
+  if (!v) return "";
+  if (v.game_type === "archive") return "压缩包型版本暂不支持配置启动项";
+  if (!isSsdRepo.value && !currentCached.value) return "请先搬运到缓存池后再配置启动项";
+  return "调整启动项";
+});
+
+function openLaunchConfigModal() {
+  const v = currentVersion.value;
+  if (!v || !canEditLaunchExe.value) return;
+  launchVersion.value = v;
+  launchOpen.value = true;
+}
 
 /**
  * 「启动游戏」按钮下方的启动方式摘要（克制一行）：空串 = 原生直启，无需提示。
@@ -699,7 +723,17 @@ async function onPlayStateEvent(ev: PlayStateEvent) {
 /**
  * 是否有可用的启动项。
  * v0.6.0 v2：选中项已被重扫标记为失效时同样视为「待配置」，
- * 避免按钮停在「▶ 启动游戏」却一点就启动失败。
+/** 判断当前版本是否已满足启动条件（本地启动项有效，或已配置 Steam AppID） */
+function canLaunch(v: GameVersionRow): boolean {
+  if ((v.launch_mode ?? "direct") === "steam" && Boolean((v.steam_appid ?? "").trim())) {
+    return true;
+  }
+  return hasLaunchItem(v);
+}
+
+/**
+ * 是否已选好有效启动项（与 `launchConfigNeedsAttn` 同口径：排除已失效项，
+ * 避免按钮停在「▶ 启动」却一点就启动失败。
  */
 function hasLaunchItem(v: GameVersionRow) {
   return v.executables.some((e) => e.is_selected && !e.invalid);
@@ -797,9 +831,22 @@ function busyTextOf(v: GameVersionRow): string {
   if (task.status === "queued") return "排队中";
   if (task.status === "paused") return "已暂停";
   if (task.status === "error") return "出错";
-  if (task.status === "waiting_confirm") return "待确认回写";
+  if (task.status === "waiting_confirm") {
+    return task.keep_cache ? "待确认同步" : "待确认回写";
+  }
   const bar = progressOf(v);
   if (task.direction === "writeback") {
+    if (task.keep_cache) {
+      switch (task.stage) {
+        case "detect":
+          return "检测变动中";
+        case "extract":
+          return "提取同步文件中";
+        case "store":
+          return "同步存档中";
+      }
+      return "同步存档中";
+    }
     switch (task.stage) {
       case "detect":
         return "检测变更组中";
@@ -920,7 +967,7 @@ function primaryLabel(v: GameVersionRow): string {
   if (isSsdRepo.value) {
     const reason = ssdBlockReason(v);
     if (reason) return reason;
-    return hasLaunchItem(v) ? "▶ 启动游戏" : "配置启动项";
+    return "▶ 启动";
   }
   const task = taskOf(v);
   if (task) {
@@ -928,7 +975,7 @@ function primaryLabel(v: GameVersionRow): string {
       case "queued":
         return "排队中";
       case "running":
-        return task.direction === "writeback" ? "回写中" : "搬运中";
+        return task.direction === "writeback" ? (task.keep_cache ? "同步中" : "回写中") : "搬运中";
       case "paused":
         return "继续";
       case "error":
@@ -938,7 +985,7 @@ function primaryLabel(v: GameVersionRow): string {
     }
   }
   if (versionStates.value[v.id]?.cached) {
-    return hasLaunchItem(v) ? "▶ 启动游戏" : "配置启动项";
+    return "▶ 启动";
   }
   if (busyVersion.value === v.id) return "准备搬运中...";
   return "⬇ 搬运到缓存";
@@ -948,10 +995,10 @@ function primaryClass(v: GameVersionRow): string {
   if (archiveTask.value) return "primary";
   if (v.game_type === "archive") return "primary";
   if (isSsdRepo.value) {
-    return !ssdBlockReason(v) && hasLaunchItem(v) ? "launch-ok" : "primary";
+    return !ssdBlockReason(v) && canLaunch(v) ? "launch-ok" : "primary";
   }
   if (taskOf(v)) return "primary";
-  return versionStates.value[v.id]?.cached && hasLaunchItem(v) ? "launch-ok" : "primary";
+  return versionStates.value[v.id]?.cached && canLaunch(v) ? "launch-ok" : "primary";
 }
 
 function primaryDisabled(v: GameVersionRow): boolean {
@@ -961,10 +1008,10 @@ function primaryDisabled(v: GameVersionRow): boolean {
   // 启动中 / 游玩中：锁定主按钮（等 play://state 事件解锁）
   if (playBusyOf(v)) return true;
   if (busyVersion.value === v.id) return true;
-  // v0.7.0：SSD 仓库离线 / 版本目录缺失时置灰，避免点下去才失败
-  if (isSsdRepo.value) return ssdBlockReason(v) !== null;
+  // v0.7.0：SSD 仓库离线 / 版本目录缺失或未配置启动项时置灰
+  if (isSsdRepo.value) return ssdBlockReason(v) !== null || !canLaunch(v);
   const task = taskOf(v);
-  if (!task) return false;
+  if (!task) return Boolean(versionStates.value[v.id]?.cached && !canLaunch(v));
   // 执行中 / 排队中一律禁用主按钮（暂停、取消由旁边次级按钮承担）
   if (task.status === "queued") return true;
   if (task.status === "running") return true;
@@ -973,13 +1020,9 @@ function primaryDisabled(v: GameVersionRow): boolean {
 
 async function onPrimary(v: GameVersionRow) {
   if (primaryDisabled(v)) return;
-  // v0.7.0：SSD 仓库不走搬运动作——未配置启动项先配置，已配置直接原地启动
+  // v0.7.0：SSD 仓库不走搬运动作——直接原地启动
   if (isSsdRepo.value) {
-    if (!hasLaunchItem(v)) {
-      launchVersion.value = v;
-      launchOpen.value = true;
-      return;
-    }
+    if (!canLaunch(v)) return;
     busyVersion.value = v.id;
     try {
       if (detail.value && detail.value.selected_version_id !== v.id) {
@@ -1005,12 +1048,7 @@ async function onPrimary(v: GameVersionRow) {
     return;
   }
   if (versionStates.value[v.id]?.cached) {
-    if (!hasLaunchItem(v)) {
-      // v0.6.0 v2：已缓存但未配置启动项 → 唤起专属小弹窗（不再打开编辑档案）
-      launchVersion.value = v;
-      launchOpen.value = true;
-      return;
-    }
+    if (!canLaunch(v)) return;
     busyVersion.value = v.id;
     try {
       // v0.6.0：切换时已立即写库，这里仅兜底补写（异常未同步时）；
@@ -1095,9 +1133,11 @@ async function onRetry(v: GameVersionRow) {
 async function onCancel(v: GameVersionRow) {
   const task = taskOf(v);
   if (!task) return;
+  const label =
+    task.direction === "writeback" ? (task.keep_cache ? "同步存档" : "移出回写") : "搬运";
   const ok = await askConfirm(
     "取消任务",
-    `将取消「${v.display_name}」的${task.direction === "writeback" ? "回写" : "搬运"}任务。\n\n` +
+    `将取消「${v.display_name}」的${label}任务。\n\n` +
       (task.direction === "writeback"
         ? "不会丢弃存档变动，游戏仍保留在缓存池中。"
         : "已复制的临时文件会被清理，不会影响仓库与缓存池。"),
@@ -1116,8 +1156,39 @@ async function onCancel(v: GameVersionRow) {
 }
 
 // ---------------------------------------------------------------------------
-// 移出缓存（v2.1：先检测再勾选回写）
+// 移出缓存 / 仅同步存档（v2.1：先检测再勾选回写）
 // ---------------------------------------------------------------------------
+
+const pendingSyncTaskId = ref<number | null>(null);
+
+async function syncWritebackOf(v: GameVersionRow) {
+  const ok = await askConfirm(
+    "同步存档",
+    `将检测「${v.display_name}」在缓存池中的变动（hash + mtime），让你勾选需要同步到 HDD 仓库 SakuAlter 的文件。\n\n同步完成后缓存池副本仍会保留。`,
+    { confirmText: "开始检测" },
+  );
+  if (!ok) return;
+  try {
+    const tid = await api.startWriteback(v.id, true);
+    pendingSyncTaskId.value = tid;
+    await loadStates();
+    emit("toast", "已开始检测变动");
+    window.setTimeout(async () => {
+      if (pendingSyncTaskId.value !== tid) return;
+      await loadStates();
+      const t = versionStates.value[v.id]?.task;
+      if (t?.task_id === tid && t.status === "waiting_confirm") {
+        pendingSyncTaskId.value = null;
+        openDialog(t.task_id);
+      } else if (t?.task_id === tid && t.status === "done" && t.total_files === 0) {
+        pendingSyncTaskId.value = null;
+        emit("toast", "未检测到新增或修改的文件，无需回写");
+      }
+    }, 700);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
 
 async function removeCacheOf(v: GameVersionRow) {
   const ok = await askConfirm(
@@ -1127,7 +1198,7 @@ async function removeCacheOf(v: GameVersionRow) {
   );
   if (!ok) return;
   try {
-    await api.startWriteback(v.id);
+    await api.startWriteback(v.id, false);
     await loadStates();
     emit("toast", "已开始检测变更组");
     window.setTimeout(async () => {
@@ -1338,6 +1409,22 @@ onMounted(async () => {
       return;
     }
     void loadStates().then(() => {
+      if (t && pendingSyncTaskId.value === t.task_id) {
+        if (t.status === "waiting_confirm") {
+          pendingSyncTaskId.value = null;
+          if (!dialogOpen.value) openDialog(t.task_id);
+          return;
+        }
+        if (t.status === "done" && t.total_files === 0) {
+          pendingSyncTaskId.value = null;
+          emit("toast", "未检测到新增或修改的文件，无需回写");
+          return;
+        }
+        if (t.status === "error" || t.status === "cancelled") {
+          pendingSyncTaskId.value = null;
+          return;
+        }
+      }
       if (dialogOpen.value) return;
       const mine = Object.values(versionStates.value).find(
         (s) => s.task?.status === "waiting_confirm",
@@ -1659,16 +1746,25 @@ onUnmounted(() => {
                   >
                     取消
                   </button>
-                  <!-- v0.7.0：本机 SSD 没有缓存池副本，不展示「移出缓存」 -->
-                  <button
-                    v-if="currentCached && !currentTask && !isSsdRepo"
-                    type="button"
-                    title="检测变更组并回写后移除缓存"
-                    :disabled="currentPlay.busy"
-                    @click="removeCacheOf(currentVersion)"
-                  >
-                    移出缓存
-                  </button>
+                  <!-- v0.7.0：本机 SSD 没有缓存池副本，不展示「回写」「移出」 -->
+                  <template v-if="currentCached && !currentTask && !isSsdRepo">
+                    <button
+                      type="button"
+                      title="只将变更的文件存入到HDD仓库中"
+                      :disabled="currentPlay.busy || busyVersion === currentVersion.id"
+                      @click="syncWritebackOf(currentVersion)"
+                    >
+                      回写
+                    </button>
+                    <button
+                      type="button"
+                      title="将游戏从缓存池中移除"
+                      :disabled="currentPlay.busy || busyVersion === currentVersion.id"
+                      @click="removeCacheOf(currentVersion)"
+                    >
+                      移出
+                    </button>
+                  </template>
                   <!-- v0.8.0：SSD 仓库档案 → HDD 整游戏入库 -->
                   <button
                     v-if="isSsdRepo"
@@ -1677,7 +1773,7 @@ onUnmounted(() => {
                     :disabled="Boolean(archiveBlockReason)"
                     @click="archiveOpen = true"
                   >
-                    移入 HDD 仓库
+                    移入仓库
                   </button>
                   <span v-if="isSsdRepo && archiveBlockReason" class="archive-btn-reason">
                     {{ archiveBlockReason }}
@@ -1770,17 +1866,28 @@ onUnmounted(() => {
                   </template>
 
                   <template v-else>
-                    <div class="launch-info-row">
-                      <span class="launch-field-label">启动项</span>
-                      <span
-                        v-if="launchExe && !launchExeInvalid"
-                        class="launch-exe-chip mono"
-                        :title="launchExe"
+                    <div class="launch-info-row is-between">
+                      <div class="launch-mode-inline">
+                        <span class="launch-field-label">启动项</span>
+                        <span
+                          v-if="launchExe && !launchExeInvalid"
+                          class="launch-exe-chip mono"
+                          :title="launchExe"
+                        >
+                          {{ launchExe }}
+                        </span>
+                        <span v-else-if="launchExeInvalid" class="warn-text">启动项已失效</span>
+                        <span v-else class="warn-text">未配置启动项</span>
+                      </div>
+                      <button
+                        type="button"
+                        class="xs"
+                        :disabled="!canEditLaunchExe"
+                        :title="editLaunchExeTitle"
+                        @click="openLaunchConfigModal"
                       >
-                        {{ launchExe }}
-                      </span>
-                      <span v-else-if="launchExeInvalid" class="warn-text">启动项已失效</span>
-                      <span v-else class="warn-text">未配置启动项</span>
+                        调整
+                      </button>
                     </div>
 
                     <div class="launch-info-row is-between">

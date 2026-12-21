@@ -235,7 +235,8 @@ export const api = {
     invoke<number>("retry_archive_failed_files", { taskId }),
 
   // ---- 变更组 / 回写（v2.1）----
-  startWriteback: (versionId: number) => invoke<number>("start_writeback", { versionId }),
+  startWriteback: (versionId: number, keepCache = false) =>
+    invoke<number>("start_writeback", { versionId, keepCache }),
   getWritebackPlan: (taskId: number) =>
     invoke<WritebackCandidates>("get_writeback_plan", { taskId }),
   /** v0.9.0：移出缓存前预检存档变更（纯读，不建任务） */
