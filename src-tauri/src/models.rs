@@ -180,6 +180,8 @@ pub struct VersionEntry {
     pub archive_groups: Vec<ArchiveGroup>,
     /// v2.1：锚点一致，本次跳过客观字段重扫（入库时只刷 status / updated_at）
     pub skipped: bool,
+    /// 目录内 `.SakuAnchor.json` 的 `version_uuid`（若存在且非空），用于重扫时识别同游戏内版本目录改名
+    pub anchor_version_uuid: Option<String>,
 }
 
 /// 扫描判定出的一个游戏档案（= 游戏标识层，一层一条）

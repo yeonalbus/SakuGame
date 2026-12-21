@@ -52,6 +52,12 @@ pub fn run() {
             if let Err(e) = cache::reconcile(&db) {
                 logger::warn("startup", &format!("cache::reconcile 失败：{e}"));
             }
+            // 清理在库游戏下无用户数据的历史残留 missing 版本，并重算档案大小
+            match store::cleanup_orphan_missing_versions(&db) {
+                Ok(n) if n > 0 => logger::info("startup", &format!("已清理 {n} 条无用户数据的历史缺失版本")),
+                Ok(_) => {}
+                Err(e) => logger::warn("startup", &format!("cleanup_orphan_missing_versions 失败：{e}")),
+            }
             // v2.1：先恢复回写包（writeback 的 running 收尾为 error），再走 v2 的 running → paused
             if let Ok(pool) = cache::pool_root(&db) {
                 if let Err(e) = alter::recover_on_startup(&db, &pool) {

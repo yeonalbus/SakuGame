@@ -415,6 +415,9 @@ fn classify_game(
     // ---- 紧凑型：游戏标识层自身直接含 exe / 压缩包 → 截断，1 个版本 ----
     if !split.version_exes.is_empty() || !split.archives.is_empty() {
         let size = dir_size_total(&entries);
+        let anchor_version_uuid = crate::anchor::read_anchor(&crate::anchor::anchor_path(dir))
+            .map(|a| a.version_uuid.trim().to_string())
+            .filter(|s| !s.is_empty());
         let version = VersionEntry {
             relative_path: rel.to_string(),
             version_label: display_name.clone(),
@@ -428,6 +431,7 @@ fn classify_game(
             executables: split.launch_items,
             archive_groups: build_archive_groups(config, &split.archives),
             skipped: false,
+            anchor_version_uuid,
         };
 
         // 截断可见性：子目录里还藏着 exe / 压缩包 → 计一条 warning（判定结果不变）
@@ -457,10 +461,12 @@ fn classify_game(
         e.is_dir && !e.reparse && !is_archive_staging_dir(&e.name)
     }) {
         let sub_rel = format!("{}/{}", rel, sub.name);
+        let anchor_uuid = crate::anchor::read_anchor(&crate::anchor::anchor_path(&sub.path))
+            .map(|a| a.version_uuid.trim().to_string())
+            .filter(|s| !s.is_empty());
         // v2.1 增量跳过：DB 已有该版本，且锚点 version_uuid 一致 → 只占位，不重扫客观字段
         if let Some(uuid) = config.known_anchors.get(&sub_rel) {
-            let anchor = crate::anchor::read_anchor(&crate::anchor::anchor_path(&sub.path));
-            if anchor.map(|a| &a.version_uuid == uuid).unwrap_or(false) {
+            if anchor_uuid.as_deref() == Some(uuid.as_str()) {
                 versions.push(VersionEntry {
                     relative_path: sub_rel,
                     version_label: sub.name.clone(),
@@ -469,6 +475,7 @@ fn classify_game(
                     executables: Vec::new(),
                     archive_groups: Vec::new(),
                     skipped: true,
+                    anchor_version_uuid: anchor_uuid,
                 });
                 continue;
             }
@@ -499,6 +506,7 @@ fn classify_game(
             executables: split.launch_items,
             archive_groups: build_archive_groups(config, &split.archives),
             skipped: false,
+            anchor_version_uuid: anchor_uuid,
         });
     }
 

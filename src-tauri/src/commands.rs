@@ -4916,24 +4916,24 @@ fn get_game_direct_links_impl(
     };
 
     let pool_root = cache::pool_root(db).ok();
-    let ver_rows: Vec<(i64, String, String, String, Option<String>)> = db.with(|conn| {
+    let ver_rows: Vec<(i64, String, String, Option<String>)> = db.with(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT gv.id, gv.display_name, gv.relative_path, gv.status, ce.dest_rel
+            "SELECT gv.id, gv.display_name, gv.relative_path, ce.dest_rel
              FROM game_versions gv
              LEFT JOIN cache_entries ce ON ce.version_id = gv.id AND ce.status = 'ok'
-             WHERE gv.game_id = ?1
+             WHERE gv.game_id = ?1 AND gv.status = 'ok'
              ORDER BY gv.created_at ASC, gv.id ASC",
         )?;
         let rows = stmt.query_map(params![game_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?;
         Ok(rows.filter_map(|r| r.ok()).collect())
     })?;
 
     let versions = ver_rows
         .into_iter()
-        .map(|(vid, display_name, vrel, status, dest_rel)| {
-            let repo_path = if repo_online && status != "missing" {
+        .map(|(vid, display_name, vrel, dest_rel)| {
+            let repo_path = if repo_online {
                 resolved_root.as_deref().and_then(|r| {
                     let p = join_rel(Path::new(r), &vrel);
                     if scanner::extend_path(&p).exists() {
@@ -9448,6 +9448,11 @@ mod tests {
             c.execute(
                 "INSERT INTO game_versions(id,game_id,relative_path,version_label,display_name,game_type,size_bytes,source,status,created_at,updated_at)
                  VALUES(1,1,'G01/Ver1','Ver1','Ver1','folder',0,'scan','ok','x','x')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO game_versions(id,game_id,relative_path,version_label,display_name,game_type,size_bytes,source,status,created_at,updated_at)
+                 VALUES(2,1,'G01/VerOld','VerOld','VerOld','folder',0,'scan','missing','x','x')",
                 [],
             )?;
             metadata::save_game_metadata_row(

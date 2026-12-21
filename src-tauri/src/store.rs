@@ -57,7 +57,7 @@ pub fn apply_report(
         let mut out = ApplyOutcome::default();
 
         let mut seen_games: HashSet<String> = HashSet::new();
-        let mut seen_versions: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut seen_versions: HashMap<i64, HashSet<String>> = HashMap::new();
 
         for g in games {
             if blocked.is_game(&g.relative_path) {
@@ -71,33 +71,31 @@ pub fn apply_report(
                 out.updated += 1;
             }
 
-            let mut seen: HashSet<String> = HashSet::new();
+            let seen: HashSet<String> = g
+                .versions
+                .iter()
+                .filter(|v| !blocked.is_version(&v.relative_path))
+                .map(|v| v.relative_path.clone())
+                .collect();
+            let mut claimed_ids: HashSet<i64> = HashSet::new();
             for v in &g.versions {
                 if blocked.is_version(&v.relative_path) {
                     continue;
                 }
-                seen.insert(v.relative_path.clone());
-                upsert_version(&tx, game_id, v, &now)?;
+                upsert_version(&tx, game_id, v, &seen, &mut claimed_ids, &now)?;
             }
             // v2.1：增量跳过的版本 size 保持 DB 原值 → 档案大小必须由版本汇总，不能用 entry.size_bytes
-            refresh_game_size(&tx, game_id, &now)?;
-            seen_versions.insert(g.relative_path.clone(), seen);
+            if !mark_missing {
+                refresh_game_size(&tx, game_id, &now)?;
+            }
+            seen_versions.insert(game_id, seen);
         }
 
         if mark_missing {
             out.missing += mark_missing_games(&tx, repository_id, &seen_games, &blocked, &now)?;
-            for (game_rel, seen) in &seen_versions {
-                let game_id: Option<i64> = tx
-                    .query_row(
-                        "SELECT id FROM games WHERE repository_id=?1 AND relative_path=?2",
-                        params![repository_id, game_rel],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if let Some(gid) = game_id {
-                    out.missing +=
-                        mark_missing_versions(&tx, gid, seen, &blocked, &now)?;
-                }
+            for (gid, seen) in &seen_versions {
+                out.missing += mark_missing_versions(&tx, *gid, seen, &blocked, &now)?;
+                refresh_game_size(&tx, *gid, &now)?;
             }
         }
 
@@ -139,16 +137,21 @@ pub fn apply_single(db: &Db, game_id: i64, entry: &GameEntry) -> AppResult<Apply
             out.updated += 1;
         }
 
-        let mut seen: HashSet<String> = HashSet::new();
+        let seen: HashSet<String> = entry
+            .versions
+            .iter()
+            .filter(|v| !blocked.is_version(&v.relative_path))
+            .map(|v| v.relative_path.clone())
+            .collect();
+        let mut claimed_ids: HashSet<i64> = HashSet::new();
         for v in &entry.versions {
             if blocked.is_version(&v.relative_path) {
                 continue;
             }
-            seen.insert(v.relative_path.clone());
-            upsert_version(&tx, gid, v, &now)?;
+            upsert_version(&tx, gid, v, &seen, &mut claimed_ids, &now)?;
         }
-        refresh_game_size(&tx, gid, &now)?;
         out.missing += mark_missing_versions(&tx, gid, &seen, &blocked, &now)?;
+        refresh_game_size(&tx, gid, &now)?;
 
         repair_selected_versions(&tx)?;
         tx.commit()?;
@@ -229,26 +232,96 @@ fn upsert_version(
     tx: &Transaction<'_>,
     game_id: i64,
     v: &VersionEntry,
+    seen_paths: &HashSet<String>,
+    claimed_ids: &mut HashSet<i64>,
     now: &str,
 ) -> AppResult<i64> {
-    let existing: Option<i64> = tx
+    let exact: Option<(i64, String, String, String)> = tx
         .query_row(
-            "SELECT id FROM game_versions WHERE game_id=?1 AND relative_path=?2",
+            "SELECT id, relative_path, version_label, display_name FROM game_versions
+             WHERE game_id=?1 AND relative_path=?2",
             params![game_id, v.relative_path],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
 
-    let version_id = match existing {
-        Some(id) if v.skipped => {
+    // 同游戏内版本目录改名/移动：按目录内 .SakuAnchor.json 的 version_uuid 匹配已有记录，
+    // 仅当原路径不在本次扫描结果中且尚未被认领时才复用，避免复制目录抢占原版本。
+    let matched: Option<(i64, Option<(String, String, String)>)> = match exact {
+        Some((id, _, _, _)) => Some((id, None)),
+        None => match v
+            .anchor_version_uuid
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(uuid) => {
+                let cand: Option<(i64, String, String, String)> = tx
+                    .query_row(
+                        "SELECT id, relative_path, version_label, display_name FROM game_versions
+                         WHERE game_id=?1 AND version_uuid=?2",
+                        params![game_id, uuid],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()?;
+                match cand {
+                    Some((cid, old_rel, old_label, old_display))
+                        if !claimed_ids.contains(&cid) && !seen_paths.contains(&old_rel) =>
+                    {
+                        Some((cid, Some((old_rel, old_label, old_display))))
+                    }
+                    _ => None,
+                }
+            }
+            None => None,
+        },
+    };
+
+    let version_id = match matched {
+        Some((id, Some((old_rel, old_label, old_display)))) => {
+            let next_display = if old_display == old_label {
+                v.version_label.clone()
+            } else {
+                old_display
+            };
+            if v.skipped {
+                tx.execute(
+                    "UPDATE game_versions SET relative_path=?1, version_label=?2, display_name=?3,
+                        status='ok', updated_at=?4 WHERE id=?5",
+                    params![v.relative_path, v.version_label, next_display, now, id],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE game_versions SET relative_path=?1, version_label=?2, display_name=?3,
+                        game_type=?4, size_bytes=?5, status='ok', updated_at=?6 WHERE id=?7",
+                    params![
+                        v.relative_path,
+                        v.version_label,
+                        next_display,
+                        v.game_type.as_str(),
+                        v.size_bytes as i64,
+                        now,
+                        id
+                    ],
+                )?;
+            }
+            rewrite_executables_prefix(tx, id, &old_rel, &v.relative_path)?;
+            claimed_ids.insert(id);
+            if v.skipped {
+                return Ok(id);
+            }
+            id
+        }
+        Some((id, None)) if v.skipped => {
             // v2.1 增量跳过：锚点一致，只把状态拉回 ok；客观字段与 exe 候选一律不动
             tx.execute(
                 "UPDATE game_versions SET status='ok', updated_at=?1 WHERE id=?2",
                 params![now, id],
             )?;
+            claimed_ids.insert(id);
             return Ok(id);
         }
-        Some(id) => {
+        Some((id, None)) => {
             // version_label 跟随目录原名刷新；display_name / note / source 不动
             tx.execute(
                 "UPDATE game_versions SET version_label=?1, game_type=?2, size_bytes=?3,
@@ -261,6 +334,7 @@ fn upsert_version(
                     id
                 ],
             )?;
+            claimed_ids.insert(id);
             id
         }
         None => {
@@ -279,7 +353,9 @@ fn upsert_version(
                     uuid::Uuid::new_v4().to_string()
                 ],
             )?;
-            tx.last_insert_rowid()
+            let new_id = tx.last_insert_rowid();
+            claimed_ids.insert(new_id);
+            new_id
         }
     };
 
@@ -288,11 +364,44 @@ fn upsert_version(
     Ok(version_id)
 }
 
-/// 档案大小 = 各版本 size 之和（v2.1：增量跳过的版本 size 保持 DB 原值，故不能直接用扫描结果）
+/// 版本目录改名后，同步重写其下启动项路径前缀，避免已选启动项 / 手动启动项失效。
+fn rewrite_executables_prefix(
+    tx: &Transaction<'_>,
+    version_id: i64,
+    old_rel: &str,
+    new_rel: &str,
+) -> AppResult<()> {
+    if old_rel == new_rel {
+        return Ok(());
+    }
+    let old_prefix = format!("{old_rel}/");
+    let new_prefix = format!("{new_rel}/");
+    let mut stmt = tx.prepare(
+        "SELECT id, relative_path FROM game_version_executables WHERE version_id=?1",
+    )?;
+    let rows: Vec<(i64, String)> = stmt
+        .query_map(params![version_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .filter_map(|r| r.ok())
+        .collect();
+    drop(stmt);
+
+    for (eid, epath) in rows {
+        if let Some(rest) = epath.strip_prefix(&old_prefix) {
+            let next_path = format!("{new_prefix}{rest}");
+            tx.execute(
+                "UPDATE OR IGNORE game_version_executables SET relative_path=?1 WHERE id=?2",
+                params![next_path, eid],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// 档案大小 = 各在库版本 size 之和（过滤 missing；增量跳过的版本保持 DB 原值，故不能直接用 entry.size_bytes）
 fn refresh_game_size(tx: &Transaction<'_>, game_id: i64, now: &str) -> AppResult<()> {
     tx.execute(
         "UPDATE games SET
-            size_bytes = (SELECT COALESCE(SUM(size_bytes),0) FROM game_versions WHERE game_id=?1),
+            size_bytes = (SELECT COALESCE(SUM(size_bytes),0) FROM game_versions WHERE game_id=?1 AND status='ok'),
             updated_at = ?2
          WHERE id=?1",
         params![game_id, now],
@@ -430,6 +539,70 @@ fn mark_missing_games(
     Ok(n)
 }
 
+/// 判断版本是否无任何用户数据/关联状态，可安全物理删除（避免无效 `missing` 记录无限累积）。
+fn version_is_cleanable(tx: &Transaction<'_>, version_id: i64) -> AppResult<bool> {
+    let basic_clean: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM game_versions WHERE id=?1
+               AND source != 'manual'
+               AND display_name = version_label
+               AND COALESCE(TRIM(note), '') = ''
+               AND COALESCE(TRIM(user_path), '') = ''
+               AND play_count = 0
+               AND play_duration_secs = 0
+               AND COALESCE(TRIM(languages_json), '') IN ('', '[]')
+               AND launch_mode = 'direct'
+               AND COALESCE(TRIM(launcher_ids_json), '') IN ('', '[]')
+               AND COALESCE(TRIM(steam_appid), '') = ''",
+            params![version_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if basic_clean.is_none() {
+        return Ok(false);
+    }
+    let has_user_exe: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM game_version_executables
+         WHERE version_id=?1 AND (source='manual' OR is_selected=1)",
+        params![version_id],
+        |r| r.get(0),
+    )?;
+    if has_user_exe > 0 {
+        return Ok(false);
+    }
+    let has_cache: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM cache_entries WHERE version_id=?1",
+        params![version_id],
+        |r| r.get(0),
+    )?;
+    if has_cache > 0 {
+        return Ok(false);
+    }
+    let has_alter: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM alter_files WHERE version_id=?1",
+        params![version_id],
+        |r| r.get(0),
+    )?;
+    if has_alter > 0 {
+        return Ok(false);
+    }
+    let has_wb: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM writeback_packages WHERE version_id=?1",
+        params![version_id],
+        |r| r.get(0),
+    )?;
+    if has_wb > 0 {
+        return Ok(false);
+    }
+    let has_active_task: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM transfer_tasks
+         WHERE version_id=?1 AND status IN ('queued','running','paused','waiting_confirm')",
+        params![version_id],
+        |r| r.get(0),
+    )?;
+    Ok(has_active_task == 0)
+}
+
 fn mark_missing_versions(
     tx: &Transaction<'_>,
     game_id: i64,
@@ -438,7 +611,8 @@ fn mark_missing_versions(
     now: &str,
 ) -> AppResult<u32> {
     let mut stmt = tx.prepare(
-        "SELECT id, relative_path, source FROM game_versions WHERE game_id=?1 AND status='ok'",
+        "SELECT id, relative_path, status FROM game_versions
+         WHERE game_id=?1 AND source != 'manual'",
     )?;
     let rows: Vec<(i64, String, String)> = stmt
         .query_map(params![game_id], |r| {
@@ -449,29 +623,68 @@ fn mark_missing_versions(
     drop(stmt);
 
     let mut n = 0u32;
-    for (id, rel, source) in rows {
-        // 手动版本永不删除、不参与 missing
-        if source == "manual" {
-            continue;
-        }
+    for (id, rel, status) in rows {
         if blocked.is_version(&rel) || seen.contains(&rel) {
             continue;
         }
-        tx.execute(
-            "UPDATE game_versions SET status='missing', updated_at=?1 WHERE id=?2",
-            params![now, id],
-        )?;
-        n += 1;
+        if version_is_cleanable(tx, id)? {
+            tx.execute("DELETE FROM game_versions WHERE id=?1", params![id])?;
+        } else if status == "ok" {
+            tx.execute(
+                "UPDATE game_versions SET status='missing', updated_at=?1 WHERE id=?2",
+                params![now, id],
+            )?;
+        }
+        if status == "ok" {
+            n += 1;
+        }
     }
     Ok(n)
 }
 
-/// 选中版本悬空修复：指向的版本已不存在则置 NULL（§7.3）
+/// 启动清理：清除在库游戏（`games.status='ok'`）下无任何用户数据的历史残留 `missing` 版本，
+/// 并重算受影响游戏的 `size_bytes`。整个游戏本身已 `missing` 的档案不在此处清理。
+pub fn cleanup_orphan_missing_versions(db: &Db) -> AppResult<u32> {
+    db.with_mut(|conn| {
+        let tx = conn.transaction()?;
+        let now = Db::now();
+        let mut stmt = tx.prepare(
+            "SELECT gv.id, gv.game_id FROM game_versions gv
+             JOIN games g ON g.id = gv.game_id
+             WHERE g.status = 'ok' AND gv.status = 'missing'",
+        )?;
+        let rows: Vec<(i64, i64)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(stmt);
+
+        let mut deleted = 0u32;
+        let mut affected_games: HashSet<i64> = HashSet::new();
+        for (vid, gid) in rows {
+            affected_games.insert(gid);
+            if version_is_cleanable(&tx, vid)? {
+                tx.execute("DELETE FROM game_versions WHERE id=?1", params![vid])?;
+                deleted += 1;
+            }
+        }
+        for gid in affected_games {
+            refresh_game_size(&tx, gid, &now)?;
+        }
+        repair_selected_versions(&tx)?;
+        tx.commit()?;
+        Ok(deleted)
+    })
+}
+
+/// 选中版本悬空修复：指向的版本已不存在或已缺失则置 NULL（§7.3）
 fn repair_selected_versions(tx: &Transaction<'_>) -> AppResult<()> {
     tx.execute(
         "UPDATE games SET selected_version_id=NULL
          WHERE selected_version_id IS NOT NULL
-           AND selected_version_id NOT IN (SELECT id FROM game_versions WHERE game_id=games.id)",
+           AND selected_version_id NOT IN (
+               SELECT id FROM game_versions WHERE game_id=games.id AND status='ok'
+           )",
         [],
     )?;
     Ok(())
@@ -528,6 +741,7 @@ mod tests {
                 }],
                 archive_groups: Vec::new(),
                 skipped: false,
+                anchor_version_uuid: None,
             }],
         }
     }
@@ -552,6 +766,7 @@ mod tests {
                     }],
                     archive_groups: Vec::new(),
                     skipped: false,
+                    anchor_version_uuid: None,
                 })
                 .collect(),
         }
@@ -578,6 +793,7 @@ mod tests {
                     }],
                 }],
                 skipped: false,
+                anchor_version_uuid: None,
             }],
         }
     }
@@ -672,7 +888,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// T-1.1-12：本次未扫到的游戏与版本 → missing，不删除
+    /// T-1.1-12：本次未扫到的游戏标 missing；版本级无用户数据时直接清理且不计入体积，有用户数据时保留 missing
     #[test]
     fn missing_marked_not_deleted() {
         let (db, dir) = temp_db("missing");
@@ -682,20 +898,30 @@ mod tests {
             &db,
             repo,
             &[
-                standard_game("B", &["Ver1.0", "Ver2.0"]),
+                standard_game("B", &["Ver1.0", "Ver2.0", "Ver3.0"]),
                 compact_game("C", "game.exe"),
             ],
             true,
         )
         .unwrap();
         assert_eq!(count(&db, "SELECT COUNT(*) FROM games"), 2);
-        assert_eq!(count(&db, "SELECT COUNT(*) FROM game_versions"), 3);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM game_versions"), 4);
+
+        // 给 Ver2.0 注入用户数据（游玩次数），Ver3.0 保持无用户数据
+        db.with(|c| {
+            c.execute(
+                "UPDATE game_versions SET play_count=2 WHERE version_label='Ver2.0'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
 
         // 只扫到 B 的 Ver1.0
         let out = apply_report(&db, repo, &[standard_game("B", &["Ver1.0"])], true).unwrap();
-        assert_eq!(out.missing, 2, "C 游戏 1 条 + Ver2.0 版本 1 条");
+        assert_eq!(out.missing, 3, "C 游戏 1 条 + B 的 Ver2.0/Ver3.0 共 2 条");
 
-        assert_eq!(count(&db, "SELECT COUNT(*) FROM games"), 2, "不得删除");
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM games"), 2, "游戏不得删除");
         let ver2_status: String = db
             .with(|c| {
                 Ok(c.query_row(
@@ -705,7 +931,16 @@ mod tests {
                 )?)
             })
             .unwrap();
-        assert_eq!(ver2_status, "missing");
+        assert_eq!(ver2_status, "missing", "带用户数据的缺失版本应保留 missing");
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM game_versions WHERE version_label='Ver3.0'"),
+            0,
+            "无用户数据的缺失版本应自动物理删除"
+        );
+        let b_size: i64 = db
+            .with(|c| Ok(c.query_row("SELECT size_bytes FROM games WHERE relative_path='B'", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(b_size, 100, "档案总大小只统计 status='ok' 的版本");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1067,6 +1302,247 @@ mod tests {
             .unwrap();
         assert_eq!(status, "ok");
         assert_eq!(resolved, 0, "目录恢复后应自动清除已找回标记");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 同游戏内版本目录改名：按 anchor_version_uuid 复用原记录并重写启动项前缀，不新增行、不产生 missing
+    #[test]
+    fn renamed_version_reuses_row_by_anchor_uuid() {
+        let (db, dir) = temp_db("rename_anchor");
+        let repo = seed_repo(&db);
+
+        apply_report(&db, repo, &[standard_game("G", &["Ver1.0", "Ver1.1"])], true).unwrap();
+
+        let (v1_id, v1_uuid, v2_id, v2_uuid): (i64, String, i64, String) = db
+            .with(|c| {
+                let (id1, u1): (i64, String) = c.query_row(
+                    "SELECT id, version_uuid FROM game_versions WHERE relative_path='G/Ver1.0'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let (id2, u2): (i64, String) = c.query_row(
+                    "SELECT id, version_uuid FROM game_versions WHERE relative_path='G/Ver1.1'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                c.execute(
+                    "UPDATE game_versions SET play_count=5, note='进度笔记', display_name='自定义名' WHERE id=?1",
+                    params![id1],
+                )?;
+                c.execute(
+                    "UPDATE game_version_executables SET is_selected=1 WHERE version_id=?1",
+                    params![id1],
+                )?;
+                Ok((id1, u1, id2, u2))
+            })
+            .unwrap();
+
+        let renamed = GameEntry {
+            relative_path: "G".to_string(),
+            layout: GameLayout::Standard,
+            display_name: "G".to_string(),
+            size_bytes: 200,
+            versions: vec![
+                VersionEntry {
+                    relative_path: "G/Ver1.0_Renamed".to_string(),
+                    version_label: "Ver1.0_Renamed".to_string(),
+                    game_type: GameType::Folder,
+                    size_bytes: 120,
+                    executables: vec![ExeCandidate {
+                        relative_path: "G/Ver1.0_Renamed/game.exe".to_string(),
+                        file_name: "game.exe".to_string(),
+                        size_bytes: 120,
+                    }],
+                    archive_groups: Vec::new(),
+                    skipped: false,
+                    anchor_version_uuid: Some(v1_uuid),
+                },
+                VersionEntry {
+                    relative_path: "G/Ver1.1_New".to_string(),
+                    version_label: "Ver1.1_New".to_string(),
+                    game_type: GameType::Folder,
+                    size_bytes: 150,
+                    executables: vec![ExeCandidate {
+                        relative_path: "G/Ver1.1_New/game.exe".to_string(),
+                        file_name: "game.exe".to_string(),
+                        size_bytes: 150,
+                    }],
+                    archive_groups: Vec::new(),
+                    skipped: false,
+                    anchor_version_uuid: Some(v2_uuid),
+                },
+            ],
+        };
+
+        let out = apply_report(&db, repo, &[renamed], true).unwrap();
+        assert_eq!(out.missing, 0, "改名不应产生 missing");
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM game_versions"), 2, "不应新增版本行");
+
+        db.with(|c| -> AppResult<()> {
+            let (rel1, lbl1, disp1, pc1, note1): (String, String, String, i64, String) = c.query_row(
+                "SELECT relative_path, version_label, display_name, play_count, note FROM game_versions WHERE id=?1",
+                params![v1_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+            assert_eq!(rel1, "G/Ver1.0_Renamed");
+            assert_eq!(lbl1, "Ver1.0_Renamed");
+            assert_eq!(disp1, "自定义名", "用户自定义 display_name 应保留");
+            assert_eq!(pc1, 5);
+            assert_eq!(note1, "进度笔记");
+
+            let (exe_rel, selected, invalid): (String, i64, i64) = c.query_row(
+                "SELECT relative_path, is_selected, invalid FROM game_version_executables WHERE version_id=?1",
+                params![v1_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(exe_rel, "G/Ver1.0_Renamed/game.exe");
+            assert_eq!(selected, 1, "已选启动项应保留");
+            assert_eq!(invalid, 0, "启动项不应误标 invalid");
+
+            let (rel2, disp2): (String, String) = c.query_row(
+                "SELECT relative_path, display_name FROM game_versions WHERE id=?1",
+                params![v2_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(rel2, "G/Ver1.1_New");
+            assert_eq!(disp2, "Ver1.1_New", "未自定义显示名应跟随新目录名更新");
+
+            let total_size: i64 = c.query_row(
+                "SELECT size_bytes FROM games WHERE relative_path='G'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(total_size, 270);
+            Ok(())
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 复制版本目录导致两个目录携带相同 anchor_version_uuid 时，不得抢占仍存在的原目录记录
+    #[test]
+    fn duplicate_anchor_uuid_does_not_steal_existing_version() {
+        let (db, dir) = temp_db("dup_anchor");
+        let repo = seed_repo(&db);
+
+        apply_report(&db, repo, &[standard_game("G", &["Ver1.0"])], true).unwrap();
+        let orig_uuid: String = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT version_uuid FROM game_versions WHERE relative_path='G/Ver1.0'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+
+        let duplicated = GameEntry {
+            relative_path: "G".to_string(),
+            layout: GameLayout::Standard,
+            display_name: "G".to_string(),
+            size_bytes: 200,
+            versions: vec![
+                VersionEntry {
+                    relative_path: "G/Ver1.0_Copy".to_string(),
+                    version_label: "Ver1.0_Copy".to_string(),
+                    game_type: GameType::Folder,
+                    size_bytes: 100,
+                    executables: Vec::new(),
+                    archive_groups: Vec::new(),
+                    skipped: false,
+                    anchor_version_uuid: Some(orig_uuid.clone()),
+                },
+                VersionEntry {
+                    relative_path: "G/Ver1.0".to_string(),
+                    version_label: "Ver1.0".to_string(),
+                    game_type: GameType::Folder,
+                    size_bytes: 100,
+                    executables: Vec::new(),
+                    archive_groups: Vec::new(),
+                    skipped: false,
+                    anchor_version_uuid: Some(orig_uuid),
+                },
+            ],
+        };
+
+        apply_report(&db, repo, &[duplicated], true).unwrap();
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM game_versions"), 2);
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM game_versions WHERE relative_path='G/Ver1.0' AND status='ok'"),
+            1
+        );
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM game_versions WHERE relative_path='G/Ver1.0_Copy' AND status='ok'"),
+            1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 启动清理：仅删除在库游戏下无用户数据的历史 missing 版本并重算 size_bytes，保留带用户数据或整游戏 missing 的版本
+    #[test]
+    fn cleanup_orphan_missing_versions_prunes_clean_only_and_fixes_size() {
+        let (db, dir) = temp_db("cleanup_orphan");
+        let repo = seed_repo(&db);
+
+        apply_report(
+            &db,
+            repo,
+            &[
+                standard_game("G_OK", &["V_ok", "V_clean_missing", "V_dirty_missing"]),
+                standard_game("G_MISS", &["V_game_missing"]),
+            ],
+            true,
+        )
+        .unwrap();
+
+        db.with(|c| -> AppResult<()> {
+            c.execute(
+                "UPDATE game_versions SET status='missing' WHERE relative_path IN ('G_OK/V_clean_missing', 'G_OK/V_dirty_missing')",
+                [],
+            )?;
+            c.execute(
+                "UPDATE game_versions SET play_count=3 WHERE relative_path='G_OK/V_dirty_missing'",
+                [],
+            )?;
+            c.execute(
+                "UPDATE games SET status='missing' WHERE relative_path='G_MISS'",
+                [],
+            )?;
+            c.execute(
+                "UPDATE game_versions SET status='missing' WHERE relative_path='G_MISS/V_game_missing'",
+                [],
+            )?;
+            // 模拟历史错误累加后的虚高大小（300 = 100*3）
+            c.execute(
+                "UPDATE games SET size_bytes=300 WHERE relative_path='G_OK'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let deleted = cleanup_orphan_missing_versions(&db).unwrap();
+        assert_eq!(deleted, 1, "只应清理 G_OK/V_clean_missing");
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM game_versions WHERE relative_path='G_OK/V_clean_missing'"),
+            0
+        );
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM game_versions WHERE relative_path='G_OK/V_dirty_missing'"),
+            1,
+            "带游玩次数的 missing 版本必须保留"
+        );
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM game_versions WHERE relative_path='G_MISS/V_game_missing'"),
+            1,
+            "整游戏 missing 下的版本不由启动清理删除"
+        );
+
+        let fixed_size: i64 = db
+            .with(|c| Ok(c.query_row("SELECT size_bytes FROM games WHERE relative_path='G_OK'", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(fixed_size, 100, "G_OK 的 size_bytes 应重算为在库版本之和");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
