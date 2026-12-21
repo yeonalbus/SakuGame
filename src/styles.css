@@ -11289,14 +11289,26 @@ button.gdet-tag-pill:hover {
 }
 
 .home-ctx-ic {
-  width: 15px;
-  text-align: center;
-  font-size: 12px;
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   opacity: 0.9;
 }
 
+.home-ctx-ic svg,
+.home-ctx-arrow svg,
+.home-ctx-check svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
 .home-ctx-arrow {
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
   color: var(--text-faint);
 }
 

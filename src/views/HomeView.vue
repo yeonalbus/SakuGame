@@ -627,7 +627,14 @@ onUnmounted(() => {
         :disabled="!ctxCanLaunch"
         @click="ctxLaunchGame"
       >
-        <span class="home-ctx-left"><span class="home-ctx-ic">▶</span>启动游戏</span>
+        <span class="home-ctx-left">
+          <span class="home-ctx-ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="6 4 20 12 6 20 6 4" />
+            </svg>
+          </span>
+          启动游戏
+        </span>
       </button>
       <button
         v-else
@@ -636,10 +643,29 @@ onUnmounted(() => {
         :disabled="ctxGame.status === 'missing'"
         @click="ctxPullToCache"
       >
-        <span class="home-ctx-left"><span class="home-ctx-ic">⬇</span>搬运到缓存</span>
+        <span class="home-ctx-left">
+          <span class="home-ctx-ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+          </span>
+          搬运到缓存
+        </span>
       </button>
       <button type="button" class="home-ctx-item" @click="ctxOpenDetail">
-        <span class="home-ctx-left"><span class="home-ctx-ic">📄</span>查看详情</span>
+        <span class="home-ctx-left">
+          <span class="home-ctx-ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <polyline points="14 2 14 8 20 8" />
+              <line x1="16" y1="13" x2="8" y2="13" />
+              <line x1="16" y1="17" x2="8" y2="17" />
+            </svg>
+          </span>
+          查看详情
+        </span>
       </button>
 
       <div class="home-ctx-sep" />
@@ -651,8 +677,19 @@ onUnmounted(() => {
         @mouseleave="scheduleCloseSubMenu('col')"
         @click.stop="openSubMenu('col')"
       >
-        <span class="home-ctx-left"><span class="home-ctx-ic">★</span>加入收藏夹</span>
-        <span class="home-ctx-arrow">▸</span>
+        <span class="home-ctx-left">
+          <span class="home-ctx-ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+            </svg>
+          </span>
+          加入收藏夹
+        </span>
+        <span class="home-ctx-arrow">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="9 18 15 12 9 6" />
+          </svg>
+        </span>
         <div class="home-ctx-sub">
           <div v-if="(collections ?? []).length === 0" class="home-ctx-empty">暂无收藏夹</div>
           <button
@@ -663,7 +700,19 @@ onUnmounted(() => {
             @click.stop="ctxToggleCollection(col)"
           >
             <span class="home-ctx-left">
-              <span class="home-ctx-check">{{ col.game_ids.includes(ctxGame.id) ? "✓" : "" }}</span>
+              <span class="home-ctx-check">
+                <svg
+                  v-if="col.game_ids.includes(ctxGame.id)"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
+              </span>
               <span>{{ col.name }}</span>
             </span>
           </button>
@@ -677,8 +726,19 @@ onUnmounted(() => {
         @mouseleave="scheduleCloseSubMenu('dir')"
         @click.stop="openSubMenu('dir')"
       >
-        <span class="home-ctx-left"><span class="home-ctx-ic">📁</span>打开目录</span>
-        <span class="home-ctx-arrow">▸</span>
+        <span class="home-ctx-left">
+          <span class="home-ctx-ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+            </svg>
+          </span>
+          打开目录
+        </span>
+        <span class="home-ctx-arrow">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="9 18 15 12 9 6" />
+          </svg>
+        </span>
         <div class="home-ctx-sub">
           <button
             v-if="ctxVersionLink?.cache_path"
@@ -724,7 +784,16 @@ onUnmounted(() => {
         :disabled="ctxGame.status === 'missing'"
         @click="ctxDownloadMeta"
       >
-        <span class="home-ctx-left"><span class="home-ctx-ic">⬇</span>下载元数据</span>
+        <span class="home-ctx-left">
+          <span class="home-ctx-ic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3v12" />
+              <polyline points="7 10 12 15 17 10" />
+              <path d="M4 20h16" />
+            </svg>
+          </span>
+          下载元数据
+        </span>
       </button>
 
       <template v-if="ctxIsSsd">
@@ -735,16 +804,44 @@ onUnmounted(() => {
           :disabled="ctxGame.status === 'missing'"
           @click="ctxOpenArchiveToHdd"
         >
-          <span class="home-ctx-left"><span class="home-ctx-ic">⇥</span>移入仓库</span>
+          <span class="home-ctx-left">
+            <span class="home-ctx-ic">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="17 1 21 5 17 9" />
+                <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              </svg>
+            </span>
+            移入仓库
+          </span>
         </button>
       </template>
       <template v-else-if="ctxIsCached">
         <div class="home-ctx-sep" />
         <button type="button" class="home-ctx-item" @click="ctxWriteback(true)">
-          <span class="home-ctx-left"><span class="home-ctx-ic">↑</span>同步存档</span>
+          <span class="home-ctx-left">
+            <span class="home-ctx-ic">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="17 11 12 6 7 11" />
+                <line x1="12" y1="6" x2="12" y2="18" />
+                <path d="M4 20h16" />
+              </svg>
+            </span>
+            同步存档
+          </span>
         </button>
         <button type="button" class="home-ctx-item danger" @click="ctxWriteback(false)">
-          <span class="home-ctx-left"><span class="home-ctx-ic">✕</span>移出缓存</span>
+          <span class="home-ctx-left">
+            <span class="home-ctx-ic">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="3 6 5 6 21 6" />
+                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                <path d="M10 11v6" />
+                <path d="M14 11v6" />
+              </svg>
+            </span>
+            移出缓存
+          </span>
         </button>
       </template>
     </div>
