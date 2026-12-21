@@ -7,6 +7,7 @@ import { api, errorText } from "../api";
 import { askConfirm } from "../confirm";
 import { renderNoteBody } from "../noteMarkdown";
 import MarkdownSubsetCard from "../components/MarkdownSubsetCard.vue";
+import ImportImageUrlDialog from "../components/ImportImageUrlDialog.vue";
 import type { GlobalNotePatch, GlobalNoteRow } from "../types";
 
 const emit = defineEmits<{
@@ -25,6 +26,8 @@ const editOpen = ref(false);
 const editingId = ref<number | null>(null);
 const saving = ref(false);
 const importingImage = ref(false);
+const urlImportOpen = ref(false);
+const urlImportError = ref<string | null>(null);
 const editorViewMode = ref<"write" | "preview">("write");
 const initialSnapshot = ref("");
 const titleInputEl = ref<HTMLInputElement | null>(null);
@@ -220,6 +223,33 @@ async function pickNoteImage() {
     draft.image_path = await api.importGlobalNoteImage(selected);
   } catch (e) {
     emit("toast", errorText(e), true);
+  } finally {
+    importingImage.value = false;
+  }
+}
+
+function openNoteUrlImport() {
+  if (importingImage.value) return;
+  urlImportError.value = null;
+  urlImportOpen.value = true;
+}
+
+function closeNoteUrlImport() {
+  if (importingImage.value) return;
+  urlImportOpen.value = false;
+  urlImportError.value = null;
+}
+
+async function submitNoteUrlImport(url: string) {
+  if (importingImage.value) return;
+  importingImage.value = true;
+  urlImportError.value = null;
+  try {
+    draft.image_path = await api.importGlobalNoteImageFromUrl(url);
+    urlImportOpen.value = false;
+    emit("toast", "配图已导入");
+  } catch (e) {
+    urlImportError.value = errorText(e);
   } finally {
     importingImage.value = false;
   }
@@ -607,19 +637,34 @@ onUnmounted(() => {
                 <div class="note-image-btns">
                   <button
                     type="button"
-                    class="sm"
+                    class="img-icon-btn accent"
+                    data-tip="本地导入"
+                    aria-label="本地导入便签配图"
                     :disabled="importingImage"
                     @click="pickNoteImage"
                   >
-                    {{ importingImage ? "导入中…" : "选择本地图片…" }}
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6"/><path d="m9.5 13.5 2.5-2.5 2.5 2.5"/></svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="img-icon-btn accent"
+                    data-tip="在线图片"
+                    aria-label="在线导入便签配图"
+                    :disabled="importingImage"
+                    @click="openNoteUrlImport"
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
                   </button>
                   <button
                     v-if="draft.image_path"
                     type="button"
-                    class="sm danger"
+                    class="img-icon-btn danger"
+                    data-tip="移除配图"
+                    aria-label="移除配图"
+                    :disabled="importingImage"
                     @click="draft.image_path = null"
                   >
-                    移除配图
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
                   </button>
                 </div>
               </div>
@@ -740,6 +785,15 @@ onUnmounted(() => {
       </button>
       <img :src="lightboxSrc" alt="大图预览" />
     </div>
+
+    <ImportImageUrlDialog
+      :open="urlImportOpen"
+      title="导入在线图片 · 全局便签配图"
+      :busy="importingImage"
+      :error="urlImportError"
+      @close="closeNoteUrlImport"
+      @submit="submitNoteUrlImport"
+    />
   </div>
 </template>
 

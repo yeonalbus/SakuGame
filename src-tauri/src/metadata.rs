@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -27,6 +27,9 @@ use crate::models::{
 use crate::scanner;
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+const ONLINE_IMAGE_TIMEOUT_SECS: u64 = 30;
+const ONLINE_IMAGE_MAX_BYTES: usize = 20 * 1024 * 1024;
+const ONLINE_IMAGE_ACCEPT: &str = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8";
 
 /// 冲突确认等待中的暂存会话
 #[derive(Debug, Clone)]
@@ -1864,11 +1867,265 @@ pub fn import_meta_image(
     };
     fs::create_dir_all(scanner::extend_path(&dir))?;
     let dest = dir.join(name);
-    if dest.exists() {
+    if matches!(kind, MetaImageKind::Cover) && source != dest {
+        remove_game_cover_files(&meta_dir);
+    } else if dest.exists() {
         let _ = fs::remove_file(scanner::extend_path(&dest));
     }
     fs::copy(scanner::extend_path(source), scanner::extend_path(&dest))?;
     Ok(dest.to_string_lossy().to_string())
+}
+
+// ---------------------------------------------------------------------------
+// 在线图片下载、校验与落盘
+// ---------------------------------------------------------------------------
+
+fn remove_game_cover_files(meta_dir: &Path) {
+    for ext in DETAIL_IMAGE_EXTS {
+        let candidate = meta_dir.join(format!("cover.{ext}"));
+        if candidate.is_file() {
+            let _ = fs::remove_file(scanner::extend_path(&candidate));
+        }
+    }
+}
+
+fn validate_online_image_url(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("请输入图片网址".into()));
+    }
+    let rest = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .ok_or_else(|| AppError::InvalidInput("仅支持 http:// 或 https:// 图片网址".into()))?;
+    if rest.is_empty() || rest.starts_with('/') {
+        return Err(AppError::InvalidInput("图片网址缺少主机名".into()));
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| AppError::InvalidInput("图片网址格式无效".into()))?;
+    if parsed.host_str().is_none() {
+        return Err(AppError::InvalidInput("图片网址缺少主机名".into()));
+    }
+    Ok(parsed.to_string())
+}
+
+fn extract_origin_referer(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    let origin = match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}/", parsed.scheme()),
+        None => format!("{}://{host}/", parsed.scheme()),
+    };
+    Some(origin)
+}
+
+fn detect_image_ext_from_magic(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("jpg");
+    }
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("png");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    if bytes.starts_with(b"BM") {
+        return Some("bmp");
+    }
+    None
+}
+
+fn detect_image_ext_from_content_type(ct: &str) -> Option<&'static str> {
+    let mime = ct.split(';').next()?.trim().to_ascii_lowercase();
+    match mime.as_str() {
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/webp" => Some("webp"),
+        "image/gif" => Some("gif"),
+        "image/bmp" | "image/x-ms-bmp" => Some("bmp"),
+        _ => None,
+    }
+}
+
+fn detect_image_ext_from_url(url: &str) -> Option<&'static str> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let seg = parsed.path_segments()?.next_back()?;
+    let ext = Path::new(seg)
+        .extension()
+        .and_then(|e| e.to_str())?
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "jpg" | "jpeg" => Some("jpg"),
+        "png" => Some("png"),
+        "webp" => Some("webp"),
+        "gif" => Some("gif"),
+        "bmp" => Some("bmp"),
+        _ => None,
+    }
+}
+
+fn resolve_downloaded_image_ext(
+    bytes: &[u8],
+    content_type: Option<&str>,
+    url: &str,
+) -> AppResult<&'static str> {
+    if let Some(ext) = detect_image_ext_from_magic(bytes) {
+        return Ok(ext);
+    }
+
+    let trimmed = bytes
+        .iter()
+        .copied()
+        .skip_while(|b| b.is_ascii_whitespace())
+        .next();
+    if matches!(trimmed, Some(b'<') | Some(b'{')) {
+        return Err(AppError::InvalidInput("下载内容不是有效的图片文件".into()));
+    }
+    if let Some(ct) = content_type {
+        let mime = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        if !mime.is_empty() && !mime.starts_with("image/") {
+            return Err(AppError::InvalidInput("下载内容不是有效的图片文件".into()));
+        }
+    }
+
+    if let Some(ext) = content_type.and_then(detect_image_ext_from_content_type) {
+        return Ok(ext);
+    }
+    if let Some(ext) = detect_image_ext_from_url(url) {
+        return Ok(ext);
+    }
+    Err(AppError::InvalidInput(
+        "不支持的图片格式（仅支持 jpg / png / webp / gif / bmp）".into(),
+    ))
+}
+
+fn send_online_image_request(
+    client: &Client,
+    url: &str,
+    referer: Option<&str>,
+) -> AppResult<reqwest::blocking::Response> {
+    let mut req = client.get(url).header("Accept", ONLINE_IMAGE_ACCEPT);
+    if let Some(r) = referer {
+        req = req.header("Referer", r);
+    }
+    req.send()
+        .map_err(|e| AppError::Network(format!("图片下载失败: {e}")))
+}
+
+fn download_online_image(db: &Db, raw_url: &str) -> AppResult<(Vec<u8>, &'static str)> {
+    let url = validate_online_image_url(raw_url)?;
+    let cfg = get_network_config(db)?;
+    let client = build_client(&cfg, ONLINE_IMAGE_TIMEOUT_SECS)?;
+    let referer = extract_origin_referer(&url);
+
+    let mut resp = send_online_image_request(&client, &url, referer.as_deref())?;
+    if resp.status() == reqwest::StatusCode::FORBIDDEN && referer.is_some() {
+        resp = send_online_image_request(&client, &url, None)?;
+    }
+
+    if !resp.status().is_success() {
+        return Err(AppError::Network(format!(
+            "图片下载失败（HTTP {}）",
+            resp.status().as_u16()
+        )));
+    }
+
+    if let Some(len) = resp.content_length() {
+        if len > ONLINE_IMAGE_MAX_BYTES as u64 {
+            return Err(AppError::InvalidInput("图片体积超过 20 MB 上限".into()));
+        }
+    }
+
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    let mut bytes = Vec::new();
+    let mut limited = resp.take((ONLINE_IMAGE_MAX_BYTES + 1) as u64);
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|e| AppError::Network(format!("读取图片流失败: {e}")))?;
+
+    if bytes.len() > ONLINE_IMAGE_MAX_BYTES {
+        return Err(AppError::InvalidInput("图片体积超过 20 MB 上限".into()));
+    }
+    if bytes.is_empty() {
+        return Err(AppError::InvalidInput("下载的图片内容为空".into()));
+    }
+
+    let ext = resolve_downloaded_image_ext(&bytes, content_type.as_deref(), &url)?;
+    Ok((bytes, ext))
+}
+
+fn write_downloaded_image(dest: &Path, bytes: &[u8]) -> AppResult<String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(scanner::extend_path(parent))?;
+    }
+    let mut f = fs::File::create(scanner::extend_path(dest))?;
+    f.write_all(bytes)?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+pub fn import_meta_image_from_url(
+    db: &Db,
+    repo_id: i64,
+    game_uuid: &str,
+    url: &str,
+    kind: MetaImageKind,
+) -> AppResult<String> {
+    let (bytes, ext) = download_online_image(db, url)?;
+    let meta_dir = game_meta_dir(repo_id, game_uuid)?;
+    let (dir, name) = match kind {
+        MetaImageKind::Cover => {
+            remove_game_cover_files(&meta_dir);
+            (meta_dir, format!("cover.{ext}"))
+        }
+        MetaImageKind::Sample => (
+            meta_dir.join(SAMPLE_IMAGE_DIR),
+            format!("imp_{}.{ext}", uuid::Uuid::new_v4()),
+        ),
+        MetaImageKind::Detail => (
+            meta_dir.join(DETAIL_IMAGE_DIR),
+            format!("{}.{ext}", uuid::Uuid::new_v4()),
+        ),
+    };
+    write_downloaded_image(&dir.join(name), &bytes)
+}
+
+pub fn import_user_note_image_from_url(
+    db: &Db,
+    repo_id: i64,
+    game_uuid: &str,
+    url: &str,
+) -> AppResult<String> {
+    let (bytes, ext) = download_online_image(db, url)?;
+    let dir = user_notes_dir(repo_id, game_uuid)?;
+    let dest = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
+    write_downloaded_image(&dest, &bytes)
+}
+
+pub fn import_global_note_image_from_url(db: &Db, url: &str) -> AppResult<String> {
+    let (bytes, ext) = download_online_image(db, url)?;
+    let dir = global_notes_dir()?;
+    let dest = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
+    write_downloaded_image(&dest, &bytes)
+}
+
+pub fn import_bookshelf_cover_from_url(
+    db: &Db,
+    collection_id: i64,
+    url: &str,
+) -> AppResult<String> {
+    let (bytes, ext) = download_online_image(db, url)?;
+    let dir = bookshelf_meta_dir()?;
+    remove_bookshelf_cover(collection_id);
+    let dest = dir.join(format!("{collection_id}.{ext}"));
+    write_downloaded_image(&dest, &bytes)
 }
 
 /// 将媒体路径归一化为可比对的白名单键（剥离 Windows `\\?\` / `\\?\UNC\` 长路径前缀并统一大小写与分隔符）。
@@ -4410,5 +4667,72 @@ $J( function() {
             rewrite_saku_meta_path_prefix(r"C:\pics\cover.jpg", 1, 2, None),
             r"C:\pics\cover.jpg"
         );
+    }
+
+    #[test]
+    fn validate_online_image_url_cases() {
+        assert!(validate_online_image_url("https://cdnimg.hxcy.top/uploads/2026/11/a.webp").is_ok());
+        assert!(validate_online_image_url("  http://example.com/a.png  ").is_ok());
+        assert!(validate_online_image_url("").is_err());
+        assert!(validate_online_image_url("   ").is_err());
+        assert!(validate_online_image_url("file:///C:/test.png").is_err());
+        assert!(validate_online_image_url("ftp://example.com/a.png").is_err());
+        assert!(validate_online_image_url("https:///no-host.png").is_err());
+    }
+
+    #[test]
+    fn extract_origin_referer_cases() {
+        assert_eq!(
+            extract_origin_referer("https://cdnimg.hxcy.top/uploads/2026/11/a.webp?x=1").as_deref(),
+            Some("https://cdnimg.hxcy.top/")
+        );
+        assert_eq!(
+            extract_origin_referer("http://127.0.0.1:8080/img/test").as_deref(),
+            Some("http://127.0.0.1:8080/")
+        );
+    }
+
+    #[test]
+    fn detect_image_ext_from_magic_cases() {
+        assert_eq!(detect_image_ext_from_magic(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("jpg"));
+        assert_eq!(
+            detect_image_ext_from_magic(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00]),
+            Some("png")
+        );
+        assert_eq!(
+            detect_image_ext_from_magic(b"RIFF\x24\x00\x00\x00WEBPVP8 "),
+            Some("webp")
+        );
+        assert_eq!(detect_image_ext_from_magic(b"GIF87a..."), Some("gif"));
+        assert_eq!(detect_image_ext_from_magic(b"GIF89a..."), Some("gif"));
+        assert_eq!(detect_image_ext_from_magic(b"BM\x00\x00"), Some("bmp"));
+        assert_eq!(detect_image_ext_from_magic(b"<html><body>403</body></html>"), None);
+    }
+
+    #[test]
+    fn resolve_downloaded_image_ext_cases() {
+        // 魔数优先于错误后缀
+        let webp = b"RIFF\x24\x00\x00\x00WEBPVP8 ";
+        assert_eq!(
+            resolve_downloaded_image_ext(webp, Some("image/jpeg"), "https://a.com/pic.jpg").unwrap(),
+            "webp"
+        );
+        // 无后缀 URL 通过魔数识别
+        assert_eq!(
+            resolve_downloaded_image_ext(
+                &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
+                None,
+                "https://a.com/image?id=123"
+            )
+            .unwrap(),
+            "png"
+        );
+        // HTML 错误页拒绝
+        assert!(resolve_downloaded_image_ext(
+            b"  <!DOCTYPE html><html></html>",
+            Some("text/html"),
+            "https://a.com/a.webp"
+        )
+        .is_err());
     }
 }

@@ -3891,6 +3891,22 @@ pub fn import_game_meta_image(
     metadata::import_meta_image(repository_id, &game_uuid, Path::new(&source_path), kind)
 }
 
+#[tauri::command]
+pub async fn import_game_meta_image_from_url(
+    state: State<'_, AppState>,
+    game_id: i64,
+    url: String,
+    kind: MetaImageKind,
+) -> AppResult<String> {
+    let (repository_id, game_uuid) = game_meta_identity(&state, game_id)?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        metadata::import_meta_image_from_url(&db, repository_id, &game_uuid, &url, kind)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("下载任务异常: {e}")))?
+}
+
 // ---------------------------------------------------------------------------
 // v0.6.0 v2：「我的随笔」读写与本地配图
 // ---------------------------------------------------------------------------
@@ -3933,6 +3949,22 @@ pub fn import_user_note_image(
 ) -> AppResult<String> {
     let (repository_id, game_uuid) = game_meta_identity(&state, game_id)?;
     metadata::import_user_note_image(repository_id, &game_uuid, Path::new(&source_path))
+}
+
+/// 从在线 URL 导入随笔配图到 `SakuMeta/<repo_id>/user_notes/<game_uuid>/images/`，返回落盘路径。
+#[tauri::command]
+pub async fn import_user_note_image_from_url(
+    state: State<'_, AppState>,
+    game_id: i64,
+    url: String,
+) -> AppResult<String> {
+    let (repository_id, game_uuid) = game_meta_identity(&state, game_id)?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        metadata::import_user_note_image_from_url(&db, repository_id, &game_uuid, &url)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("下载任务异常: {e}")))?
 }
 
 // ---------------------------------------------------------------------------
@@ -4141,6 +4173,18 @@ pub fn delete_global_note(state: State<'_, AppState>, note_id: i64) -> AppResult
 #[tauri::command]
 pub fn import_global_note_image(source_path: String) -> AppResult<String> {
     metadata::import_global_note_image(Path::new(&source_path))
+}
+
+/// 从在线 URL 导入全局便签配图到 `SakuMeta\Notes\`，返回落盘绝对路径。
+#[tauri::command]
+pub async fn import_global_note_image_from_url(
+    state: State<'_, AppState>,
+    url: String,
+) -> AppResult<String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || metadata::import_global_note_image_from_url(&db, &url))
+        .await
+        .map_err(|e| AppError::Internal(format!("下载任务异常: {e}")))?
 }
 
 // ---------------------------------------------------------------------------
@@ -5084,6 +5128,27 @@ pub fn set_collection_cover(
         .db
         .with(|conn| ensure_collection_exists(conn, collection_id))?;
     let saved = metadata::import_bookshelf_cover(collection_id, Path::new(&source_path))?;
+    state
+        .db
+        .with(|conn| set_collection_cover_path_impl(conn, collection_id, Some(&saved)))?;
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn set_collection_cover_from_url(
+    state: State<'_, AppState>,
+    collection_id: i64,
+    url: String,
+) -> AppResult<String> {
+    state
+        .db
+        .with(|conn| ensure_collection_exists(conn, collection_id))?;
+    let db = state.db.clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        metadata::import_bookshelf_cover_from_url(&db, collection_id, &url)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("下载任务异常: {e}")))??;
     state
         .db
         .with(|conn| set_collection_cover_path_impl(conn, collection_id, Some(&saved)))?;

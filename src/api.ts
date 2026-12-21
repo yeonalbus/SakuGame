@@ -290,6 +290,8 @@ export const api = {
     invoke<void>("update_game_metadata", { gameId, patch }),
   importGameMetaImage: (gameId: number, sourcePath: string, kind: MetaImageKind) =>
     invoke<string>("import_game_meta_image", { gameId, sourcePath, kind }),
+  importGameMetaImageFromUrl: (gameId: number, url: string, kind: MetaImageKind) =>
+    invoke<string>("import_game_meta_image_from_url", { gameId, url, kind }),
   /**
    * v0.6.0 v2：保存「我的随笔」——只写 `games.user_notes_json`，绝不触碰在线元数据
    * （未下载过元数据的档案同样可保存）；落库后后端清理未被引用的孤立配图。
@@ -299,6 +301,9 @@ export const api = {
   /** v0.6.0 v2：导入随笔本地配图，返回落盘路径（独立于在线元数据媒体目录） */
   importUserNoteImage: (gameId: number, sourcePath: string) =>
     invoke<string>("import_user_note_image", { gameId, sourcePath }),
+  /** 从在线链接下载随笔配图并落盘，返回本地路径 */
+  importUserNoteImageFromUrl: (gameId: number, url: string) =>
+    invoke<string>("import_user_note_image_from_url", { gameId, url }),
 
   // ---- 扩展插槽（v0.4.0 Phase C）----
   openPluginDir: () => invoke<void>("open_plugin_dir"),
@@ -378,6 +383,9 @@ export const api = {
   /** 为收藏夹设置自定义封面（导入 SakuMeta\bookshelf） */
   setCollectionCover: (collectionId: number, sourcePath: string) =>
     invoke<string>("set_collection_cover", { collectionId, sourcePath }),
+  /** 从在线链接设置收藏夹自定义封面（下载并导入 SakuMeta\bookshelf） */
+  setCollectionCoverFromUrl: (collectionId: number, url: string) =>
+    invoke<string>("set_collection_cover_from_url", { collectionId, url }),
   /** 清除收藏夹自定义封面，恢复默认 */
   clearCollectionCover: (collectionId: number) =>
     invoke<void>("clear_collection_cover", { collectionId }),
@@ -394,6 +402,8 @@ export const api = {
     invoke<void>("delete_global_note", { noteId }),
   importGlobalNoteImage: (sourcePath: string) =>
     invoke<string>("import_global_note_image", { sourcePath }),
+  importGlobalNoteImageFromUrl: (url: string) =>
+    invoke<string>("import_global_note_image_from_url", { url }),
 };
 
 export function onScanProgress(cb: (p: ScanProgress) => void): Promise<UnlistenFn> {

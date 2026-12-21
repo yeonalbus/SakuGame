@@ -10716,3 +10716,206 @@ button.gdet-tag-pill:hover {
   align-items: center;
   gap: 10px;
 }
+
+/* =========================================================================
+ * Playnite 风格纯图标导入按钮与通用在线图片弹窗
+ * ========================================================================= */
+
+.img-icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--text);
+  background: #181b21;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.img-icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.img-icon-btn.accent {
+  color: #8cb2ff;
+  border-color: rgba(91, 140, 255, 0.35);
+  background: rgba(91, 140, 255, 0.1);
+}
+
+.img-icon-btn.accent:hover:not(:disabled) {
+  background: rgba(91, 140, 255, 0.22);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.img-icon-btn.danger {
+  color: var(--danger);
+  border-color: #4a2a2a;
+  background: rgba(224, 92, 92, 0.06);
+}
+
+.img-icon-btn.danger:hover:not(:disabled) {
+  background: rgba(224, 92, 92, 0.18);
+  border-color: var(--danger);
+}
+
+.img-icon-btn[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%) translateY(3px);
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 1.3;
+  color: #f3f4f6;
+  background: #0d0f13;
+  border: 1px solid #3a4150;
+  border-radius: 6px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease, transform 0.12s ease;
+  z-index: 60;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.img-icon-btn[data-tip]:hover:not(:disabled)::after {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.img-strip-split {
+  display: flex;
+  flex-direction: column;
+  width: 44px;
+  height: 76px;
+  border-radius: 8px;
+  border: 1px dashed #3a4150;
+  background: #171a20;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.img-strip-split button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.img-strip-split button:first-child {
+  border-bottom: 1px dashed #2e3440;
+}
+
+.img-strip-split button:hover:not(:disabled) {
+  background: rgba(91, 140, 255, 0.16);
+  border-color: transparent;
+  color: #fff;
+}
+
+.url-import-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 1200;
+}
+
+.url-import-modal {
+  width: 100%;
+  max-width: 440px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+}
+
+.url-import-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.url-import-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.url-import-close {
+  background: transparent;
+  border: none;
+  color: var(--text-dim);
+  font-size: 18px;
+  line-height: 1;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
+.url-import-close:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: transparent;
+  color: #fff;
+}
+
+.url-import-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.url-import-label {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.url-import-input {
+  width: 100%;
+}
+
+.url-import-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+
+.url-import-err {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--danger);
+}
+
+.url-import-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}

@@ -7,6 +7,7 @@ import { askConfirm } from "../confirm";
 import { renderNoteBody, renderNoteHeading } from "../noteMarkdown";
 import LanguageMultiSelect from "./LanguageMultiSelect.vue";
 import MarkdownSubsetCard from "./MarkdownSubsetCard.vue";
+import ImportImageUrlDialog from "./ImportImageUrlDialog.vue";
 import catalog from "../../shared/catalog/catalog.json";
 import type {
   ActiveGroupInfo,
@@ -1089,6 +1090,75 @@ function removeDetailImg(sectionIndex: number, imageIndex: number) {
 // ---------------------------------------------------------------------------
 
 const mediaBusy = ref(false);
+
+type UrlImportTarget =
+  | { kind: "cover" }
+  | { kind: "sample" }
+  | { kind: "detail"; index: number; isNotes: boolean };
+
+const urlImportTarget = ref<UrlImportTarget | null>(null);
+const urlImportBusy = ref(false);
+const urlImportError = ref<string | null>(null);
+
+const urlImportTitle = computed(() => {
+  const t = urlImportTarget.value;
+  if (!t) return "导入在线图片";
+  if (t.kind === "cover") return "导入在线图片 · 主封面";
+  if (t.kind === "sample") return "导入在线图片 · 样本预览图";
+  return t.isNotes ? "导入在线图片 · 随笔配图" : "导入在线图片 · 段落配图";
+});
+
+function openUrlImport(target: UrlImportTarget) {
+  if (mediaBusy.value || urlImportBusy.value) return;
+  urlImportError.value = null;
+  urlImportTarget.value = target;
+}
+
+function closeUrlImport() {
+  if (urlImportBusy.value) return;
+  urlImportTarget.value = null;
+  urlImportError.value = null;
+}
+
+async function submitUrlImport(url: string) {
+  const target = urlImportTarget.value;
+  if (!target || urlImportBusy.value) return;
+  urlImportBusy.value = true;
+  mediaBusy.value = true;
+  urlImportError.value = null;
+  try {
+    if (target.kind === "cover") {
+      const localPath = await api.importGameMetaImageFromUrl(props.detail.id, url, "cover");
+      metaDraft.value.coverLocal = localPath;
+      metaDraft.value.coverUrl = null;
+      urlImportTarget.value = null;
+      emit("toast", "已更换主封面（保存更改后生效）");
+    } else if (target.kind === "sample") {
+      const localPath = await api.importGameMetaImageFromUrl(props.detail.id, url, "sample");
+      metaDraft.value.samples.push({ url: "", localPath });
+      urlImportTarget.value = null;
+      emit("toast", "已添加样本图（保存更改后生效）");
+    } else {
+      const sec = target.isNotes
+        ? notesDraft.value[target.index]
+        : metaDraft.value.details[target.index];
+      const localPath = target.isNotes
+        ? await api.importUserNoteImageFromUrl(props.detail.id, url)
+        : await api.importGameMetaImageFromUrl(props.detail.id, url, "detail");
+      if (sec) {
+        sec.images.push({ url: "", localPath });
+        sec.open = true;
+      }
+      urlImportTarget.value = null;
+      emit("toast", target.isNotes ? "随笔配图已导入（保存更改后生效）" : "配图已导入（保存更改后生效）");
+    }
+  } catch (e) {
+    urlImportError.value = errorText(e);
+  } finally {
+    urlImportBusy.value = false;
+    mediaBusy.value = false;
+  }
+}
 
 /** 样本图只显示本地已落盘的文件（远程地址在灯箱里可用，但这里不加载外链） */
 function sampleSrc(sample: DetailImageDraft): string {
@@ -2833,10 +2903,24 @@ async function requestClose() {
                         ×
                       </button>
                     </div>
-                    <button class="earc-img-add" @click="addDetailImg(i)">
-                      <span class="earc-img-add-plus">＋</span>
-                      <span>添加本地配图</span>
-                    </button>
+                    <div class="img-strip-split">
+                      <button
+                        type="button"
+                        :title="detailSub === 'notes' ? '本地导入随笔配图' : '本地导入段落配图'"
+                        :disabled="mediaBusy"
+                        @click="addDetailImg(i)"
+                      >
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6"/><path d="m9.5 13.5 2.5-2.5 2.5 2.5"/></svg>
+                      </button>
+                      <button
+                        type="button"
+                        :title="detailSub === 'notes' ? '在线导入随笔配图' : '在线导入段落配图'"
+                        :disabled="mediaBusy"
+                        @click="openUrlImport({ kind: 'detail', index: i, isNotes: detailSub === 'notes' })"
+                      >
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2884,11 +2968,35 @@ async function requestClose() {
                 当前来源：<b>{{ coverSourceText }}</b>
               </div>
               <div class="earc-media-cover-actions">
-                <button class="sm primary" :disabled="mediaBusy" @click="pickCover">
-                  更换本地封面
+                <button
+                  type="button"
+                  class="img-icon-btn accent"
+                  data-tip="本地导入封面"
+                  aria-label="本地导入封面"
+                  :disabled="mediaBusy"
+                  @click="pickCover"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6"/><path d="m9.5 13.5 2.5-2.5 2.5 2.5"/></svg>
                 </button>
-                <button class="sm danger" :disabled="!coverSrc || mediaBusy" @click="clearCover">
-                  移除封面
+                <button
+                  type="button"
+                  class="img-icon-btn accent"
+                  data-tip="在线图片"
+                  aria-label="在线导入封面"
+                  :disabled="mediaBusy"
+                  @click="openUrlImport({ kind: 'cover' })"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
+                </button>
+                <button
+                  type="button"
+                  class="img-icon-btn danger"
+                  data-tip="移除封面"
+                  aria-label="移除封面"
+                  :disabled="!coverSrc || mediaBusy"
+                  @click="clearCover"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
                 </button>
               </div>
             </div>
@@ -2898,9 +3006,28 @@ async function requestClose() {
             <label class="earc-label" style="margin: 0;">
               样本预览图（{{ metaDraft.samples.length }} 张）
             </label>
-            <button class="sm primary" :disabled="mediaBusy" @click="addSampleImage">
-              ＋ 添加本地图片
-            </button>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <button
+                type="button"
+                class="img-icon-btn accent"
+                data-tip="本地导入样本图"
+                aria-label="本地导入样本图"
+                :disabled="mediaBusy"
+                @click="addSampleImage"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6"/><path d="m9.5 13.5 2.5-2.5 2.5 2.5"/></svg>
+              </button>
+              <button
+                type="button"
+                class="img-icon-btn accent"
+                data-tip="在线图片"
+                aria-label="在线导入样本图"
+                :disabled="mediaBusy"
+                @click="openUrlImport({ kind: 'sample' })"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
+              </button>
+            </div>
           </div>
 
           <div class="earc-sample-grid">
@@ -2922,10 +3049,6 @@ async function requestClose() {
                 <button class="xs danger" title="移除该图" @click="removeSample(i)">×</button>
               </div>
             </div>
-            <button class="earc-sample-add" :disabled="mediaBusy" @click="addSampleImage">
-              <span class="earc-sample-add-plus">＋</span>
-              <span>添加图片</span>
-            </button>
           </div>
 
           <div class="earc-media-foot-note">
@@ -3153,5 +3276,14 @@ async function requestClose() {
         </div>
       </div>
     </Teleport>
+
+    <ImportImageUrlDialog
+      :open="urlImportTarget !== null"
+      :title="urlImportTitle"
+      :busy="urlImportBusy"
+      :error="urlImportError"
+      @close="closeUrlImport"
+      @submit="submitUrlImport"
+    />
   </div>
 </template>

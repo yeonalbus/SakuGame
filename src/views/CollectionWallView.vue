@@ -4,6 +4,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, errorText } from "../api";
 import { askConfirm } from "../confirm";
+import ImportImageUrlDialog from "../components/ImportImageUrlDialog.vue";
 import {
   collectionSortMode,
   setCollectionSortMode,
@@ -43,6 +44,9 @@ const renameInputEl = ref<HTMLInputElement | null>(null);
 
 // 封面选择弹窗
 const coverTarget = ref<CollectionRow | null>(null);
+const urlImportOpen = ref(false);
+const urlImportBusy = ref(false);
+const urlImportError = ref<string | null>(null);
 
 const gameById = computed(() => {
   const map = new Map<number, GameRow>();
@@ -212,7 +216,42 @@ function openCoverPicker(c: CollectionRow) {
 }
 
 function closeCoverPicker() {
+  if (urlImportBusy.value) return;
+  urlImportOpen.value = false;
+  urlImportError.value = null;
   coverTarget.value = null;
+}
+
+function openUrlCoverImport() {
+  if (!coverTarget.value || busy.value || urlImportBusy.value) return;
+  urlImportError.value = null;
+  urlImportOpen.value = true;
+}
+
+function closeUrlCoverImport() {
+  if (urlImportBusy.value) return;
+  urlImportOpen.value = false;
+  urlImportError.value = null;
+}
+
+async function submitUrlCoverImport(url: string) {
+  const target = coverTarget.value;
+  if (!target || busy.value || urlImportBusy.value) return;
+  urlImportBusy.value = true;
+  busy.value = true;
+  urlImportError.value = null;
+  try {
+    await api.setCollectionCoverFromUrl(target.id, url);
+    urlImportOpen.value = false;
+    coverTarget.value = null;
+    emit("changed");
+    emit("toast", "封面已更新");
+  } catch (e) {
+    urlImportError.value = errorText(e);
+  } finally {
+    urlImportBusy.value = false;
+    busy.value = false;
+  }
 }
 
 async function applyCoverFromPath(sourcePath: string) {
@@ -265,6 +304,7 @@ async function resetCover() {
 
 function onKeydown(e: KeyboardEvent) {
   if (e.key === "Escape") {
+    if (urlImportOpen.value) return;
     if (renameTarget.value) closeRename();
     else if (coverTarget.value) closeCoverPicker();
   }
@@ -534,19 +574,33 @@ onUnmounted(() => {
             <button
               v-if="coverTarget.cover_path"
               type="button"
-              class="wall-btn"
+              class="img-icon-btn"
+              data-tip="恢复默认封面"
+              aria-label="恢复默认封面"
               :disabled="busy"
               @click="resetCover"
             >
-              恢复默认
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
             </button>
             <button
               type="button"
-              class="wall-btn primary"
+              class="img-icon-btn accent"
+              data-tip="本地导入"
+              aria-label="本地导入封面"
               :disabled="busy"
               @click="pickLocalCoverFile"
             >
-              导入图片
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6"/><path d="m9.5 13.5 2.5-2.5 2.5 2.5"/></svg>
+            </button>
+            <button
+              type="button"
+              class="img-icon-btn accent"
+              data-tip="在线图片"
+              aria-label="在线导入封面"
+              :disabled="busy"
+              @click="openUrlCoverImport"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
             </button>
           </div>
         </div>
@@ -572,5 +626,14 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
+
+    <ImportImageUrlDialog
+      :open="urlImportOpen"
+      title="导入在线图片 · 收藏架封面"
+      :busy="urlImportBusy"
+      :error="urlImportError"
+      @close="closeUrlCoverImport"
+      @submit="submitUrlCoverImport"
+    />
   </div>
 </template>

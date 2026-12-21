@@ -64,6 +64,7 @@ SakuGame/
 | `components/LanguageMultiSelect.vue` | v0.6.0 版本语言多选下拉组件：触发框单行溢出 `+N` 收拢、默认 6 项 + 自定义项（含删除确认）+ 底部新增输入 |
 | `components/LaunchConfigDialog.vue` | v0.6.0 启动项配置小弹窗：弹窗内纯暂存（切换选中 / 深层扫描 / 手动指定 / 复活失效项），保存才落库 |
 | `components/MarkdownSubsetCard.vue` | v0.6.0 随笔 Markdown 格式子集展示与点击速查弹层 |
+| `components/ImportImageUrlDialog.vue` | 通用「导入在线图片」弹窗：单图 URL 校验、提交下载与错误展示，供全项目 6 处图片导入复用 |
 | `components/ArchiveToHddDialog.vue` | v0.8.0 SSD → HDD 整游戏入库配置弹窗：目标 HDD 仓库选择、预检容量/冲突/紧凑型升格提示、源目录处理方式（删除或单版本移入缓存池）；v0.9.0 缓存池容量不足时提供「智能清理腾出空间」入口并在清理后刷新预检 |
 | `components/EditArchiveDialog.vue` | 「编辑档案」弹窗：基础信息、所属收藏夹勾选、封面与图集、档案正文（详情介绍 / 我的随笔子页签，独立脏标记与保存，支持 Markdown 三态预览）、版本与语言/启动项管理（SSD 隐藏用户路径与变更组/基线）、v0.7.0 第 5 页签「插件配置」（原生直启 / 内置 Steam / 启动器组合与实时执行链路预览），带脏标记与放弃确认 |
 | `components/MetadataDialog.vue` | v0.3.0 在线元数据弹窗：按编号/关键词检索、字段级冲突对比与覆写 |
@@ -131,7 +132,7 @@ SakuGame/
 | 收藏架书架墙与多选批量（v0.5.0） | `CollectionWallView.vue`、`Sidebar.vue`、`HomeView.vue`、`EditArchiveDialog.vue`、`collectionSortState.ts`、`homeSelectionState.ts` | `commands.rs`（8 个收藏架命令）、`db.rs`（`collections` / `collection_games`） |
 | 游玩次数与时长统计（v0.5.0） | `GameDetailView.vue`、`EditArchiveDialog.vue`、`App.vue` | `play_monitor.rs`、`commands.rs`（`launch_game` / `update_version_play_stats`）、事件 `play://state` |
 | 路径点击直达（v0.5.0） | `EditArchiveDialog.vue`、`SettingsView.vue` | `commands.rs`（`get_app_paths` / `open_in_explorer` / `open_repository_path` / `open_version_path`）、`tauri-plugin-opener` |
-| 档案编辑与我的随笔（v0.6.0） | `GameDetailView.vue`、`EditArchiveDialog.vue`、`noteMarkdown.ts`、`MarkdownSubsetCard.vue` | `commands.rs`（`get_game` / `update_game_metadata` / `import_game_meta_image` / `update_game_user_notes` / `import_user_note_image`）、`metadata.rs` |
+| 档案编辑与我的随笔（v0.6.0） | `GameDetailView.vue`、`EditArchiveDialog.vue`、`ImportImageUrlDialog.vue`、`noteMarkdown.ts`、`MarkdownSubsetCard.vue` | `commands.rs`（`get_game` / `update_game_metadata` / `import_game_meta_image` / `import_game_meta_image_from_url` / `update_game_user_notes` / `import_user_note_image` / `import_user_note_image_from_url`）、`metadata.rs` |
 | 在线元数据、快捷下载与代理 | `GameDetailView.vue`、`MetadataDialog.vue`、`GameCard.vue`、`SettingsView.vue` | `metadata.rs`、`commands.rs` |
 | 扩展插槽（插件启停 / Python 环境 / 词表与数据源） | `SettingsView.vue`、`MetadataDialog.vue`、`EditArchiveDialog.vue` | `plugins.rs`、`catalog.rs`、`commands.rs` |
 | 版本语言、启动项配置与失效复活（v0.6.0） | `EditArchiveDialog.vue`、`LaunchConfigDialog.vue`、`LanguageMultiSelect.vue` | `commands.rs`、`store.rs`、`db.rs`（自定义语言词表） |
@@ -146,7 +147,7 @@ SakuGame/
 | 智能抽卡推荐页（v0.9.0） | `RecommendView.vue`、`App.vue`、`Sidebar.vue`、`DualStateFilterDropdown.vue` | `commands.rs`（`draw_recommendations` / `count_recommend_pool` / `record_recommend_feedback` / `clear_recommend_cooldown`）、`recommend.rs` |
 | 浏览历史 | `HistoryView.vue`、`viewHistoryState.ts`、`App.vue`、`Sidebar.vue` | — |
 | 库藏标签词云 | `WordCloudView.vue`、`App.vue`、`Sidebar.vue`、`homeFilterState.ts` | `plugins.rs`（`GroupInfo.color` 透传） |
-| 全局便签 | `NotesView.vue`、`App.vue`、`Sidebar.vue`、`noteMarkdown.ts`、`MarkdownSubsetCard.vue` | `commands.rs`（`list_global_notes` / `create_global_note` / `update_global_note` / `toggle_global_note_pin` / `delete_global_note` / `import_global_note_image`）、`metadata.rs`（`SakuMeta/Notes/`）、`db.rs`（`global_notes`） |
+| 全局便签 | `NotesView.vue`、`ImportImageUrlDialog.vue`、`App.vue`、`Sidebar.vue`、`noteMarkdown.ts`、`MarkdownSubsetCard.vue` | `commands.rs`（`list_global_notes` / `create_global_note` / `update_global_note` / `toggle_global_note_pin` / `delete_global_note` / `import_global_note_image` / `import_global_note_image_from_url`）、`metadata.rs`（`SakuMeta/Notes/`）、`db.rs`（`global_notes`） |
 | 系统托盘与单实例唤起 | `App.vue`、`SettingsView.vue`、`api.ts` | `tray.rs`、`lib.rs`（`tauri-plugin-single-instance` + `CloseRequested` 拦截）、`commands.rs`（`get_close_to_tray` / `set_close_to_tray` / `confirm_exit_app`）、`transfer.rs`（状态同步） |
 | 用户兴趣画像与在线权重（v0.9.0） | — | `recommend.rs`、`db.rs`（`algo_weights` / `eviction_events` / `recommend_feedback`）、`play_monitor.rs`（`last_played_at`） |
 | 变更组注入与 mtime 基线 | —（搬运阶段自动） | `alter.rs`、`transfer.rs`、事件 `transfer://state` |
