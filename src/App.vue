@@ -14,7 +14,8 @@ import TransferView from "./views/TransferView.vue";
 import SettingsView from "./views/SettingsView.vue";
 import WordCloudView from "./views/WordCloudView.vue";
 import NotesView from "./views/NotesView.vue";
-import { api, errorText, onScanFinished, onTransferState } from "./api";
+import { api, errorText, onScanFinished, onTransferState, onTrayConfirmExit, onTrayNavigate } from "./api";
+import { askConfirm } from "./confirm";
 import { isPinnedInSidebar } from "./collectionPin";
 import { jumpToSearchNoHistory, jumpToTagFilter, jumpToWorkTypeFilter } from "./homeFilterState";
 import { recordGameView } from "./viewHistoryState";
@@ -364,6 +365,23 @@ onMounted(async () => {
       // 搬运完成 / 回写收尾（或 clean 后写回失败）会改变缓存状态，刷新「缓存」范围与计数
       if (!t || t.status === "done" || (t.direction === "writeback" && t.status === "error")) {
         void reload();
+      }
+    }),
+  );
+  unlisteners.push(
+    await onTrayNavigate((target) => {
+      navigate(target);
+    }),
+  );
+  unlisteners.push(
+    await onTrayConfirmExit(async (activeCount) => {
+      const ok = await askConfirm(
+        "确认退出 SakuGame",
+        `当前有 ${activeCount} 项进行中或待确认的搬运任务，退出将中断后台调度。确定要退出吗？`,
+        { confirmText: "确认退出", danger: true },
+      );
+      if (ok) {
+        await api.confirmExitApp();
       }
     }),
   );

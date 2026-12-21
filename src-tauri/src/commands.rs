@@ -3673,6 +3673,26 @@ pub fn set_markdown_default_enabled(state: State<'_, AppState>, enabled: bool) -
     Ok(enabled)
 }
 
+/// 关闭窗口时是否最小化到系统托盘（缺省开启）
+#[tauri::command]
+pub fn get_close_to_tray(state: State<'_, AppState>) -> AppResult<bool> {
+    crate::tray::get_close_to_tray(&state.db)
+}
+
+#[tauri::command]
+pub fn set_close_to_tray(state: State<'_, AppState>, enabled: bool) -> AppResult<bool> {
+    crate::tray::set_close_to_tray(&state.db, enabled)
+}
+
+/// 确认退出应用（绕过活跃搬运任务退出拦截）
+#[tauri::command]
+pub fn confirm_exit_app(app: AppHandle, state: State<'_, AppState>) {
+    state
+        .allow_exit
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    app.exit(0);
+}
+
 /// 设置项布尔解析：兼容 `"1"` / `"true"`（不区分大小写）
 fn parse_bool_setting(raw: &str) -> bool {
     raw == "1" || raw.eq_ignore_ascii_case("true")

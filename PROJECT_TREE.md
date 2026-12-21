@@ -110,7 +110,8 @@ SakuGame/
 | `src/recommend.rs` | v0.9.0 算法引擎：全库 TF-IDF + 时间衰减用户兴趣画像；缓存淘汰推荐（6 维特征、0-1 背包最小价值损失、保护期分层、理由胶囊、Pairwise 在线权重、回搬后悔信号）；多场景抽卡推荐（即时/沉浸打分、贝叶斯评分先验、UCB、MMR、7 天冷却、随机扰动、候选池计数） |
 | `src/locator.rs` | 仓库定位：盘符 → IP → 主机名可达性探测 |
 | `src/logger.rs` | v0.9.0 运行日志与崩溃落盘：`<exe 同级>/SakuLog/sakugame-YYYY-MM-DD.log`（14 天保留、10 MiB 软上限、panic hook 与前端异常转发） |
-| `src/state.rs` | 全局状态：数据库句柄、扫描槽、搬运机引擎 |
+| `src/state.rs` | 全局状态：数据库句柄、扫描槽、搬运机引擎、退出放行标记 |
+| `src/tray.rs` | v1.0.0 系统托盘：托盘图标与右键菜单（显示主界面 / 打开便签 / 查看搬运队列 / 暂停或恢复全部搬运 / 实时状态 / 退出保护）、单实例窗口唤起 |
 | `src/error.rs` | 统一错误类型 `AppError`（含 v2 缓存池 / 搬运 / 启动、v2.1 回写 / 用户路径 / 锚点变体，Tauri 命令统一返回 `Result<T, AppError>`） |
 | `tests/real_repo_scan.rs` | 真实仓库扫描验收测试（默认 `#[ignore]`，手动触发） |
 | `tests/recommend_bench.rs` | v0.9.0 毕设离线仿真基准（默认 `#[ignore]`，手动触发；对比 FIFO / LRU / LFU / 静态贪心与本系统完整方案及消融，CSV 导出到系统临时目录） |
@@ -146,6 +147,7 @@ SakuGame/
 | 浏览历史 | `HistoryView.vue`、`viewHistoryState.ts`、`App.vue`、`Sidebar.vue` | — |
 | 库藏标签词云 | `WordCloudView.vue`、`App.vue`、`Sidebar.vue`、`homeFilterState.ts` | `plugins.rs`（`GroupInfo.color` 透传） |
 | 全局便签 | `NotesView.vue`、`App.vue`、`Sidebar.vue`、`noteMarkdown.ts`、`MarkdownSubsetCard.vue` | `commands.rs`（`list_global_notes` / `create_global_note` / `update_global_note` / `toggle_global_note_pin` / `delete_global_note` / `import_global_note_image`）、`metadata.rs`（`SakuMeta/Notes/`）、`db.rs`（`global_notes`） |
+| 系统托盘与单实例唤起 | `App.vue`、`SettingsView.vue`、`api.ts` | `tray.rs`、`lib.rs`（`tauri-plugin-single-instance` + `CloseRequested` 拦截）、`commands.rs`（`get_close_to_tray` / `set_close_to_tray` / `confirm_exit_app`）、`transfer.rs`（状态同步） |
 | 用户兴趣画像与在线权重（v0.9.0） | — | `recommend.rs`、`db.rs`（`algo_weights` / `eviction_events` / `recommend_feedback`）、`play_monitor.rs`（`last_played_at`） |
 | 变更组注入与 mtime 基线 | —（搬运阶段自动） | `alter.rs`、`transfer.rs`、事件 `transfer://state` |
 | 用户路径配置 | `GameDetailView.vue` | `commands.rs`（`set_version_user_path`）、`anchor.rs` |

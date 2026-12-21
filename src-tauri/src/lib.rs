@@ -18,12 +18,20 @@ pub mod scanner;
 pub mod state;
 pub mod store;
 pub mod transfer;
+pub mod tray;
 
-use tauri::{Emitter, Manager};
+#[cfg(not(test))]
+use std::sync::atomic::Ordering;
+#[cfg(not(test))]
+use tauri::{Emitter, Manager, WindowEvent};
 
+#[cfg(not(test))]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main_window(app);
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -65,8 +73,34 @@ pub fn run() {
             }));
             let engine = state.transfer.clone();
             app.manage(state);
+            if let Err(e) = tray::init_tray(app.handle()) {
+                logger::warn("tray", &format!("系统托盘初始化失败：{e}"));
+            }
             transfer::spawn_scheduler(engine, app.handle().clone());
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if let Some(state) = app.try_state::<state::AppState>() {
+                    if state.allow_exit.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    if tray::get_close_to_tray(&state.db).unwrap_or(true) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        tray::refresh_tray_status(app);
+                        return;
+                    }
+                    if tray::query_transfer_summary(&state.db).active_total() > 0 {
+                        api.prevent_close();
+                        tray::request_app_exit(app);
+                    }
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_repositories,
@@ -141,6 +175,9 @@ pub fn run() {
             commands::set_network_config,
             commands::get_markdown_default_enabled,
             commands::set_markdown_default_enabled,
+            commands::get_close_to_tray,
+            commands::set_close_to_tray,
+            commands::confirm_exit_app,
             commands::search_metadata,
             commands::fetch_metadata,
             commands::detect_game_search_hint,

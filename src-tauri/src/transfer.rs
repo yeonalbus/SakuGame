@@ -985,12 +985,14 @@ pub(crate) fn emit_task_state(app: Option<&AppHandle>, db: &Db, task_id: i64) {
 fn emit_state(app: Option<&AppHandle>, view: Option<TransferTaskView>) {
     if let Some(a) = app {
         let _ = a.emit("transfer://state", view);
+        crate::tray::refresh_tray_status(a);
     }
 }
 
 fn emit_progress(app: Option<&AppHandle>, ev: TransferProgressEvent) {
     if let Some(a) = app {
         let _ = a.emit("transfer://progress", ev);
+        crate::tray::refresh_tray_status(a);
     }
 }
 

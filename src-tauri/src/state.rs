@@ -22,6 +22,8 @@ pub struct AppState {
     /// v0.3.0：元数据抓取取消标志 & 待确认冲突会话
     pub meta_cancel: Arc<AtomicBool>,
     pub meta_sessions: Arc<Mutex<HashMap<String, PendingMetaSession>>>,
+    /// v1.0.0：已确认退出标志（由托盘退出或无活跃任务直接退出时置 true，放行 CloseRequested）
+    pub allow_exit: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -36,6 +38,7 @@ impl AppState {
             play,
             meta_cancel: Arc::new(AtomicBool::new(false)),
             meta_sessions: Arc::new(Mutex::new(HashMap::new())),
+            allow_exit: Arc::new(AtomicBool::new(false)),
         }
     }
 }

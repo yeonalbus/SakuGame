@@ -145,6 +145,10 @@ export const api = {
   getMarkdownDefaultEnabled: () => invoke<boolean>("get_markdown_default_enabled"),
   setMarkdownDefaultEnabled: (enabled: boolean) =>
     invoke<boolean>("set_markdown_default_enabled", { enabled }),
+  getCloseToTray: () => invoke<boolean>("get_close_to_tray"),
+  setCloseToTray: (enabled: boolean) =>
+    invoke<boolean>("set_close_to_tray", { enabled }),
+  confirmExitApp: () => invoke<void>("confirm_exit_app"),
 
   // 黑名单
   listBlocklist: () => invoke<BlocklistRow[]>("list_blocklist"),
@@ -431,6 +435,16 @@ export function onMetadataProgress(
 /** v0.5.0：游玩状态变化（starting / playing / idle，结束类事件可能带 reason） */
 export function onPlayState(cb: (p: PlayStateEvent) => void): Promise<UnlistenFn> {
   return listen<PlayStateEvent>("play://state", (e) => cb(e.payload));
+}
+
+/** v1.0.0：系统托盘菜单直达页面 */
+export function onTrayNavigate(cb: (target: "notes" | "transfer") => void): Promise<UnlistenFn> {
+  return listen<"notes" | "transfer">("tray://navigate", (e) => cb(e.payload));
+}
+
+/** v1.0.0：存在活跃搬运任务时退出前的确认请求 */
+export function onTrayConfirmExit(cb: (activeCount: number) => void): Promise<UnlistenFn> {
+  return listen<number>("tray://confirm-exit", (e) => cb(e.payload));
 }
 
 /** 把后端 AppError（{ kind, message }）转成可读文本 */

@@ -29,11 +29,14 @@ const tab = ref<"repos" | "general" | "network" | "blocklist" | "plugins" | "abo
 // ---- v0.6.0 v3：常规（界面偏好） ----
 /** 「Markdown 渲染默认开关」：仅作用于新建的随笔段落 */
 const markdownDefaultEnabled = ref(false);
+const closeToTrayEnabled = ref(true);
 const generalSaving = ref(false);
 
 async function loadGeneral() {
   try {
-    markdownDefaultEnabled.value = await api.getMarkdownDefaultEnabled();
+    const [md, tray] = await Promise.all([api.getMarkdownDefaultEnabled(), api.getCloseToTray()]);
+    markdownDefaultEnabled.value = md;
+    closeToTrayEnabled.value = tray;
   } catch (e) {
     emit("toast", errorText(e), true);
   }
@@ -49,6 +52,21 @@ async function onMarkdownDefaultChange(e: Event) {
   } catch (err) {
     // 写入失败时回滚复选框显示，避免与后端状态不一致
     markdownDefaultEnabled.value = !next;
+    emit("toast", errorText(err), true);
+  } finally {
+    generalSaving.value = false;
+  }
+}
+
+async function onCloseToTrayChange(e: Event) {
+  if (generalSaving.value) return;
+  const next = (e.target as HTMLInputElement).checked;
+  generalSaving.value = true;
+  try {
+    closeToTrayEnabled.value = await api.setCloseToTray(next);
+    emit("toast", next ? "关闭窗口时将最小化到系统托盘" : "关闭窗口时将直接退出程序");
+  } catch (err) {
+    closeToTrayEnabled.value = !next;
     emit("toast", errorText(err), true);
   } finally {
     generalSaving.value = false;
@@ -779,6 +797,27 @@ onUnmounted(() => {
       <h3>常规</h3>
       <div class="net-form-grid">
         <div class="net-form-row">
+          <span class="net-form-label">关闭窗口时</span>
+          <div class="net-form-ctrl">
+            <label class="net-switch">
+              <input
+                type="checkbox"
+                :checked="closeToTrayEnabled"
+                :disabled="generalSaving"
+                @change="onCloseToTrayChange"
+              />
+              <span class="net-slider" />
+            </label>
+            <span class="faint">
+              {{
+                closeToTrayEnabled
+                  ? "最小化到系统托盘（默认）：隐藏前端窗口，后台继续搬运与游玩统计，可从右下角托盘图标唤起"
+                  : "直接退出程序：点击右上角关闭按钮时结束进程（有活跃搬运任务时会先弹窗确认）"
+              }}
+            </span>
+          </div>
+        </div>
+        <div class="net-form-row">
           <span class="net-form-label">Markdown 渲染默认开关</span>
           <div class="net-form-ctrl">
             <label class="net-switch">
@@ -806,7 +845,7 @@ onUnmounted(() => {
           <span class="general-md-title">支持的 Markdown 格式子集</span>
           <span class="general-md-scope-badge">
             <span class="general-md-scope-dot" />
-            仅作用于「我的随笔」· 段落小标题仅支持行内语法
+            作用于「我的随笔」与「便签」· 段落小标题仅支持行内语法
           </span>
         </div>
         <MarkdownSubsetCard />
