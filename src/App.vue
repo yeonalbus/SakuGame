@@ -32,6 +32,7 @@ import type {
   GameRow,
   HomeScope,
   RepositoryRow,
+  TransferTaskView,
   ViewKey,
 } from "./types";
 
@@ -53,7 +54,84 @@ const games = ref<GameRow[]>([]);
 /** v0.5.0：收藏夹（侧边栏收藏架 / 主页收藏夹视图 / 编辑档案共用同一份数据） */
 const collections = ref<CollectionRow[]>([]);
 const notesCount = ref(0);
+const transferTasks = ref<TransferTaskView[]>([]);
 const loading = ref(true);
+
+const SIDEBAR_MIN = 200;
+const SIDEBAR_MAX = 320;
+const SIDEBAR_DEFAULT = 240;
+const SIDEBAR_STORAGE_KEY = "sakugame_sidebar_width";
+
+function clampSidebarWidth(w: number): number {
+  return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(w)));
+}
+
+function applySidebarWidth(w: number) {
+  document.documentElement.style.setProperty("--sidebar-w", `${clampSidebarWidth(w)}px`);
+}
+
+function loadSavedSidebarWidth(): number {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_STORAGE_KEY);
+    if (!raw) return SIDEBAR_DEFAULT;
+    const n = Number(raw);
+    return Number.isFinite(n) ? clampSidebarWidth(n) : SIDEBAR_DEFAULT;
+  } catch {
+    return SIDEBAR_DEFAULT;
+  }
+}
+
+function onSidebarResize(width: number) {
+  const clamped = clampSidebarWidth(width);
+  applySidebarWidth(clamped);
+  try {
+    localStorage.setItem(SIDEBAR_STORAGE_KEY, String(clamped));
+  } catch {
+    /* 忽略本地存储写入失败 */
+  }
+}
+
+const transferIndicator = computed<{
+  tone: "idle" | "running" | "paused" | "danger";
+  count: number;
+  title: string;
+}>(() => {
+  const active = transferTasks.value.filter(
+    (t) => t.status !== "done" && t.status !== "cancelled",
+  );
+  if (active.length === 0) {
+    return { tone: "idle", count: 0, title: "搬运 · 空闲" };
+  }
+  const hasDanger = active.some((t) => t.status === "error" || t.status === "waiting_confirm");
+  if (hasDanger) {
+    return {
+      tone: "danger",
+      count: active.length,
+      title: `搬运异常或待确认（${active.length} 个任务）`,
+    };
+  }
+  const hasRunning = active.some((t) => t.status === "running" || t.status === "queued");
+  if (hasRunning) {
+    return {
+      tone: "running",
+      count: active.length,
+      title: `搬运进行中（${active.length} 个任务）`,
+    };
+  }
+  return {
+    tone: "paused",
+    count: active.length,
+    title: `搬运已暂停（${active.length} 个任务）`,
+  };
+});
+
+async function reloadTransferTasks() {
+  try {
+    transferTasks.value = await api.listTransfers();
+  } catch {
+    /* 搬运列表刷新失败不打断当前视图 */
+  }
+}
 const homeScope = ref<HomeScope>({ kind: "all" });
 /** 极简「新建收藏」弹窗 */
 const createCollectionOpen = ref(false);
@@ -353,8 +431,9 @@ function onJumpSearch(keyword: string) {
 }
 
 onMounted(async () => {
+  applySidebarWidth(loadSavedSidebarWidth());
   registerScrollContainer("main", mainEl.value);
-  await reload();
+  await Promise.all([reload(), reloadTransferTasks()]);
   unlisteners.push(
     await onScanFinished(() => {
       void reload();
@@ -362,6 +441,7 @@ onMounted(async () => {
   );
   unlisteners.push(
     await onTransferState((t) => {
+      void reloadTransferTasks();
       // 搬运完成 / 回写收尾（或 clean 后写回失败）会改变缓存状态，刷新「缓存」范围与计数
       if (!t || t.status === "done" || (t.direction === "writeback" && t.status === "error")) {
         void reload();
@@ -404,9 +484,11 @@ onUnmounted(() => {
       :collections="collections"
       :counts="counts"
       :notes-count="notesCount"
+      :transfer-status="transferIndicator"
       @navigate="navigate"
       @select-scope="selectScope"
       @create-collection="openCreateCollectionModal"
+      @resize-sidebar="onSidebarResize"
     />
 
     <!-- 自定义无边框标题栏 -->

@@ -57,7 +57,7 @@ const emit = defineEmits<{
     <div class="field">
       <label>仓库类型</label>
       <div
-        class="unit-toggle"
+        class="unit-switch"
         title="HDD：先搬运到缓存池再启动，保护仓库本体；SSD：原地直玩，不占用缓存池。建库后可改，但需先清空该仓库缓存并停止游戏。"
       >
         <button

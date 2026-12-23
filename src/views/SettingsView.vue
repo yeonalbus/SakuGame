@@ -94,16 +94,29 @@ async function onCloseToTrayChange(e: Event) {
 // ---- v0.3.0：网络与代理配置 ----
 const proxyMode = ref<"manual" | "system">("manual");
 const proxyAddr = ref("127.0.0.1:7897");
+const savedProxyMode = ref<"manual" | "system">("manual");
+const savedProxyAddr = ref("127.0.0.1:7897");
 const downloadVideo = ref(false);
 // v0.4.0：允许自签证书（兼容 SteamTools 等加速器）
 const allowInsecureTls = ref(false);
 const networkSaving = ref(false);
 
+const proxyDirty = computed(
+  () =>
+    proxyMode.value !== savedProxyMode.value ||
+    (proxyMode.value === "manual" &&
+      (proxyAddr.value.trim() || "127.0.0.1:7897") !== savedProxyAddr.value),
+);
+
 async function loadNetwork() {
   try {
     const cfg = await api.getNetworkConfig();
-    proxyMode.value = cfg.proxy_mode === "system" ? "system" : "manual";
-    proxyAddr.value = cfg.proxy_addr || "127.0.0.1:7897";
+    const mode = cfg.proxy_mode === "system" ? "system" : "manual";
+    const addr = cfg.proxy_addr || "127.0.0.1:7897";
+    proxyMode.value = mode;
+    proxyAddr.value = addr;
+    savedProxyMode.value = mode;
+    savedProxyAddr.value = addr;
     downloadVideo.value = cfg.download_video;
     allowInsecureTls.value = cfg.allow_insecure_tls;
   } catch (e) {
@@ -112,18 +125,64 @@ async function loadNetwork() {
 }
 
 async function saveNetwork() {
-  if (networkSaving.value) return;
+  if (networkSaving.value || !proxyDirty.value) return;
   networkSaving.value = true;
+  const nextAddr = proxyAddr.value.trim() || "127.0.0.1:7897";
   try {
     await api.setNetworkConfig({
       proxy_mode: proxyMode.value,
-      proxy_addr: proxyAddr.value.trim() || "127.0.0.1:7897",
+      proxy_addr: nextAddr,
       download_video: downloadVideo.value,
       allow_insecure_tls: allowInsecureTls.value,
     });
-    emit("toast", "网络配置已保存");
+    proxyAddr.value = nextAddr;
+    savedProxyMode.value = proxyMode.value;
+    savedProxyAddr.value = nextAddr;
+    emit("toast", "代理配置已保存");
   } catch (e) {
     emit("toast", errorText(e), true);
+  } finally {
+    networkSaving.value = false;
+  }
+}
+
+async function onDownloadVideoChange(e: Event) {
+  if (networkSaving.value) return;
+  const next = (e.target as HTMLInputElement).checked;
+  downloadVideo.value = next;
+  networkSaving.value = true;
+  try {
+    await api.setNetworkConfig({
+      proxy_mode: savedProxyMode.value,
+      proxy_addr: savedProxyAddr.value,
+      download_video: next,
+      allow_insecure_tls: allowInsecureTls.value,
+    });
+    emit("toast", next ? "已开启：下载视频资源到本地" : "已关闭：仅存储视频外链");
+  } catch (err) {
+    downloadVideo.value = !next;
+    emit("toast", errorText(err), true);
+  } finally {
+    networkSaving.value = false;
+  }
+}
+
+async function onAllowInsecureTlsChange(e: Event) {
+  if (networkSaving.value) return;
+  const next = (e.target as HTMLInputElement).checked;
+  allowInsecureTls.value = next;
+  networkSaving.value = true;
+  try {
+    await api.setNetworkConfig({
+      proxy_mode: savedProxyMode.value,
+      proxy_addr: savedProxyAddr.value,
+      download_video: downloadVideo.value,
+      allow_insecure_tls: next,
+    });
+    emit("toast", next ? "已开启：允许自签证书" : "已关闭：严格校验证书");
+  } catch (err) {
+    allowInsecureTls.value = !next;
+    emit("toast", errorText(err), true);
   } finally {
     networkSaving.value = false;
   }
@@ -351,6 +410,8 @@ const cacheRoot = ref("");
 const cacheQuotaValue = ref(10);
 const cacheUnit = ref<"MB" | "GB">("GB");
 const cacheUsage = ref<CacheUsage | null>(null);
+const savedCacheRoot = ref("");
+const savedCacheQuotaBytes = ref(10 * 1024 * 1024 * 1024);
 /** 有缓存或在途任务时只锁「路径」；容量随时可改（受缩容/扩容校验约束） */
 const cachePathLocked = ref(false);
 
@@ -358,6 +419,11 @@ const cacheQuotaBytes = computed(() =>
   cacheUnit.value === "GB"
     ? Math.round(cacheQuotaValue.value * 1024 * 1024 * 1024)
     : Math.round(cacheQuotaValue.value * 1024 * 1024),
+);
+const cacheDirty = computed(
+  () =>
+    cacheRoot.value.trim() !== savedCacheRoot.value ||
+    cacheQuotaBytes.value !== savedCacheQuotaBytes.value,
 );
 const cachePct = computed(() => {
   const u = cacheUsage.value;
@@ -385,7 +451,10 @@ const quotaInvalid = computed(() => {
 async function loadCache() {
   try {
     const [cfg, usage] = await api.getCacheConfig();
-    cacheRoot.value = cfg.root ?? "";
+    const rootVal = cfg.root ?? "";
+    cacheRoot.value = rootVal;
+    savedCacheRoot.value = rootVal.trim();
+    savedCacheQuotaBytes.value = cfg.quota_bytes;
     cacheUsage.value = usage;
     const gb = cfg.quota_bytes / 1024 / 1024 / 1024;
     if (Number.isInteger(gb) && gb >= 1) {
@@ -1057,7 +1126,12 @@ onUnmounted(() => {
           <span class="net-form-label">下载视频资源到本地</span>
           <div class="net-form-ctrl">
             <label class="net-switch">
-              <input v-model="downloadVideo" type="checkbox" />
+              <input
+                type="checkbox"
+                :checked="downloadVideo"
+                :disabled="networkSaving"
+                @change="onDownloadVideoChange"
+              />
               <span class="net-slider" />
             </label>
             <span class="faint">
@@ -1074,7 +1148,12 @@ onUnmounted(() => {
           <span class="net-form-label">允许自签证书（兼容加速器）</span>
           <div class="net-form-ctrl">
             <label class="net-switch">
-              <input v-model="allowInsecureTls" type="checkbox" />
+              <input
+                type="checkbox"
+                :checked="allowInsecureTls"
+                :disabled="networkSaving"
+                @change="onAllowInsecureTlsChange"
+              />
               <span class="net-slider" />
             </label>
             <span class="faint">
@@ -1087,10 +1166,15 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div>
-          <button class="primary" :disabled="networkSaving" @click="saveNetwork">
-            {{ networkSaving ? "保存中..." : "保存网络配置" }}
+        <div class="save-action-row">
+          <button
+            class="primary"
+            :disabled="networkSaving || !proxyDirty"
+            @click="saveNetwork"
+          >
+            {{ networkSaving ? "保存中..." : "保存代理配置" }}
           </button>
+          <span v-if="proxyDirty" class="dirty-hint">有未保存修改</span>
         </div>
       </div>
     </div>
@@ -1158,9 +1242,9 @@ onUnmounted(() => {
               min="1"
               step="1"
             />
-            <div class="unit-toggle">
-              <button :class="{ active: cacheUnit === 'GB' }" @click="cacheUnit = 'GB'">GB</button>
-              <button :class="{ active: cacheUnit === 'MB' }" @click="cacheUnit = 'MB'">MB</button>
+            <div class="unit-switch">
+              <button type="button" :class="{ active: cacheUnit === 'GB' }" @click="cacheUnit = 'GB'">GB</button>
+              <button type="button" :class="{ active: cacheUnit === 'MB' }" @click="cacheUnit = 'MB'">MB</button>
             </div>
           </div>
           <div class="faint">
@@ -1172,9 +1256,12 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <button class="primary" :disabled="quotaInvalid" @click="saveCache">
-          保存缓存池配置
-        </button>
+        <div class="save-action-row">
+          <button class="primary" :disabled="quotaInvalid || !cacheDirty" @click="saveCache">
+            保存缓存池配置
+          </button>
+          <span v-if="cacheDirty && !quotaInvalid" class="dirty-hint">有未保存修改</span>
+        </div>
       </div>
 
       <!-- 下栏：仓库路径（右上角极简扫描状态 + 仅扫描中展开进度条） -->
@@ -1455,14 +1542,18 @@ onUnmounted(() => {
                 </div>
               </div>
               <div class="plugin-right">
-                <button
-                  type="button"
-                  class="switch"
-                  :class="{ on: p.enabled }"
+                <label
+                  class="net-switch"
                   :title="p.enabled ? '点击禁用' : '点击启用'"
-                  :disabled="pluginBusy || Boolean(p.error)"
-                  @click="togglePlugin(p)"
-                />
+                >
+                  <input
+                    type="checkbox"
+                    :checked="p.enabled"
+                    :disabled="pluginBusy || Boolean(p.error)"
+                    @change="togglePlugin(p)"
+                  />
+                  <span class="net-slider" />
+                </label>
                 <div class="plugin-tools">
                   <button
                     v-if="p.settingsSchema.length"
@@ -1490,12 +1581,14 @@ onUnmounted(() => {
                 >
                   <div v-if="field.type === 'boolean'" class="bool-row">
                     <span>{{ field.label }}</span>
-                    <button
-                      type="button"
-                      class="switch"
-                      :class="{ on: Boolean(configValue(p, field.key)) }"
-                      @click="setConfigValue(p, field.key, !configValue(p, field.key))"
-                    />
+                    <label class="net-switch">
+                      <input
+                        type="checkbox"
+                        :checked="Boolean(configValue(p, field.key))"
+                        @change="setConfigValue(p, field.key, !configValue(p, field.key))"
+                      />
+                      <span class="net-slider" />
+                    </label>
                   </div>
                   <template v-else-if="field.type === 'select'">
                     <label class="schema-label">{{ field.label }}</label>
