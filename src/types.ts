@@ -981,6 +981,7 @@ export interface PluginInfo {
   providers: PluginProviderInfo[];
   /** v0.7.0 v2：插件声明的启动器（卡片「启动器 ×N」徽章用） */
   launchers: PluginLauncherDef[];
+  saveDetectors?: { id: string; label: string; description?: string }[];
   settingsSchema: PluginSettingDef[];
   config: Record<string, unknown>;
 }

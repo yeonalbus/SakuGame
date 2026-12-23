@@ -96,10 +96,10 @@ SakuGame/
 | `src/lib.rs` | 模块声明 + Tauri Builder 装配、命令注册 |
 | `src/commands.rs` | Tauri 命令层：仓库 CRUD（含类型切换拦截、路径重叠校验与删除预览）、档案/版本删除预览与联动缓存清理、档案 / 版本读写（含语言、随笔与启动配置）、自定义语言词表与 Markdown 默认开关、可执行文件配置、黑名单、扫描控制、缓存池配置、预检、搬运控制、v0.8.0 SSD → HDD 整游戏入库（`preflight_archive_game` / `start_archive_game` / `retry_archive_failed_files`）、v0.9.0 智能淘汰推荐（`get_eviction_plan` / `get_eviction_plan_for_bytes` / `submit_eviction_feedback` / `detect_cache_changes`）与抽卡推荐（`draw_recommendations` / `count_recommend_pool` / `record_recommend_feedback` / `clear_recommend_cooldown`）、从缓存池移除、启动（HDD 缓存 / SSD 原地 / Steam 协议 / 启动器插件链，与入库双向互斥）、版本运行时状态、在线元数据与手动编辑/图片导入、启动器列表查询、GitHub Releases 更新检查（`check_app_update`）、失效档案管理、应用路径与文件管理器直达、收藏架 CRUD（8 个命令）与游玩次数/时长编辑 |
 | `src/play_monitor.rs` | v0.5.0 游玩统计引擎（v0.7.0 扩展会话级超时）：启动后按版本目录前缀监控进程（`EnumProcesses` + `QueryFullProcessImageNameW`）、防休眠心跳、退场防抖、>30s 计次、45s 增量落盘与退出 flush、`start_with_timeout`（下限 10s）；v0.9.0 在 `add_play_stats` 同步刷新 `last_played_at`（手动编辑统计不刷新）；联动 `save_watch` 在未配置 `user_path` 时自动启停用户目录监听 |
-| `src/save_watch.rs` | 游玩期用户目录变更监听：无提权 Win32 `ReadDirectoryChangesW` 异步监听 6 个 Known Folder、顶层目录黑名单（含 `*` 前缀通配）、多会话共享与自动回收、按根目录特征与父子折叠归约候选目录、纯日志标记 |
+| `src/save_watch.rs` | 游玩期用户目录变更监听：无提权 Win32 `ReadDirectoryChangesW` 异步监听 6 个 Known Folder、顶层目录黑名单（含 `*` 前缀通配）、多会话共享与自动回收、按根目录特征与父子折叠归约候选目录、纯日志标记、游戏退出后台短线程交叉验证合并（路线一 + `save_detectors` 引擎指纹） |
 | `src/metadata.rs` | v0.3.0 元数据模块：Steam 商店页检索/详情、插件数据源分发、代理客户端、媒体本地化与冲突比对管线 |
 | `src/catalog.rs` | v0.4.0 词表引擎：静态 `core` 公开词表（分级 / 作品类型 / 语义标签）+ `RwLock` 运行时激活词表与跨平台标签映射 |
-| `src/plugins.rs` | v0.4.0 扩展插槽引擎（v0.7.0 扩展启动器）：`SakuPlugin/` 扫描与 `plugin.json` 清单解析、插件词表/映射按启用状态并入激活词表、Python 短进程 JSON CLI、插件配置（含 `file`/`select` 控件）与数据源注册、`capabilities.launchers` 分层启动链求值（`resolve_launcher_chain`） |
+| `src/plugins.rs` | v0.4.0 扩展插槽引擎（v0.7.0 扩展启动器）：`SakuPlugin/` 扫描与 `plugin.json` 清单解析、插件词表/映射按启用状态并入激活词表、Python 短进程 JSON CLI、插件配置（含 `file`/`select` 控件）与数据源注册、`capabilities.launchers` 分层启动链求值（`resolve_launcher_chain`）、`capabilities.save_detectors` 引擎指纹探测执行（5s 硬超时） |
 | `src/scanner.rs` | 扫描器：两层枚举（游戏标识层 → 版本标识层）、版本大小递归统计（含子目录）、压缩白名单与分卷聚合、排除名单、根级目录排除、可见性告警 |
 | `src/store.rs` | 两层结构幂等落库：游戏 + 版本 + 可执行文件，重扫保护矩阵，黑名单跳过 |
 | `src/db.rs` | SQLite 持久化层（WAL、外键、schema v18：v2–v17 基础与算法状态表 + v18 `global_notes` 全局便签表及排序索引） |

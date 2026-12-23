@@ -493,7 +493,7 @@ impl PlayMonitor {
             let _ = add_play_stats(&self.db, vid, secs, incr);
         }
         for vid in ended_vids {
-            self.save_watch.finish_and_persist(&self.db, vid);
+            self.save_watch.finish_and_persist(&self.db, vid, true);
         }
         for vid in timeout_vids {
             self.save_watch.cancel_session(vid);
@@ -535,7 +535,7 @@ impl PlayMonitor {
             let _ = add_play_stats(&self.db, vid, secs, incr);
         }
         for vid in ended_vids {
-            self.save_watch.finish_and_persist(&self.db, vid);
+            self.save_watch.finish_and_persist(&self.db, vid, false);
         }
         for vid in cancel_vids {
             self.save_watch.cancel_session(vid);

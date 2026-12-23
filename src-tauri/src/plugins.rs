@@ -65,6 +65,44 @@ pub struct ProviderDef {
     pub entry: ProviderEntry,
 }
 
+/// 存档探测插件能力声明（`capabilities.save_detectors`）
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SaveDetectorDef {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    pub entry: ProviderEntry,
+}
+
+/// 引擎指纹探测单条候选路径（Python 插件 stdout JSON）
+#[derive(Debug, Clone, Deserialize)]
+pub struct SaveDetectorCandidate {
+    pub root_label: String,
+    #[serde(default)]
+    pub top_dir: Option<String>,
+    pub rel_path: String,
+    pub full_path: String,
+    #[serde(default)]
+    pub exists: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// 引擎指纹探测返回结果（Python 插件 stdout JSON）
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct SaveDetectorOutcome {
+    #[serde(default)]
+    pub engine: Option<String>,
+    #[serde(default)]
+    pub save_in_game_dir: bool,
+    #[serde(default)]
+    pub candidates: Vec<SaveDetectorCandidate>,
+}
+
+/// 存档探测短进程硬超时（5 秒）
+pub const SAVE_DETECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CatalogCapability {
     #[serde(default)]
@@ -89,6 +127,9 @@ pub struct PluginCapabilities {
     /// v0.7.0 v2：声明式启动包装器（协议 §2.1）
     #[serde(default)]
     pub launchers: Vec<LauncherDef>,
+    /// 引擎静态指纹存档探测（`capabilities.save_detectors`）
+    #[serde(default)]
+    pub save_detectors: Vec<SaveDetectorDef>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -312,12 +353,22 @@ struct ActiveLauncher {
     launcher: LauncherDef,
 }
 
+#[derive(Debug, Clone)]
+struct ActiveSaveDetector {
+    plugin_id: String,
+    plugin_name: String,
+    dir: PathBuf,
+    detector: SaveDetectorDef,
+}
+
 #[derive(Debug, Clone, Default)]
 struct Registry {
     plugins: Vec<ActivePlugin>,
     providers: Vec<ActiveProvider>,
     /// v0.7.0 v2：已启用插件声明的启动器（启停插件时随扫描重建）
     launchers: Vec<ActiveLauncher>,
+    /// 已启用插件声明的存档探测器
+    save_detectors: Vec<ActiveSaveDetector>,
 }
 
 fn registry() -> &'static RwLock<Registry> {
@@ -392,6 +443,8 @@ pub struct PluginInfo {
     pub providers: Vec<ProviderInfo>,
     /// v0.7.0 v2：插件声明的启动器（卡片「启动器 ×N」徽章用）
     pub launchers: Vec<LauncherDef>,
+    /// 插件声明的存档探测器（卡片「存档探测 ×N」徽章用）
+    pub save_detectors: Vec<SaveDetectorDef>,
     pub settings_schema: Vec<PluginSettingDef>,
     /// 插件私有配置（`plugin_config_<id>`，未设置时为空对象；前端以 `settings_schema.default` 兜底）
     pub config: Value,
@@ -656,11 +709,34 @@ pub(crate) fn scan_root(db: &Db, root: &Path) -> AppResult<Vec<PluginInfo>> {
                 })
         })
         .collect::<Vec<_>>();
+    let save_detectors = plugins
+        .iter()
+        .filter(|p| p.enabled)
+        .flat_map(|p| {
+            p.manifest
+                .capabilities
+                .save_detectors
+                .iter()
+                .filter_map(move |det| {
+                    if det.id.trim().is_empty() || det.entry.script.trim().is_empty() {
+                        record_log(&p.id, "跳过存档探测器：缺少 id 或 entry.script".to_string());
+                        return None;
+                    }
+                    Some(ActiveSaveDetector {
+                        plugin_id: p.id.clone(),
+                        plugin_name: p.name.clone(),
+                        dir: p.dir.clone(),
+                        detector: det.clone(),
+                    })
+                })
+        })
+        .collect::<Vec<_>>();
     if let Ok(mut guard) = registry().write() {
         *guard = Registry {
             plugins,
             providers,
             launchers,
+            save_detectors,
         };
     }
 
@@ -724,6 +800,7 @@ fn plugin_info(
             })
             .collect(),
         launchers: plugin.manifest.capabilities.launchers.clone(),
+        save_detectors: plugin.manifest.capabilities.save_detectors.clone(),
         settings_schema: plugin.manifest.settings_schema.clone(),
         config,
     }
@@ -741,6 +818,7 @@ fn error_info(id: &str, dir: &Path, message: String) -> PluginInfo {
         catalog: None,
         providers: Vec::new(),
         launchers: Vec::new(),
+        save_detectors: Vec::new(),
         settings_schema: Vec::new(),
         config: json!({}),
     }
@@ -1992,6 +2070,87 @@ pub fn match_provider_patterns(input: &str) -> AppResult<Option<SearchHint>> {
     Ok(None)
 }
 
+/// 当前是否存在至少一个已启用的存档探测器插件
+pub fn has_active_save_detectors() -> bool {
+    !snapshot_registry().save_detectors.is_empty()
+}
+
+/// 依次调用全部已启用的 `save_detectors` 插件（单次硬超时 5s，出错/超时仅记日志并跳过）。
+pub fn run_save_detectors(
+    db: &Db,
+    version_dir: &Path,
+    exe_path: Option<&Path>,
+    game_name: &str,
+    known_folders: &HashMap<String, String>,
+) -> Vec<SaveDetectorOutcome> {
+    let reg = snapshot_registry();
+    if reg.save_detectors.is_empty() {
+        return Vec::new();
+    }
+    let python = match detect_python(db) {
+        Ok(p) if p.available => p,
+        Ok(_) => {
+            crate::logger::warn("save_watch", "未检测到可用 Python，跳过存档探测插件");
+            return Vec::new();
+        }
+        Err(e) => {
+            crate::logger::warn("save_watch", &format!("检测 Python 环境失败，跳过存档探测插件: {e}"));
+            return Vec::new();
+        }
+    };
+
+    let mut outcomes = Vec::new();
+    for item in &reg.save_detectors {
+        let cfg = reg
+            .plugins
+            .iter()
+            .find(|p| p.id == item.plugin_id)
+            .and_then(|p| build_config(db, &p.manifest).ok())
+            .unwrap_or_else(|| json!({}));
+
+        let payload = json!({
+            "action": "detect",
+            "version_dir": version_dir.to_string_lossy(),
+            "exe_path": exe_path.map(|p| p.to_string_lossy().to_string()),
+            "game_name": game_name,
+            "known_folders": known_folders,
+            "config": cfg,
+        });
+        let input = payload.to_string();
+        let out = match run_cli(&python, &item.detector.entry, &item.dir, &input, SAVE_DETECT_TIMEOUT) {
+            Ok(o) => o,
+            Err(e) => {
+                let msg = format!("[{}] 调用失败: {e}", item.detector.label);
+                record_log(&item.plugin_id, msg.clone());
+                crate::logger::warn("save_watch", &msg);
+                continue;
+            }
+        };
+        if !out.ok {
+            let reason = if out.timed_out {
+                "执行超时".to_string()
+            } else {
+                format!("退出码 {:?}", out.code)
+            };
+            let msg = format!("[{}] {reason}: {}", item.detector.label, out.stderr.trim());
+            record_log(&item.plugin_id, msg.clone());
+            crate::logger::warn("save_watch", &msg);
+            continue;
+        }
+        match parse_last_json(&out.stdout)
+            .and_then(|v| serde_json::from_value::<SaveDetectorOutcome>(v).map_err(|e| AppError::Internal(e.to_string())))
+        {
+            Ok(parsed) => outcomes.push(parsed),
+            Err(e) => {
+                let msg = format!("[{}] 输出解析失败: {e}", item.detector.label);
+                record_log(&item.plugin_id, msg.clone());
+                crate::logger::warn("save_watch", &msg);
+            }
+        }
+    }
+    outcomes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2765,5 +2924,56 @@ else:
             with_color.group_colors.get("角色").map(String::as_str),
             Some("#e879a9")
         );
+    }
+
+    #[test]
+    fn save_detectors_manifest_and_cli_execution() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = RestoreGlobal;
+
+        let dir = temp_dir("save_detector");
+        let pdir = dir.join("dummy-detector");
+        fs::create_dir_all(&pdir).unwrap();
+        fs::write(
+            pdir.join("plugin.json"),
+            r#"{
+              "schema_version": 1,
+              "id": "dummy-detector",
+              "name": "Dummy Detector",
+              "version": "1.0.0",
+              "capabilities": {
+                "save_detectors": [
+                  {
+                    "id": "fp",
+                    "label": "Test Fingerprint",
+                    "entry": { "script": "detect.py", "args": [] }
+                  }
+                ]
+              }
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            pdir.join("detect.py"),
+            "import json, sys\nreq = json.loads(sys.stdin.readline())\nprint(json.dumps({'engine': 'Unity', 'save_in_game_dir': False, 'candidates': [{'root_label': 'LocalLow', 'top_dir': 'Studio', 'rel_path': 'Studio\\\\Game', 'full_path': req['version_dir'], 'exists': True}]}))\n",
+        )
+        .unwrap();
+
+        let db = Db::open(&dir.join("test.db")).unwrap();
+        let infos = scan_root(&db, &dir).unwrap();
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].save_detectors.len(), 1);
+        assert!(has_active_save_detectors());
+
+        let python = detect_python(&db).unwrap();
+        if python.available {
+            let kf = HashMap::from([("LocalLow".to_string(), dir.to_string_lossy().to_string())]);
+            let outcomes = run_save_detectors(&db, &dir, None, "TestGame", &kf);
+            assert_eq!(outcomes.len(), 1);
+            assert_eq!(outcomes[0].engine.as_deref(), Some("Unity"));
+            assert_eq!(outcomes[0].candidates.len(), 1);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

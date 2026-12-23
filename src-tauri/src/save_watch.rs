@@ -12,11 +12,15 @@ use std::thread::JoinHandle;
 
 use rusqlite::params;
 
+use crate::cache;
 use crate::db::{Db, DEFAULT_SAVE_WATCH_BLACKLIST};
 use crate::error::{AppError, AppResult};
+use crate::locator;
 use crate::models::{
-    DetectedSubdir, DetectedUserPathCandidate, UserPathProbeResult, VersionDetectedUserPaths,
+    DetectedSubdir, DetectedUserPathCandidate, RepositoryLocator, UserPathProbeResult,
+    VersionDetectedUserPaths,
 };
+use crate::plugins::{has_active_save_detectors, run_save_detectors, SaveDetectorOutcome};
 
 const IGNORED_ROOT_FILES: [&str; 4] = ["desktop.ini", "thumbs.db", "ntuser.dat", "ntuser.ini"];
 
@@ -425,20 +429,411 @@ pub fn load_version_detected(db: &Db, version_id: i64) -> AppResult<VersionDetec
     })
 }
 
-pub fn probe_version_user_paths(db: &Db, version_id: i64) -> AppResult<UserPathProbeResult> {
-    let detected = load_version_detected(db, version_id)?;
-    let message = if detected.candidates.is_empty() {
-        Some("没有检测到可疑目录，可能不存在或没有存档过".to_string())
+pub fn known_folders_map() -> HashMap<String, String> {
+    #[cfg(windows)]
+    {
+        resolve_watch_roots()
+            .into_iter()
+            .map(|(k, p)| (k, p.to_string_lossy().to_string()))
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        HashMap::new()
+    }
+}
+
+fn source_rank(source: &str) -> u8 {
+    match source {
+        "both" => 0,
+        "watch" => 1,
+        "fingerprint" => 2,
+        _ => 3,
+    }
+}
+
+fn sort_candidates(list: &mut [DetectedUserPathCandidate]) {
+    list.sort_by(|a, b| {
+        a.log_only
+            .cmp(&b.log_only)
+            .then_with(|| source_rank(&a.source).cmp(&source_rank(&b.source)))
+            .then_with(|| b.file_count.cmp(&a.file_count))
+            .then_with(|| a.rel_path.to_lowercase().cmp(&b.rel_path.to_lowercase()))
+    });
+}
+
+fn shallow_scan_dir(dir: &Path) -> (usize, u64, bool, Vec<String>) {
+    const MAX_FILES: usize = 200;
+    let mut stack = vec![dir.to_path_buf()];
+    let mut file_count = 0usize;
+    let mut total_bytes = 0u64;
+    let mut all_log_only = true;
+    let mut sample_files = Vec::new();
+
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                file_count += 1;
+                total_bytes = total_bytes.saturating_add(meta.len());
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !is_log_only_file(&name) {
+                    all_log_only = false;
+                }
+                if sample_files.len() < 8 {
+                    sample_files.push(name);
+                }
+                if file_count >= MAX_FILES {
+                    return (
+                        file_count,
+                        total_bytes,
+                        file_count > 0 && all_log_only,
+                        sample_files,
+                    );
+                }
+            }
+        }
+    }
+    (
+        file_count,
+        total_bytes,
+        file_count > 0 && all_log_only,
+        sample_files,
+    )
+}
+
+/// 将路线一监听候选与路线二引擎指纹结果做交叉验证合并（纯逻辑，仅采纳磁盘已存在目录）。
+pub fn merge_watch_and_fingerprint(
+    watch_cands: Vec<DetectedUserPathCandidate>,
+    outcomes: &[SaveDetectorOutcome],
+    blacklist: &[String],
+    now: &str,
+) -> (Vec<DetectedUserPathCandidate>, Option<String>, bool) {
+    let mut engine_name: Option<String> = None;
+    let mut save_in_game_dir = false;
+
+    for out in outcomes {
+        if engine_name.is_none() {
+            if let Some(eng) = out.engine.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                engine_name = Some(eng.to_string());
+            }
+        }
+        if out.save_in_game_dir {
+            save_in_game_dir = true;
+        }
+    }
+
+    let mut map: HashMap<String, DetectedUserPathCandidate> = HashMap::new();
+    for item in watch_cands {
+        if !matches_blacklist(&item.top_dir, blacklist) && Path::new(&item.full_path).is_dir() {
+            map.insert(item.full_path.to_lowercase(), item);
+        }
+    }
+
+    for out in outcomes {
+        let out_engine = out
+            .engine
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        for fp in &out.candidates {
+            let full_trimmed = fp.full_path.trim();
+            if full_trimmed.is_empty() {
+                continue;
+            }
+            let full_path_obj = Path::new(full_trimmed);
+            // 选项 A：仅采纳磁盘上已存在的目录
+            if !full_path_obj.is_dir() {
+                continue;
+            }
+
+            let rel_norm = fp.rel_path.replace('/', "\\").trim_matches('\\').to_string();
+            let top_dir = fp
+                .top_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    rel_norm
+                        .split('\\')
+                        .next()
+                        .unwrap_or_default()
+                        .to_string()
+                });
+            if matches_blacklist(&top_dir, blacklist) {
+                continue;
+            }
+
+            let key = full_trimmed.to_lowercase();
+            if let Some(existing) = map.get_mut(&key) {
+                if existing.source == "watch" || existing.source == "both" {
+                    existing.source = "both".to_string();
+                }
+                if existing.engine.is_none() {
+                    existing.engine = out_engine.clone();
+                }
+            } else {
+                let (file_count, total_bytes, log_only, sample_files) =
+                    shallow_scan_dir(full_path_obj);
+                map.insert(
+                    key,
+                    DetectedUserPathCandidate {
+                        root_label: fp.root_label.clone(),
+                        top_dir,
+                        rel_path: if rel_norm.is_empty() {
+                            full_trimmed.to_string()
+                        } else {
+                            rel_norm
+                        },
+                        full_path: full_trimmed.to_string(),
+                        subdirs: Vec::new(),
+                        file_count,
+                        total_bytes,
+                        log_only,
+                        sample_files,
+                        detected_at: now.to_string(),
+                        source: "fingerprint".to_string(),
+                        engine: out_engine.clone(),
+                    },
+                );
+            }
+        }
+    }
+
+    let mut merged: Vec<DetectedUserPathCandidate> = map.into_values().collect();
+    sort_candidates(&mut merged);
+    (merged, engine_name, save_in_game_dir)
+}
+
+fn join_rel_path(base: &Path, rel: &str) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for seg in rel.replace('\\', "/").split('/') {
+        if !seg.is_empty() && seg != "." {
+            out.push(seg);
+        }
+    }
+    out
+}
+
+/// 解析版本的本地可探测目录 `(version_dir, selected_exe_abs, game_display_name)`。
+///
+/// 优先使用缓存池副本；否则在仓库在线时解析仓库路径。版本未缓存且仓库离线时返回 `Ok(None)`。
+pub fn resolve_version_probe_target(
+    db: &Db,
+    version_id: i64,
+) -> AppResult<Option<(PathBuf, Option<PathBuf>, String)>> {
+    let info = db.with(|conn| {
+        let (repo_id, rel_root, storage_type, is_offline, ver_rel, game_name): (
+            i64,
+            String,
+            String,
+            i64,
+            String,
+            String,
+        ) = conn
+            .query_row(
+                "SELECT r.id, r.relative_root, r.storage_type, r.is_offline, gv.relative_path, g.display_name
+                 FROM game_versions gv
+                 JOIN games g ON g.id = gv.game_id
+                 JOIN repositories r ON r.id = g.repository_id
+                 WHERE gv.id = ?1",
+                params![version_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .map_err(|_| AppError::VersionNotFound(version_id))?;
+
+        let cache_rel: Option<String> = conn
+            .query_row(
+                "SELECT relative_path FROM cache_entries WHERE version_id=?1 AND status='ok'",
+                params![version_id],
+                |r| r.get(0),
+            )
+            .ok();
+
+        let exe_rel: Option<String> = conn
+            .query_row(
+                "SELECT relative_path FROM game_version_executables WHERE version_id=?1 AND is_selected=1 LIMIT 1",
+                params![version_id],
+                |r| r.get(0),
+            )
+            .ok();
+
+        let mut stmt = conn.prepare(
+            "SELECT kind, path_template, last_ok_at FROM repository_locators WHERE repository_id=?1",
+        )?;
+        let locators: Vec<RepositoryLocator> = stmt
+            .query_map(params![repo_id], |r| {
+                Ok(RepositoryLocator {
+                    kind: r.get(0)?,
+                    path_template: r.get(1)?,
+                    last_ok_at: r.get(2)?,
+                })
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+
+        Ok((
+            rel_root,
+            storage_type,
+            is_offline != 0,
+            ver_rel,
+            game_name,
+            cache_rel,
+            exe_rel,
+            locators,
+        ))
+    })?;
+
+    let (rel_root, _storage_type, is_offline, ver_rel, game_name, cache_rel, exe_rel, locators) =
+        info;
+
+    let version_dir = if let Some(crel) = cache_rel {
+        let pool = cache::pool_root(db)?;
+        let dir = join_rel_path(&pool, &crel);
+        if dir.is_dir() {
+            Some(dir)
+        } else {
+            None
+        }
+    } else if !is_offline {
+        locator::resolve(&locators).and_then(|(_, root)| {
+            let repo_root = join_rel_path(Path::new(&root), &rel_root);
+            let dir = join_rel_path(&repo_root, &ver_rel);
+            if dir.is_dir() {
+                Some(dir)
+            } else {
+                None
+            }
+        })
     } else {
         None
     };
+
+    let Some(ver_dir) = version_dir else {
+        return Ok(None);
+    };
+
+    let exe_abs = exe_rel.map(|rel| {
+        let prefix = format!("{}/", ver_rel.trim_end_matches('/'));
+        let sub = rel
+            .replace('\\', "/")
+            .strip_prefix(&prefix)
+            .map(|s| s.to_string())
+            .unwrap_or(rel);
+        join_rel_path(&ver_dir, &sub)
+    });
+
+    Ok(Some((ver_dir, exe_abs, game_name)))
+}
+
+fn persist_candidates_snapshot(
+    db: &Db,
+    version_id: i64,
+    candidates: &[DetectedUserPathCandidate],
+    checked_at: Option<&str>,
+) -> AppResult<()> {
+    let next_json =
+        serde_json::to_string(candidates).map_err(|e| AppError::Internal(e.to_string()))?;
+    db.with(|conn| {
+        if let Some(ts) = checked_at {
+            conn.execute(
+                "UPDATE game_versions SET detected_user_paths_json=?1, save_watch_checked_at=?2 WHERE id=?3",
+                params![next_json, ts, version_id],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE game_versions SET detected_user_paths_json=?1 WHERE id=?2",
+                params![next_json, version_id],
+            )?;
+        }
+        Ok(())
+    })
+}
+
+pub fn probe_version_user_paths(db: &Db, version_id: i64) -> AppResult<UserPathProbeResult> {
+    let detected = load_version_detected(db, version_id)?;
+    let has_plugins = has_active_save_detectors();
+    if !has_plugins {
+        let message = if detected.candidates.is_empty() {
+            Some("没有检测到可疑目录，可能不存在或没有存档过".to_string())
+        } else {
+            None
+        };
+        return Ok(UserPathProbeResult {
+            version_id,
+            has_detector_plugins: false,
+            save_in_game_dir: false,
+            engine_name: None,
+            repo_offline: false,
+            candidates: detected.candidates,
+            message,
+        });
+    }
+
+    let target = resolve_version_probe_target(db, version_id)?;
+    let Some((ver_dir, exe_opt, game_name)) = target else {
+        let has_watch = !detected.candidates.is_empty();
+        return Ok(UserPathProbeResult {
+            version_id,
+            has_detector_plugins: true,
+            save_in_game_dir: false,
+            engine_name: None,
+            repo_offline: !has_watch,
+            candidates: detected.candidates,
+            message: if has_watch {
+                None
+            } else {
+                Some("当前版本未缓存且仓库离线，无法进行引擎探测".to_string())
+            },
+        });
+    };
+
+    let known = known_folders_map();
+    let outcomes = run_save_detectors(db, &ver_dir, exe_opt.as_deref(), &game_name, &known);
+    let blacklist = load_blacklist(db)?;
+    let now = Db::now();
+    let (merged, engine_name, save_in_game_dir) =
+        merge_watch_and_fingerprint(detected.candidates, &outcomes, &blacklist, &now);
+
+    if !merged.is_empty() {
+        let _ = persist_candidates_snapshot(db, version_id, &merged, None);
+    }
+
+    let message = if !merged.is_empty() {
+        None
+    } else if save_in_game_dir {
+        Some("存档文件位于游戏文件夹中，无需额外配置用户目录".to_string())
+    } else {
+        Some("没有检测到可疑目录，可能不存在或没有存档过".to_string())
+    };
+
     Ok(UserPathProbeResult {
         version_id,
-        has_detector_plugins: false,
-        save_in_game_dir: false,
-        engine_name: None,
+        has_detector_plugins: true,
+        save_in_game_dir,
+        engine_name,
         repo_offline: false,
-        candidates: detected.candidates,
+        candidates: merged,
         message,
     })
 }
@@ -629,7 +1024,7 @@ impl SaveWatchManager {
         }
     }
 
-    pub fn finish_and_persist(&self, db: &Db, version_id: i64) {
+    pub fn finish_and_persist(&self, db: &Arc<Db>, version_id: i64, run_plugins: bool) {
         let (events, runtime_to_stop) = {
             let mut guard = match self.state.lock() {
                 Ok(g) => g,
@@ -665,6 +1060,32 @@ impl SaveWatchManager {
                 "save_watch",
                 &format!("落盘用户目录检测结果失败 version_id={version_id}: {e}"),
             );
+            return;
+        }
+
+        if run_plugins && has_active_save_detectors() {
+            let db_bg = Arc::clone(db);
+            std::thread::spawn(move || {
+                let Ok(Some((ver_dir, exe_opt, game_name))) =
+                    resolve_version_probe_target(&db_bg, version_id)
+                else {
+                    return;
+                };
+                let known = known_folders_map();
+                let outcomes =
+                    run_save_detectors(&db_bg, &ver_dir, exe_opt.as_deref(), &game_name, &known);
+                if outcomes.is_empty() {
+                    return;
+                }
+                let Ok(current) = load_version_detected(&db_bg, version_id) else {
+                    return;
+                };
+                let bl = load_blacklist(&db_bg).unwrap_or_else(|_| default_blacklist());
+                let ts = Db::now();
+                let (merged, _, _) =
+                    merge_watch_and_fingerprint(current.candidates, &outcomes, &bl, &ts);
+                let _ = persist_candidates_snapshot(&db_bg, version_id, &merged, Some(&ts));
+            });
         }
     }
 }
@@ -1262,6 +1683,117 @@ mod tests {
         assert_eq!(hit.candidates.len(), 1);
         assert_eq!(hit.candidates[0].source, "watch");
         assert!(hit.message.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_watch_and_fingerprint_handles_both_log_only_and_missing_dirs() {
+        use crate::plugins::SaveDetectorCandidate;
+
+        let dir = std::env::temp_dir().join(format!(
+            "sakugame_merge_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let save_dir = dir.join("StudioA").join("GameSave");
+        let log_dir = dir.join("StudioB").join("LogOnlyGame");
+        let fp_only_dir = dir.join("StudioC").join("FpOnlyGame");
+        let missing_dir = dir.join("StudioD").join("NotCreatedYet");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::create_dir_all(&fp_only_dir).unwrap();
+        std::fs::write(save_dir.join("save01.dat"), b"save").unwrap();
+        std::fs::write(log_dir.join("Player.log"), b"log").unwrap();
+        std::fs::write(fp_only_dir.join("sys.dat"), b"fp").unwrap();
+
+        let watch_cands = vec![
+            DetectedUserPathCandidate {
+                root_label: "LocalLow".into(),
+                top_dir: "StudioA".into(),
+                rel_path: r"StudioA\GameSave".into(),
+                full_path: save_dir.to_string_lossy().to_string(),
+                subdirs: Vec::new(),
+                file_count: 1,
+                total_bytes: 4,
+                log_only: false,
+                sample_files: vec!["save01.dat".into()],
+                detected_at: "2026-12-23T18:00:00Z".into(),
+                source: "watch".into(),
+                engine: None,
+            },
+            DetectedUserPathCandidate {
+                root_label: "LocalLow".into(),
+                top_dir: "StudioB".into(),
+                rel_path: r"StudioB\LogOnlyGame".into(),
+                full_path: log_dir.to_string_lossy().to_string(),
+                subdirs: Vec::new(),
+                file_count: 1,
+                total_bytes: 3,
+                log_only: true,
+                sample_files: vec!["Player.log".into()],
+                detected_at: "2026-12-23T18:00:00Z".into(),
+                source: "watch".into(),
+                engine: None,
+            },
+        ];
+
+        let outcomes = vec![SaveDetectorOutcome {
+            engine: Some("Unity".into()),
+            save_in_game_dir: true,
+            candidates: vec![
+                SaveDetectorCandidate {
+                    root_label: "LocalLow".into(),
+                    top_dir: Some("StudioA".into()),
+                    rel_path: r"StudioA\GameSave".into(),
+                    full_path: save_dir.to_string_lossy().to_string(),
+                    exists: true,
+                    reason: None,
+                },
+                SaveDetectorCandidate {
+                    root_label: "LocalLow".into(),
+                    top_dir: Some("StudioB".into()),
+                    rel_path: r"StudioB\LogOnlyGame".into(),
+                    full_path: log_dir.to_string_lossy().to_string(),
+                    exists: true,
+                    reason: None,
+                },
+                SaveDetectorCandidate {
+                    root_label: "LocalLow".into(),
+                    top_dir: Some("StudioC".into()),
+                    rel_path: r"StudioC\FpOnlyGame".into(),
+                    full_path: fp_only_dir.to_string_lossy().to_string(),
+                    exists: true,
+                    reason: None,
+                },
+                SaveDetectorCandidate {
+                    root_label: "LocalLow".into(),
+                    top_dir: Some("StudioD".into()),
+                    rel_path: r"StudioD\NotCreatedYet".into(),
+                    full_path: missing_dir.to_string_lossy().to_string(),
+                    exists: false,
+                    reason: None,
+                },
+            ],
+        }];
+
+        let (merged, eng, in_game) =
+            merge_watch_and_fingerprint(watch_cands, &outcomes, &[], "2026-12-23T18:05:00Z");
+        assert_eq!(eng.as_deref(), Some("Unity"));
+        assert!(in_game);
+        assert_eq!(merged.len(), 3, "不存在于磁盘的 NotCreatedYet 应被过滤");
+
+        assert_eq!(merged[0].rel_path, r"StudioA\GameSave");
+        assert_eq!(merged[0].source, "both");
+        assert!(!merged[0].log_only);
+
+        assert_eq!(merged[1].rel_path, r"StudioC\FpOnlyGame");
+        assert_eq!(merged[1].source, "fingerprint");
+        assert!(!merged[1].log_only);
+
+        assert_eq!(merged[2].rel_path, r"StudioB\LogOnlyGame");
+        assert_eq!(merged[2].source, "both");
+        assert!(merged[2].log_only, "双命中时仍须保留纯日志降权");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

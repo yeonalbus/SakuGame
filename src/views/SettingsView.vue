@@ -1353,6 +1353,13 @@ onUnmounted(() => {
                   <span v-if="p.launchers?.length" class="cap-badge launch" title="可在「编辑档案 → 插件配置」中勾选">
                     启动器 ×{{ p.launchers.length }}
                   </span>
+                  <span
+                    v-if="p.saveDetectors?.length"
+                    class="cap-badge"
+                    title="用于游戏退出交叉验证与用户路径自动探测"
+                  >
+                    存档探测 ×{{ p.saveDetectors.length }}
+                  </span>
                   <span v-if="p.catalog?.badge" class="cap-badge">{{ p.catalog.badge }}</span>
                 </div>
               </div>
