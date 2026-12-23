@@ -12073,3 +12073,102 @@ mark.subpage-hl {
   border-radius: 3px;
   padding: 0 2px;
 }
+
+/* ============================================================================
+   设置页「仓库管理」Tab 交互优化
+   ============================================================================ */
+
+.path-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.path-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.path-input-row button {
+  flex-shrink: 0;
+}
+
+.repo-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.repo-sec-head h3 {
+  margin: 0;
+}
+
+.scan-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+
+.scan-status-pill .scan-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.scan-status-pill.running {
+  color: #9cb7ff;
+  border-color: rgba(91, 140, 255, 0.35);
+  background: rgba(91, 140, 255, 0.1);
+}
+
+.scan-status-pill.running .scan-dot {
+  background: var(--accent);
+}
+
+.scan-status-pill.paused {
+  color: #f0c36d;
+  border-color: rgba(229, 169, 60, 0.35);
+  background: rgba(229, 169, 60, 0.1);
+}
+
+.scan-status-pill.paused .scan-dot {
+  background: #e5a93c;
+}
+
+.warn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.warn-close-btn {
+  padding: 2px 5px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-dim);
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.warn-close-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.repo-inline-editor {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}

@@ -6,6 +6,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorText, formatBytes, onScanFailed, onScanFinished, onScanProgress } from "../api";
 import MissingGamesDialog from "../components/MissingGamesDialog.vue";
+import RepositoryForm from "../components/RepositoryForm.vue";
 import SettingsIgnoreListSubpage from "../components/SettingsIgnoreListSubpage.vue";
 import { askConfirm } from "../confirm";
 import type {
@@ -280,7 +281,7 @@ const saveWatchBlacklist = ref<SaveWatchBlacklistEntry[]>([]);
 const saveWatchBlacklistBusy = ref(false);
 const progress = ref<ScanProgress | null>(null);
 const version = ref("");
-const showForm = ref(false);
+const showCreateForm = ref(false);
 const busy = ref(false);
 const missingDialogRepo = ref<{ id: number; name: string } | null>(null);
 
@@ -334,6 +335,7 @@ const lastWarnings = ref<{
 } | null>(null);
 
 const form = reactive({
+  name: "",
   drive: "",
   ip: "",
   host: "",
@@ -566,25 +568,67 @@ function lastSegment(path: string): string {
   return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
 }
 
-/** v0.7.0：从现有仓库回填表单（编辑流程） */
+/** v0.7.0：从现有仓库回填表单（就地编辑流程） */
 function startEdit(repo: RepositoryRow) {
+  if (editingRepoId.value === repo.id) {
+    resetRepoForm();
+    return;
+  }
   const locatorOf = (kind: string) =>
     repo.locators.find((l) => l.kind === kind)?.path_template ?? "";
-  form.drive = locatorOf("drive");
+  const drive = locatorOf("drive");
+  form.name = repo.name === drive ? "" : repo.name;
+  form.drive = drive;
   form.ip = locatorOf("ip");
   form.host = locatorOf("host");
   form.storageType = repo.storage_type;
+  showCreateForm.value = false;
   editingRepoId.value = repo.id;
-  showForm.value = true;
 }
 
 function resetRepoForm() {
+  form.name = "";
   form.drive = "";
   form.ip = "";
   form.host = "";
   form.storageType = "hdd";
   editingRepoId.value = null;
-  showForm.value = false;
+  showCreateForm.value = false;
+}
+
+function toggleCreateForm() {
+  if (showCreateForm.value) {
+    resetRepoForm();
+  } else {
+    resetRepoForm();
+    showCreateForm.value = true;
+  }
+}
+
+async function browseDirectory(currentPath: string): Promise<string | null> {
+  try {
+    const picked = await openDialog({
+      multiple: false,
+      directory: true,
+      defaultPath: currentPath.trim() || undefined,
+    });
+    const path = Array.isArray(picked) ? picked[0] : picked;
+    return typeof path === "string" && path ? path : null;
+  } catch (e) {
+    emit("toast", errorText(e), true);
+    return null;
+  }
+}
+
+async function browseCacheRoot() {
+  if (cachePathLocked.value) return;
+  const picked = await browseDirectory(cacheRoot.value);
+  if (picked) cacheRoot.value = picked;
+}
+
+async function browseRepoDrive() {
+  const picked = await browseDirectory(form.drive);
+  if (picked) form.drive = picked;
 }
 
 async function submitRepo() {
@@ -597,7 +641,9 @@ async function submitRepo() {
   if (form.ip.trim()) locators.push({ kind: "ip", path_template: form.ip.trim() });
   if (form.host.trim()) locators.push({ kind: "host", path_template: form.host.trim() });
 
+  const customName = form.name.trim();
   const payload: NewRepository = {
+    name: customName || null,
     relative_root: lastSegment(drive),
     locators,
     storage_type: form.storageType,
@@ -1083,11 +1129,21 @@ onUnmounted(() => {
 
         <div class="field">
           <label>缓存池路径</label>
-          <input
-            v-model="cacheRoot"
-            :disabled="cachePathLocked"
-            placeholder="例如 D:\SakuCache"
-          />
+          <div class="path-input-row">
+            <input
+              v-model="cacheRoot"
+              :disabled="cachePathLocked"
+              placeholder="例如 D:\SakuCache"
+            />
+            <button
+              type="button"
+              class="sm"
+              :disabled="cachePathLocked"
+              @click="browseCacheRoot"
+            >
+              浏览…
+            </button>
+          </div>
           <div v-if="cachePathLocked" class="faint">
             已有缓存或搬运任务，路径已锁定；请先清空缓存池再修改
           </div>
@@ -1121,9 +1177,23 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <!-- 上栏：进度区 -->
-      <div class="progress-area">
-        <div v-if="progress">
+      <!-- 下栏：仓库路径（右上角极简扫描状态 + 仅扫描中展开进度条） -->
+      <div class="section">
+        <div class="repo-sec-head">
+          <h3>仓库路径</h3>
+          <span
+            class="scan-status-pill"
+            :class="paused ? 'paused' : progress ? 'running' : 'idle'"
+            :title="progress ? progress.current || '扫描中' : '当前没有正在进行的扫描'"
+          >
+            <span class="scan-dot" />
+            <template v-if="paused">已暂停 {{ pct }}%</template>
+            <template v-else-if="progress">扫描中 {{ pct }}%</template>
+            <template v-else>空闲</template>
+          </span>
+        </div>
+
+        <div v-if="progress" class="progress-area">
           <div class="progress-row">
             <span>{{ progress.done }} / {{ progress.total }}</span>
             <span class="muted">
@@ -1140,30 +1210,44 @@ onUnmounted(() => {
             <button class="danger" @click="cancel">取消</button>
           </div>
         </div>
-        <div v-else class="muted">当前没有正在进行的扫描</div>
-      </div>
 
-      <!-- 可见性告警明细 -->
-      <div v-if="lastWarnings && warningTotal > 0" class="warn-box">
-        <div class="warn-title">上次扫描告警（{{ warningTotal }}）</div>
-        <div v-if="lastWarnings.root_loose_files" class="warn-line">
-          · 仓库根目录下有 {{ lastWarnings.root_loose_files }} 个散落文件未被识别（请放入子目录）
+        <!-- 可见性告警明细 -->
+        <div v-if="lastWarnings && warningTotal > 0" class="warn-box">
+          <div class="warn-head">
+            <div class="warn-title">上次扫描告警（{{ warningTotal }}）</div>
+            <button
+              type="button"
+              class="warn-close-btn"
+              title="收起告警"
+              @click="lastWarnings = null"
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linecap="round"
+              >
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+          <div v-if="lastWarnings.root_loose_files" class="warn-line">
+            · 仓库根目录下有 {{ lastWarnings.root_loose_files }} 个散落文件未被识别（请放入子目录）
+          </div>
+          <div v-if="lastWarnings.truncated_with_version_dirs" class="warn-line">
+            · {{ lastWarnings.truncated_with_version_dirs }} 个目录因自身含直属 .exe 或压缩包被截断，其子目录未参与版本识别
+          </div>
+          <div v-if="lastWarnings.enum_failed" class="warn-line">
+            · {{ lastWarnings.enum_failed }} 个目录枚举失败（权限 / 长路径 / 网络）
+          </div>
+          <div v-if="lastWarnings.anchor_failed" class="warn-line">
+            · {{ lastWarnings.anchor_failed }} 个版本的 .SakuAnchor.json 写入失败（仓库只读 / 网络异常 / 权限），
+            该版本将退回仓库定位方式寻找路径
+          </div>
         </div>
-        <div v-if="lastWarnings.truncated_with_version_dirs" class="warn-line">
-          · {{ lastWarnings.truncated_with_version_dirs }} 个目录因自身含直属 .exe 或压缩包被截断，其子目录未参与版本识别
-        </div>
-        <div v-if="lastWarnings.enum_failed" class="warn-line">
-          · {{ lastWarnings.enum_failed }} 个目录枚举失败（权限 / 长路径 / 网络）
-        </div>
-        <div v-if="lastWarnings.anchor_failed" class="warn-line">
-          · {{ lastWarnings.anchor_failed }} 个版本的 .SakuAnchor.json 写入失败（仓库只读 / 网络异常 / 权限），
-          该版本将退回仓库定位方式寻找路径
-        </div>
-      </div>
-
-      <!-- 下栏：扫描按钮 + 路径条目 -->
-      <div class="section">
-        <h3>仓库路径</h3>
 
         <div v-for="r in repos" :key="r.id" class="repo-item">
           <div class="repo-head">
@@ -1203,7 +1287,9 @@ onUnmounted(() => {
             <div style="display: flex; gap: 6px">
               <button :disabled="scanning || busy" @click="scan(r)">扫描</button>
               <button @click="checkRepo(r)">检测</button>
-              <button :disabled="scanning || busy" @click="startEdit(r)">编辑</button>
+              <button :disabled="scanning || busy" @click="startEdit(r)">
+                {{ editingRepoId === r.id ? "收起编辑" : "编辑" }}
+              </button>
               <button class="danger" :disabled="scanning" @click="removeRepo(r)">删除</button>
             </div>
           </div>
@@ -1226,6 +1312,19 @@ onUnmounted(() => {
           <div class="faint" style="margin-top: 4px">
             上次扫描：{{ fmtTime(r.last_scan_at) }}
           </div>
+
+          <div v-if="editingRepoId === r.id" class="repo-inline-editor">
+            <RepositoryForm
+              :form="form"
+              editing
+              :default-name-placeholder="
+                form.drive ? `留空默认显示 ${form.drive}` : '可选，留空默认显示盘符路径'
+              "
+              @submit="submitRepo"
+              @cancel="resetRepoForm"
+              @browse-drive="browseRepoDrive"
+            />
+          </div>
         </div>
 
         <div v-if="repos.length === 0" class="faint" style="padding: 12px 0">
@@ -1235,61 +1334,21 @@ onUnmounted(() => {
         <button
           class="primary"
           style="margin-top: 6px"
-          @click="showForm ? resetRepoForm() : (showForm = true)"
+          @click="toggleCreateForm"
         >
-          {{ showForm ? "收起" : "添加路径" }}
+          {{ showCreateForm ? "收起" : "添加路径" }}
         </button>
 
-        <div v-if="showForm" class="repo-item" style="margin-top: 12px">
-          <div v-if="editingRepoId !== null" class="faint" style="margin-bottom: 8px">
-            正在编辑已有仓库：#{{ editingRepoId }}（修改后点「保存修改」）
-          </div>
-          <div class="field">
-            <label>盘符路径 *</label>
-            <input v-model="form.drive" placeholder="例如 Z:\Game" />
-          </div>
-          <div class="field">
-            <label>IP 路径</label>
-            <input v-model="form.ip" placeholder="可选，例如 \\192.168.1.10\资源盘\Game" />
-          </div>
-          <div class="field">
-            <label>主机名路径</label>
-            <input v-model="form.host" placeholder="可选，例如 \\nas\资源盘\Game" />
-          </div>
-          <!-- v0.7.0：仓库类型 -->
-          <div class="field">
-            <label>仓库类型</label>
-            <div
-              class="unit-toggle"
-              title="HDD：先搬运到缓存池再启动，保护仓库本体；SSD：原地直玩，不占用缓存池。建库后可改，但需先清空该仓库缓存并停止游戏。"
-            >
-              <button
-                type="button"
-                :class="{ active: form.storageType === 'hdd' }"
-                @click="form.storageType = 'hdd'"
-              >
-                HDD（默认）
-              </button>
-              <button
-                type="button"
-                :class="{ active: form.storageType === 'ssd' }"
-                @click="form.storageType = 'ssd'"
-              >
-                SSD
-              </button>
-            </div>
-          </div>
-          <div class="faint" style="margin: 4px 0 12px">
-            盘符为必填；检测与扫描时按 盘符 → IP → 主机名 的可达性依次尝试。<br />
-            HDD：先搬运到缓存池再启动，保护仓库本体；SSD：原地直玩，不占用缓存池。
-            建库后可改类型，但需先清空该仓库缓存并停止游戏。
-          </div>
-          <div style="display: flex; gap: 8px">
-            <button class="primary" @click="submitRepo">
-              {{ editingRepoId !== null ? "保存修改" : "确认添加" }}
-            </button>
-            <button v-if="editingRepoId !== null" @click="resetRepoForm">取消编辑</button>
-          </div>
+        <div v-if="showCreateForm" class="repo-item" style="margin-top: 12px">
+          <RepositoryForm
+            :form="form"
+            :default-name-placeholder="
+              form.drive ? `留空默认显示 ${form.drive}` : '可选，留空默认显示盘符路径'
+            "
+            @submit="submitRepo"
+            @cancel="resetRepoForm"
+            @browse-drive="browseRepoDrive"
+          />
         </div>
       </div>
     </div>

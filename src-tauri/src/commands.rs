@@ -2401,8 +2401,10 @@ fn absolute_path(conn: &Connection, row: &GameRow) -> AppResult<Option<String>> 
 fn repository_display_name(payload: &NewRepository) -> String {
     payload
         .name
-        .clone()
-        .filter(|n| !n.trim().is_empty())
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
         .or_else(|| {
             payload
                 .locators
@@ -9678,5 +9680,36 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn repository_display_name_trims_custom_or_falls_back_to_drive() {
+        use crate::models::NewLocator;
+        let with_custom = NewRepository {
+            name: Some("  主力游戏库  ".to_string()),
+            share_name: None,
+            relative_root: "Game".to_string(),
+            locators: vec![NewLocator {
+                kind: "drive".to_string(),
+                path_template: r"Z:\Game".to_string(),
+            }],
+            storage_type: "hdd".to_string(),
+        };
+        assert_eq!(repository_display_name(&with_custom), "主力游戏库");
+
+        let with_blank = NewRepository {
+            name: Some("   ".to_string()),
+            share_name: None,
+            relative_root: "common".to_string(),
+            locators: vec![NewLocator {
+                kind: "drive".to_string(),
+                path_template: r"G:\Games\Steam\steamapps\common".to_string(),
+            }],
+            storage_type: "ssd".to_string(),
+        };
+        assert_eq!(
+            repository_display_name(&with_blank),
+            r"G:\Games\Steam\steamapps\common"
+        );
     }
 }
