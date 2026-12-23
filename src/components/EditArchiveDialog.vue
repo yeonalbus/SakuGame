@@ -13,6 +13,7 @@ import type {
   ActiveGroupInfo,
   AlterSummary,
   CollectionRow,
+  DetectedUserPathCandidate,
   ExecutableRow,
   ExeCandidate,
   GameCustomLink,
@@ -24,6 +25,7 @@ import type {
   LaunchMode,
   MetadataDetailSection,
   PlayStatus,
+  VersionDetectedUserPaths,
   VersionState,
 } from "../types";
 
@@ -208,6 +210,7 @@ const customLanguages = ref<string[]>([]);
 
 const states = ref<Record<number, VersionState>>({});
 const alters = ref<Record<number, AlterSummary>>({});
+const detectedByVer = ref<Record<number, VersionDetectedUserPaths>>({});
 
 const deepOpen = ref(false);
 const deepCandidates = ref<ExeCandidate[]>([]);
@@ -1641,7 +1644,10 @@ function resetFromDetail() {
   void loadCustomLanguages();
   void loadLaunchers();
   void reloadStates();
-  if (activeVersion.value) void loadAlter(activeVersion.value.id);
+  if (activeVersion.value) {
+    void loadAlter(activeVersion.value.id);
+    void loadDetectedUserPaths(activeVersion.value.id);
+  }
 }
 
 /** 父组件 reload 后：补新版本、清已删版本，不覆盖用户正在编辑的草稿 */
@@ -1659,7 +1665,10 @@ function syncAfterRefresh() {
   deepOpen.value = false;
   if (!newDraft.value && !activeVersion.value) activeKey.value = initialKey();
   void reloadStates();
-  if (activeVersion.value) void loadAlter(activeVersion.value.id);
+  if (activeVersion.value) {
+    void loadAlter(activeVersion.value.id);
+    void loadDetectedUserPaths(activeVersion.value.id);
+  }
 }
 
 async function reloadStates() {
@@ -1683,6 +1692,26 @@ async function loadAlter(id: number) {
   }
 }
 
+async function loadDetectedUserPaths(id: number) {
+  if (isSsdRepo.value) return;
+  try {
+    const det = await api.getVersionDetectedUserPaths(id);
+    detectedByVer.value = { ...detectedByVer.value, [id]: det };
+  } catch {
+    /* 忽略 */
+  }
+}
+
+async function ignoreDetectedInEdit(versionId: number, cand: DetectedUserPathCandidate) {
+  try {
+    await api.ignoreSaveWatchTopDir(cand.top_dir, versionId);
+    await loadDetectedUserPaths(versionId);
+    emit("toast", `已将顶层目录「${cand.top_dir}」加入监听忽略名单`);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
 watch(
   () => props.open,
   (v) => {
@@ -1702,7 +1731,10 @@ watch(
 );
 
 watch(activeVersion, (v) => {
-  if (v) void loadAlter(v.id);
+  if (v) {
+    void loadAlter(v.id);
+    void loadDetectedUserPaths(v.id);
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -2410,6 +2442,39 @@ async function requestClose() {
               <div class="faint earc-tip">
                 用户目录状态：{{ userPathStateText(activeAlter) }} ·
                 搬运时注入变更组、移出缓存时回写存档都需要它
+              </div>
+              <div
+                v-if="
+                  !activeDraft.userPath.trim() &&
+                  detectedByVer[activeVersion.id]?.candidates.length
+                "
+                class="earc-detect-list"
+              >
+                <div class="faint earc-detect-head">
+                  游玩期间检测到疑似用户目录（点击填入后记得保存）：
+                </div>
+                <div
+                  v-for="cand in detectedByVer[activeVersion.id].candidates"
+                  :key="cand.full_path"
+                  class="earc-detect-row"
+                >
+                  <span class="tag">{{ cand.root_label }}</span>
+                  <span class="mono earc-detect-path" :title="cand.full_path">
+                    {{ cand.rel_path }}
+                  </span>
+                  <span v-if="cand.log_only" class="tag warn">仅日志</span>
+                  <span class="faint">{{ cand.file_count }}项</span>
+                  <button class="sm" type="button" @click="activeDraft.userPath = cand.full_path">
+                    填入
+                  </button>
+                  <button
+                    class="sm"
+                    type="button"
+                    @click="ignoreDetectedInEdit(activeVersion.id, cand)"
+                  >
+                    忽略
+                  </button>
+                </div>
               </div>
             </div>
             </div>

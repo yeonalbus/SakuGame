@@ -98,6 +98,19 @@ impl Db {
         if !table_has_column(&conn, "games", "user_rating")? {
             conn.execute("ALTER TABLE games ADD COLUMN user_rating REAL", [])?;
         }
+        // v22：game_versions 追加游玩期用户目录监听候选与探测时间
+        if !table_has_column(&conn, "game_versions", "detected_user_paths_json")? {
+            conn.execute(
+                "ALTER TABLE game_versions ADD COLUMN detected_user_paths_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        if !table_has_column(&conn, "game_versions", "save_watch_checked_at")? {
+            conn.execute(
+                "ALTER TABLE game_versions ADD COLUMN save_watch_checked_at TEXT",
+                [],
+            )?;
+        }
         // v7 → v8：game_metadata 追加 raw_tags_json（旧库缺列时补上；新库建表已含）
         if table_exists(&conn, "game_metadata")?
             && !table_has_column(&conn, "game_metadata", "raw_tags_json")?
@@ -139,6 +152,11 @@ impl Db {
         conn.execute(
             "INSERT OR IGNORE INTO settings(key, value) VALUES('custom_languages', '[]')",
             [],
+        )?;
+        // v22：游玩期用户目录监听顶层黑名单
+        conn.execute(
+            "INSERT OR IGNORE INTO settings(key, value) VALUES('save_watch_blacklist', ?1)",
+            [DEFAULT_SAVE_WATCH_BLACKLIST],
         )?;
         Ok(())
     }
@@ -204,7 +222,13 @@ impl Db {
 /// v19：transfer_tasks 追加 keep_cache 列（1 = 仅同步存档不移出缓存，0 = 移出回写或其他任务）。
 /// v20：game_metadata 追加 source_url 列（元数据来源网址）；games 追加 custom_links_json 列（自定义网址条目）。
 /// v21：games 追加 user_rating 列（用户评分 0.0~5.0，独立于社区评分 game_metadata.rating）。
-pub const SCHEMA_VERSION: i32 = 21;
+/// v22：game_versions 追加 detected_user_paths_json / save_watch_checked_at（游玩期用户目录监听候选与探测时间）；
+///     settings 初始化 save_watch_blacklist（顶层目录忽略名单，支持结尾 `*` 前缀通配）。
+pub const SCHEMA_VERSION: i32 = 22;
+
+/// 游玩期用户目录监听：默认顶层目录黑名单（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）。
+/// 严禁把 `My Games`、`RenPy`、`Godot`、`DefaultCompany`、`Unity` 等游戏合集目录列入其中。
+pub const DEFAULT_SAVE_WATCH_BLACKLIST: &str = r##"["com.saku.sakugame","SakuGame","SogouPY*","MToolClient_*","baidunetdisk","BaiduYunGuanjia","Baidu","Notion","QuarkUpdater","utForpc","leigod","gemini","Microsoft","Windows","Google","Mozilla","Edge","BraveSoftware","Opera Software","NVIDIA","NVIDIA Corporation","AMD","Intel","D3DSCache","CrashDumps","Temp","Packages","ConnectedDevicesPlatform","ElevatedDiagnostics","Comms","PeerDistRepub","Diagnostics","FontCache","IconCache","OneDrive","Tencent","WeChat","QQ","Discord","Telegram Desktop","Slack","Steam","EpicGamesLauncher","pip","npm","npm-cache","pnpm","Yarn","uv","Code","Cursor","JetBrains","Adobe","Apple","Apple Computer","Clash","clash-verge","v2rayN","mihomo","360","Huorong","360Safe","Lenovo","ASUS","Dell","HP","Logitech","Razer","Corsair","SteelSeries","OBS Studio","obs-studio","Spotify","Netease","CloudMusic","bilibili","feishu","LarkShell","DingTalk","WPS Office","Kingsoft","Zoom","Teams","Anthropic","OpenAI","GitHub CLI","NuGet","Docker"]"##;
 
 /// 仓库根级目录排除名单默认值（JSON 数组；支持结尾 `*` 前缀通配，大小写不敏感）
 pub const DEFAULT_ROOT_EXCLUDED_DIRS: &str = r##"["#recycle","@eaDir","#snapshot","$RECYCLE.BIN","System Volume Information","lost+found",".Trash*",".DS_Store"]"##;
@@ -287,6 +311,8 @@ CREATE TABLE IF NOT EXISTS game_versions (
     launcher_ids_json TEXT,
     steam_appid   TEXT,
     last_played_at TEXT,
+    detected_user_paths_json TEXT NOT NULL DEFAULT '[]',
+    save_watch_checked_at TEXT,
     UNIQUE (game_id, relative_path)
 );
 
@@ -938,7 +964,7 @@ mod tests {
         let (db, dir) = temp_db("meta");
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("21")
+            Some("22")
         );
         db.with(|c| {
             assert!(table_has_column(c, "games", "missing_resolved")?);
@@ -1009,7 +1035,7 @@ mod tests {
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("21")
+            Some("22")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1089,7 +1115,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("21")
+            Some("22")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1170,7 +1196,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("21")
+            Some("22")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1530,7 +1556,7 @@ mod tests {
         let db2 = Db::open(&path).unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("21")
+            Some("22")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1591,7 +1617,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("21")
+            Some("22")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1694,7 +1720,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("21")
+            Some("22")
         );
 
         // 二次打开：幂等，不重复迁移、不丢数据
@@ -1755,7 +1781,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("21")
+            Some("22")
         );
 
         // 二次打开：列已存在，不重复 ALTER；已写入的类型原样保留
@@ -1874,7 +1900,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db.get_setting("schema_version").unwrap().as_deref(),
-            Some("21")
+            Some("22")
         );
 
         // 二次打开：列已存在，不重复 ALTER；已写入的启动配置原样保留
@@ -2051,7 +2077,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_setting("schema_version").unwrap().as_deref(),
-            Some("21")
+            Some("22")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2077,6 +2103,44 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_v22_adds_save_watch_columns_and_blacklist() {
+        let (db, dir) = temp_db("v22_save_watch");
+        let path = dir.join("test.db");
+        db.with(|c| {
+            assert!(table_has_column(c, "game_versions", "detected_user_paths_json")?);
+            assert!(table_has_column(c, "game_versions", "save_watch_checked_at")?);
+            c.execute("ALTER TABLE game_versions DROP COLUMN detected_user_paths_json", [])?;
+            c.execute("ALTER TABLE game_versions DROP COLUMN save_watch_checked_at", [])?;
+            c.execute("DELETE FROM settings WHERE key='save_watch_blacklist'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        drop(db);
+
+        let db2 = Db::open(&path).unwrap();
+        db2.with(|c| {
+            assert!(table_has_column(c, "game_versions", "detected_user_paths_json")?);
+            assert!(table_has_column(c, "game_versions", "save_watch_checked_at")?);
+            Ok(())
+        })
+        .unwrap();
+        let bl = db2.get_setting("save_watch_blacklist").unwrap().unwrap();
+        assert!(bl.contains("com.saku.sakugame"));
+        assert!(bl.contains("MToolClient_*"));
+        assert_eq!(db2.get_setting("schema_version").unwrap().as_deref(), Some("22"));
+
+        // 二次打开幂等，不覆盖用户自定义黑名单
+        db2.set_setting("save_watch_blacklist", r#"["CustomNoise"]"#).unwrap();
+        drop(db2);
+        let db3 = Db::open(&path).unwrap();
+        assert_eq!(
+            db3.get_setting("save_watch_blacklist").unwrap().as_deref(),
+            Some(r#"["CustomNoise"]"#)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

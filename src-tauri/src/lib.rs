@@ -14,6 +14,7 @@ pub mod models;
 pub mod play_monitor;
 pub mod plugins;
 pub mod recommend;
+pub mod save_watch;
 pub mod scanner;
 pub mod state;
 pub mod store;
@@ -177,6 +178,12 @@ pub fn run() {
             commands::abort_writeback,
             commands::set_version_user_path,
             commands::get_alter_summary,
+            commands::get_version_detected_user_paths,
+            commands::dismiss_detected_user_path,
+            commands::get_save_watch_blacklist,
+            commands::set_save_watch_blacklist,
+            commands::reset_save_watch_blacklist,
+            commands::ignore_save_watch_top_dir,
             commands::get_version_states,
             commands::launch_game,
             commands::get_repository_delete_preview,

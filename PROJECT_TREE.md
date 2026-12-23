@@ -95,7 +95,8 @@ SakuGame/
 | `src/main.rs` | 程序入口 |
 | `src/lib.rs` | 模块声明 + Tauri Builder 装配、命令注册 |
 | `src/commands.rs` | Tauri 命令层：仓库 CRUD（含类型切换拦截、路径重叠校验与删除预览）、档案/版本删除预览与联动缓存清理、档案 / 版本读写（含语言、随笔与启动配置）、自定义语言词表与 Markdown 默认开关、可执行文件配置、黑名单、扫描控制、缓存池配置、预检、搬运控制、v0.8.0 SSD → HDD 整游戏入库（`preflight_archive_game` / `start_archive_game` / `retry_archive_failed_files`）、v0.9.0 智能淘汰推荐（`get_eviction_plan` / `get_eviction_plan_for_bytes` / `submit_eviction_feedback` / `detect_cache_changes`）与抽卡推荐（`draw_recommendations` / `count_recommend_pool` / `record_recommend_feedback` / `clear_recommend_cooldown`）、从缓存池移除、启动（HDD 缓存 / SSD 原地 / Steam 协议 / 启动器插件链，与入库双向互斥）、版本运行时状态、在线元数据与手动编辑/图片导入、启动器列表查询、GitHub Releases 更新检查（`check_app_update`）、失效档案管理、应用路径与文件管理器直达、收藏架 CRUD（8 个命令）与游玩次数/时长编辑 |
-| `src/play_monitor.rs` | v0.5.0 游玩统计引擎（v0.7.0 扩展会话级超时）：启动后按版本目录前缀监控进程（`EnumProcesses` + `QueryFullProcessImageNameW`）、防休眠心跳、退场防抖、>30s 计次、45s 增量落盘与退出 flush、`start_with_timeout`（下限 10s）；v0.9.0 在 `add_play_stats` 同步刷新 `last_played_at`（手动编辑统计不刷新） |
+| `src/play_monitor.rs` | v0.5.0 游玩统计引擎（v0.7.0 扩展会话级超时）：启动后按版本目录前缀监控进程（`EnumProcesses` + `QueryFullProcessImageNameW`）、防休眠心跳、退场防抖、>30s 计次、45s 增量落盘与退出 flush、`start_with_timeout`（下限 10s）；v0.9.0 在 `add_play_stats` 同步刷新 `last_played_at`（手动编辑统计不刷新）；联动 `save_watch` 在未配置 `user_path` 时自动启停用户目录监听 |
+| `src/save_watch.rs` | 游玩期用户目录变更监听：无提权 Win32 `ReadDirectoryChangesW` 异步监听 6 个 Known Folder、顶层目录黑名单（含 `*` 前缀通配）、多会话共享与自动回收、按根目录特征与父子折叠归约候选目录、纯日志标记 |
 | `src/metadata.rs` | v0.3.0 元数据模块：Steam 商店页检索/详情、插件数据源分发、代理客户端、媒体本地化与冲突比对管线 |
 | `src/catalog.rs` | v0.4.0 词表引擎：静态 `core` 公开词表（分级 / 作品类型 / 语义标签）+ `RwLock` 运行时激活词表与跨平台标签映射 |
 | `src/plugins.rs` | v0.4.0 扩展插槽引擎（v0.7.0 扩展启动器）：`SakuPlugin/` 扫描与 `plugin.json` 清单解析、插件词表/映射按启用状态并入激活词表、Python 短进程 JSON CLI、插件配置（含 `file`/`select` 控件）与数据源注册、`capabilities.launchers` 分层启动链求值（`resolve_launcher_chain`） |
@@ -151,7 +152,7 @@ SakuGame/
 | 系统托盘与单实例唤起 | `App.vue`、`SettingsView.vue`、`api.ts` | `tray.rs`、`lib.rs`（`tauri-plugin-single-instance` + `CloseRequested` 拦截）、`commands.rs`（`get_close_to_tray` / `set_close_to_tray` / `confirm_exit_app`）、`transfer.rs`（状态同步） |
 | 用户兴趣画像与在线权重（v0.9.0） | — | `recommend.rs`、`db.rs`（`algo_weights` / `eviction_events` / `recommend_feedback`）、`play_monitor.rs`（`last_played_at`） |
 | 变更组注入与 mtime 基线 | —（搬运阶段自动） | `alter.rs`、`transfer.rs`、事件 `transfer://state` |
-| 用户路径配置 | `GameDetailView.vue` | `commands.rs`（`set_version_user_path`）、`anchor.rs` |
+| 用户路径配置 | `GameDetailView.vue`、`EditArchiveDialog.vue`、`WritebackDialog.vue`、`SettingsView.vue` | `commands.rs`（`set_version_user_path` / `get_version_detected_user_paths` / `get_save_watch_blacklist` / `set_save_watch_blacklist` / `reset_save_watch_blacklist` / `ignore_save_watch_top_dir`）、`anchor.rs`、`save_watch.rs` |
 | 锚点与移动后重定位 | —（搬运时自动） | `anchor.rs`、`commands.rs`（`preflight_transfer` / `start_transfer`） |
 | 启动游戏（HDD 缓存 / SSD 原地 / Steam / 插件链） | `GameDetailView.vue`、`EditArchiveDialog.vue` | `commands.rs`（`launch_game` / `set_version_launch_config`）、`plugins.rs`（`resolve_launcher_chain`）、`play_monitor.rs` |
 | GitHub Releases 版本更新检测（v0.7.0） | `App.vue`、`SettingsView.vue` | `commands.rs`（`check_app_update`）、`metadata.rs` |

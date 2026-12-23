@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { api, errorText, formatBytes } from "../api";
-import type { AlterRef, CandidateFile, WritebackCandidates } from "../types";
+import type {
+  AlterRef,
+  CandidateFile,
+  DetectedUserPathCandidate,
+  VersionDetectedUserPaths,
+  WritebackCandidates,
+} from "../types";
 
 const props = defineProps<{ taskId: number; open: boolean }>();
 const emit = defineEmits<{
@@ -11,6 +17,8 @@ const emit = defineEmits<{
 }>();
 
 const plan = ref<WritebackCandidates | null>(null);
+const detected = ref<VersionDetectedUserPaths | null>(null);
+const chosenTarget = ref<Record<string, string>>({});
 const loading = ref(false);
 const busy = ref(false);
 const checked = ref<Record<string, boolean>>({});
@@ -26,6 +34,21 @@ async function load() {
   try {
     const p = await api.getWritebackPlan(props.taskId);
     plan.value = p;
+    if (p.user_path_state === "unset") {
+      try {
+        const det = await api.getVersionDetectedUserPaths(p.version_id);
+        detected.value = det;
+        const targets: Record<string, string> = {};
+        for (const c of det.candidates) {
+          targets[c.full_path] = c.full_path;
+        }
+        chosenTarget.value = targets;
+      } catch {
+        detected.value = null;
+      }
+    } else {
+      detected.value = null;
+    }
     const next: Record<string, boolean> = {};
     for (const f of p.files) {
       // 已入库且内容变更（required）不进勾选列表，确认时后端自动带上；
@@ -46,7 +69,10 @@ watch(
   () => [props.open, props.taskId],
   () => {
     if (props.open) void load();
-    else plan.value = null;
+    else {
+      plan.value = null;
+      detected.value = null;
+    }
   },
   { immediate: true },
 );
@@ -154,6 +180,47 @@ function reasonText(f: CandidateFile) {
   return parts.join(" · ") || "变动";
 }
 
+async function adoptDetectedPath(cand: DetectedUserPathCandidate) {
+  if (!plan.value || busy.value) return;
+  const target = chosenTarget.value[cand.full_path] || cand.full_path;
+  const versionId = plan.value.version_id;
+  busy.value = true;
+  try {
+    await api.setVersionUserPath(versionId, target);
+    // 等待后台调度器完成重新检测（回到 waiting_confirm）
+    const deadline = Date.now() + 15000;
+    let ready = false;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 200));
+      const t = await api.getVersionTransfer(versionId);
+      if (!t || t.status === "waiting_confirm") {
+        ready = true;
+        break;
+      }
+    }
+    emit("toast", ready ? "已设置用户路径并完成重检" : "已设置用户路径，正在等待重检");
+    await load();
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function ignoreDetectedTopDir(cand: DetectedUserPathCandidate) {
+  if (!plan.value || busy.value) return;
+  busy.value = true;
+  try {
+    await api.ignoreSaveWatchTopDir(cand.top_dir, plan.value.version_id);
+    detected.value = await api.getVersionDetectedUserPaths(plan.value.version_id);
+    emit("toast", `已将顶层目录「${cand.top_dir}」加入监听忽略名单`);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function confirm() {
   if (!plan.value || busy.value) return;
   busy.value = true;
@@ -231,9 +298,60 @@ async function cancel() {
 
         <template v-else-if="plan">
           <!-- 状态提示 -->
-          <div v-if="plan.user_path_state === 'unset'" class="wb-warn">
-            用户路径未配置，本次不会追踪/回写用户目录存档（可能丢失存档）
-          </div>
+          <template v-if="plan.user_path_state === 'unset'">
+            <div v-if="detected && detected.candidates.length > 0" class="wb-detect-box">
+              <div class="wb-detect-head">
+                <strong>用户路径未配置 — 游玩期间检测到以下疑似存档目录</strong>
+                <span class="faint">可直接采纳为存档路径并立即重检回写清单</span>
+              </div>
+              <div
+                v-for="cand in detected.candidates"
+                :key="cand.full_path"
+                class="wb-detect-item"
+              >
+                <div class="wb-detect-title">
+                  <span class="tag">{{ cand.root_label }}</span>
+                  <span class="mono wb-detect-rel" :title="cand.full_path">{{ cand.rel_path }}</span>
+                  <span v-if="cand.log_only" class="tag warn">仅检测到日志，可能无存档</span>
+                  <span class="faint">
+                    {{ cand.file_count }} 个文件 · {{ formatBytes(cand.total_bytes) }}
+                  </span>
+                </div>
+                <div v-if="cand.sample_files.length > 0" class="wb-detect-samples faint mono">
+                  样例：{{ cand.sample_files.slice(0, 4).join(", ") }}
+                </div>
+                <div v-if="cand.subdirs.length > 0" class="wb-detect-subdirs">
+                  <label class="faint">目标层级：</label>
+                  <select v-model="chosenTarget[cand.full_path]" class="wb-detect-select">
+                    <option :value="cand.full_path">
+                      整目录（{{ cand.rel_path }}）
+                    </option>
+                    <option
+                      v-for="sub in cand.subdirs"
+                      :key="sub.full_path"
+                      :value="sub.full_path"
+                    >
+                      仅子目录 {{ sub.rel_path }}（{{ sub.file_count }} 项 · {{ formatBytes(sub.total_bytes) }}{{ sub.log_only ? " · 仅日志" : "" }}）
+                    </option>
+                  </select>
+                </div>
+                <div class="wb-detect-actions">
+                  <button class="primary sm" :disabled="busy" @click="adoptDetectedPath(cand)">
+                    设为存档路径并重检
+                  </button>
+                  <button class="sm" :disabled="busy" @click="ignoreDetectedTopDir(cand)">
+                    忽略顶层目录「{{ cand.top_dir }}」
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div v-else-if="detected && detected.checked_at" class="wb-note">
+              用户路径未配置；最近游玩期间未在常见用户目录检测到外部写入（存档可能位于游戏本体目录内）。
+            </div>
+            <div v-else class="wb-warn">
+              用户路径未配置，本次不会追踪/回写用户目录存档（可能丢失存档）
+            </div>
+          </template>
           <div v-else-if="plan.user_path_state === 'unreachable'" class="wb-warn">
             用户路径不可达：{{ plan.user_path }}，已跳过用户目录检测
           </div>

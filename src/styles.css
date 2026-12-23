@@ -1829,6 +1829,139 @@ button.danger-solid:hover:not(:disabled) {
   padding: 7px 11px;
 }
 
+.wb-detect-box {
+  background: rgba(108, 164, 255, 0.08);
+  border: 1px solid rgba(108, 164, 255, 0.35);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-detect-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.wb-detect-item {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-detect-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.wb-detect-rel {
+  word-break: break-all;
+}
+
+.wb-detect-samples {
+  font-size: 11.5px;
+}
+
+.wb-detect-subdirs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.wb-detect-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-detect-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.earc-detect-list {
+  margin-top: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.earc-detect-head {
+  font-size: 12px;
+}
+
+.earc-detect-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.earc-detect-path {
+  flex: 1;
+  min-width: 140px;
+  word-break: break-all;
+}
+
+.sw-bl-add {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.sw-bl-add input {
+  flex: 1;
+  min-width: 0;
+}
+
+.sw-bl-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sw-bl-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.sw-bl-del {
+  background: transparent;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.sw-bl-del:hover {
+  color: #f48fb1;
+}
+
 .wb-note {
   font-size: 12.5px;
   color: var(--text-dim);

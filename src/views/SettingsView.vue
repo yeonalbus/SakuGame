@@ -259,6 +259,9 @@ const pluginSummary = computed(() => {
 
 const repos = ref<RepositoryRow[]>([]);
 const blocklist = ref<BlocklistRow[]>([]);
+const saveWatchBlacklist = ref<string[]>([]);
+const newWatchBlacklistPattern = ref("");
+const saveWatchBlacklistBusy = ref(false);
 const progress = ref<ScanProgress | null>(null);
 const version = ref("");
 const showForm = ref(false);
@@ -467,6 +470,60 @@ async function loadBlocklist() {
   }
 }
 
+async function loadSaveWatchBlacklist() {
+  try {
+    saveWatchBlacklist.value = await api.getSaveWatchBlacklist();
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
+async function addWatchBlacklistPattern() {
+  const raw = newWatchBlacklistPattern.value.trim();
+  if (!raw || saveWatchBlacklistBusy.value) return;
+  saveWatchBlacklistBusy.value = true;
+  try {
+    saveWatchBlacklist.value = await api.setSaveWatchBlacklist([
+      ...saveWatchBlacklist.value,
+      raw,
+    ]);
+    newWatchBlacklistPattern.value = "";
+    emit("toast", `已添加监听忽略规则「${raw}」`);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    saveWatchBlacklistBusy.value = false;
+  }
+}
+
+async function removeWatchBlacklistPattern(pattern: string) {
+  if (saveWatchBlacklistBusy.value) return;
+  saveWatchBlacklistBusy.value = true;
+  try {
+    const next = saveWatchBlacklist.value.filter(
+      (p) => p.toLowerCase() !== pattern.toLowerCase(),
+    );
+    saveWatchBlacklist.value = await api.setSaveWatchBlacklist(next);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    saveWatchBlacklistBusy.value = false;
+  }
+}
+
+async function resetWatchBlacklist() {
+  if (saveWatchBlacklistBusy.value) return;
+  saveWatchBlacklistBusy.value = true;
+  try {
+    saveWatchBlacklist.value = await api.resetSaveWatchBlacklist();
+    emit("toast", "已恢复默认用户目录监听忽略名单");
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    saveWatchBlacklistBusy.value = false;
+  }
+}
+
 async function refreshProgress() {
   try {
     progress.value = await api.scanStatus();
@@ -519,6 +576,7 @@ async function unblock(row: BlocklistRow) {
   try {
     const outcome = await api.unblock(row.id);
     await loadBlocklist();
+  await loadSaveWatchBlacklist();
     emit("toast", outcome.message, false);
   } catch (e) {
     emit("toast", errorText(e), true);
@@ -636,6 +694,7 @@ async function removeRepo(repo: RepositoryRow) {
     await api.deleteRepository(repo.id);
     await loadRepos();
     await loadBlocklist();
+  await loadSaveWatchBlacklist();
     await loadCache();
     // v0.5.0：通知 App.vue 重拉仓库 + 全库档案（删除当前激活仓库时自动回退「全部」）
     emit("changed");
@@ -745,6 +804,7 @@ function fmtTime(v: string | null): string {
 onMounted(async () => {
   await loadRepos();
   await loadBlocklist();
+  await loadSaveWatchBlacklist();
   await loadCache();
   await loadNetwork();
   await loadGeneral();
@@ -1458,6 +1518,46 @@ onUnmounted(() => {
         </div>
 
         <div v-if="blocklist.length === 0" class="faint">黑名单为空</div>
+      </div>
+
+      <div class="section" style="margin-top: 16px">
+        <h3>用户目录监听忽略名单（顶层目录）</h3>
+        <div class="faint" style="margin-bottom: 10px; line-height: 1.7">
+          游玩期自动监听用户目录时，命中这里顶层文件夹名的事件会被直接忽略（大小写不敏感，支持结尾
+          <code>*</code> 前缀通配，如 <code>MToolClient_*</code>）。
+        </div>
+        <div class="sw-bl-add">
+          <input
+            v-model="newWatchBlacklistPattern"
+            class="mono"
+            placeholder="输入顶层文件夹名或前缀（例如 MToolClient_*）"
+            @keyup.enter="addWatchBlacklistPattern"
+          />
+          <button
+            class="primary sm"
+            :disabled="saveWatchBlacklistBusy || !newWatchBlacklistPattern.trim()"
+            @click="addWatchBlacklistPattern"
+          >
+            添加规则
+          </button>
+          <button class="sm" :disabled="saveWatchBlacklistBusy" @click="resetWatchBlacklist">
+            恢复默认
+          </button>
+        </div>
+        <div class="sw-bl-tags">
+          <span v-for="pat in saveWatchBlacklist" :key="pat" class="sw-bl-tag mono">
+            {{ pat }}
+            <button
+              type="button"
+              class="sw-bl-del"
+              title="移除"
+              :disabled="saveWatchBlacklistBusy"
+              @click="removeWatchBlacklistPattern(pat)"
+            >
+              ×
+            </button>
+          </span>
+        </div>
       </div>
     </div>
 

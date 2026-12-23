@@ -1430,3 +1430,38 @@ pub struct GlobalNotePatch {
     pub pinned: bool,
     pub image_path: Option<String>,
 }
+
+// ---------------------------------------------------------------------------
+// v22：游玩期用户目录变更监听候选
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectedSubdir {
+    pub rel_path: String,
+    pub full_path: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+    pub log_only: bool,
+    pub sample_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectedUserPathCandidate {
+    pub root_label: String,
+    pub top_dir: String,
+    pub rel_path: String,
+    pub full_path: String,
+    pub subdirs: Vec<DetectedSubdir>,
+    pub file_count: usize,
+    pub total_bytes: u64,
+    pub log_only: bool,
+    pub sample_files: Vec<String>,
+    pub detected_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VersionDetectedUserPaths {
+    pub version_id: i64,
+    pub checked_at: Option<String>,
+    pub candidates: Vec<DetectedUserPathCandidate>,
+}

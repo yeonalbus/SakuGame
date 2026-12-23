@@ -28,6 +28,7 @@ use crate::models::{
     MetadataSearchItem, MissingGameRow, NetworkConfig, NewRepository, RecommendFilter,
     RecommendPoolCount, RepositoryDeletePreview, RepositoryLocator, RepositoryRow, ScanPhase,
     ScanProgress, ScanScope, ScanSummary, SearchHint, TransferPreflight, TransferTaskView,
+    VersionDetectedUserPaths,
     UnblockOutcome, VersionState, VideoAvailability, WritebackCandidates,
 };
 use crate::play_monitor;
@@ -3041,6 +3042,9 @@ pub fn set_version_user_path(
     if changed == 0 {
         return Err(AppError::VersionNotFound(version_id));
     }
+    if cleaned.is_some() {
+        let _ = crate::save_watch::clear_version_detected(db, version_id);
+    }
 
     // v2.1：路径变化后，该版本若停在「待确认 / 已中止」的回写任务，重新入队做一次检测，
     // 让刚配好的用户目录按「全量新增」重新出现在候选里（方案：未配置→配置必定全失配）
@@ -3066,6 +3070,66 @@ pub fn get_alter_summary(
     version_id: i64,
 ) -> AppResult<AlterSummary> {
     alter::summary(&state.db, version_id)
+}
+
+/// v22：读取版本最近游玩期间捕获到的疑似用户存档目录（按当前黑名单与磁盘存在性过滤）
+#[tauri::command]
+pub fn get_version_detected_user_paths(
+    state: State<'_, AppState>,
+    version_id: i64,
+) -> AppResult<VersionDetectedUserPaths> {
+    crate::save_watch::load_version_detected(&state.db, version_id)
+}
+
+/// v22：从指定版本的待选记录中忽略单个候选路径
+#[tauri::command]
+pub fn dismiss_detected_user_path(
+    state: State<'_, AppState>,
+    version_id: i64,
+    full_path: String,
+) -> AppResult<()> {
+    crate::save_watch::dismiss_candidate(&state.db, version_id, &full_path)
+}
+
+/// v22：读取游玩期用户目录监听的顶层目录忽略名单
+#[tauri::command]
+pub fn get_save_watch_blacklist(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    crate::save_watch::load_blacklist(&state.db)
+}
+
+/// v22：更新游玩期用户目录监听的顶层目录忽略名单
+#[tauri::command]
+pub fn set_save_watch_blacklist(
+    state: State<'_, AppState>,
+    patterns: Vec<String>,
+) -> AppResult<Vec<String>> {
+    crate::save_watch::save_blacklist(&state.db, &patterns)
+}
+
+/// v22：恢复游玩期用户目录监听默认忽略名单
+#[tauri::command]
+pub fn reset_save_watch_blacklist(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    let defaults = crate::save_watch::default_blacklist();
+    crate::save_watch::save_blacklist(&state.db, &defaults)
+}
+
+/// v22：将指定顶层目录加入黑名单，并可选从指定版本的待选记录中移除
+#[tauri::command]
+pub fn ignore_save_watch_top_dir(
+    state: State<'_, AppState>,
+    top_dir: String,
+    version_id: Option<i64>,
+) -> AppResult<Vec<String>> {
+    let trimmed = top_dir.trim();
+    let mut list = crate::save_watch::load_blacklist(&state.db)?;
+    if !trimmed.is_empty() {
+        list.push(trimmed.to_string());
+    }
+    let updated = crate::save_watch::save_blacklist(&state.db, &list)?;
+    if let (Some(vid), false) = (version_id, trimmed.is_empty()) {
+        let _ = crate::save_watch::remove_top_dir_from_version(&state.db, vid, trimmed);
+    }
+    Ok(updated)
 }
 
 /// 详情页按钮态机：一次拿该档案下所有版本的缓存与任务状态

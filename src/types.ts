@@ -573,6 +573,37 @@ export interface AlterSummary {
   user_path: string | null;
 }
 
+/** v22：游玩期用户目录变更监听子目录汇总 */
+export interface DetectedSubdir {
+  rel_path: string;
+  full_path: string;
+  file_count: number;
+  total_bytes: number;
+  log_only: boolean;
+  sample_files: string[];
+}
+
+/** v22：游玩期用户目录变更监听候选根 */
+export interface DetectedUserPathCandidate {
+  root_label: string;
+  top_dir: string;
+  rel_path: string;
+  full_path: string;
+  subdirs: DetectedSubdir[];
+  file_count: number;
+  total_bytes: number;
+  log_only: boolean;
+  sample_files: string[];
+  detected_at: string;
+}
+
+/** v22：版本最近游玩捕获到的疑似用户目录清单 */
+export interface VersionDetectedUserPaths {
+  version_id: number;
+  checked_at: string | null;
+  candidates: DetectedUserPathCandidate[];
+}
+
 export type ViewKey =
   | "home"
   | "collections"

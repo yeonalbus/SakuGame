@@ -21,6 +21,7 @@ use rusqlite::params;
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::models::PlayStateEvent;
+use crate::save_watch::SaveWatchManager;
 
 // ---------------------------------------------------------------------------
 // 常量（阈值口径集中在此，便于单测直接引用）
@@ -322,6 +323,7 @@ struct MonitorInner {
 pub struct PlayMonitor {
     db: Arc<Db>,
     inner: Arc<MonitorInner>,
+    save_watch: Arc<SaveWatchManager>,
 }
 
 impl PlayMonitor {
@@ -335,6 +337,7 @@ impl PlayMonitor {
                 sink: Mutex::new(None),
                 running: AtomicBool::new(false),
             }),
+            save_watch: Arc::new(SaveWatchManager::new()),
         }
     }
 
@@ -349,7 +352,8 @@ impl PlayMonitor {
         }
         let inner = Arc::clone(&self.inner);
         let db = Arc::clone(&self.db);
-        std::thread::spawn(move || supervisor_loop(inner, db));
+        let save_watch = Arc::clone(&self.save_watch);
+        std::thread::spawn(move || supervisor_loop(inner, db, save_watch));
     }
 
     /// 当前状态（无会话即 idle）
@@ -415,6 +419,7 @@ impl PlayMonitor {
                 PlaySession::new(version_id, prefix, timeout_secs, now),
             );
         }
+        self.save_watch.start_if_unset(&self.db, version_id);
         self.emit(version_id, STATUS_STARTING, None);
         self.notify_supervisor();
     }
@@ -444,6 +449,8 @@ impl PlayMonitor {
         let now = Instant::now();
         let mut updates: Vec<(i64, i64, bool)> = Vec::new();
         let mut events: Vec<(i64, &'static str, Option<&'static str>)> = Vec::new();
+        let mut ended_vids: Vec<i64> = Vec::new();
+        let mut timeout_vids: Vec<i64> = Vec::new();
 
         {
             let mut sessions = match self.inner.sessions.lock() {
@@ -466,10 +473,12 @@ impl PlayMonitor {
                     Some(StepEvent::Timeout) => {
                         events.push((*vid, STATUS_IDLE, Some(REASON_TIMEOUT)));
                         finished.push(*vid);
+                        timeout_vids.push(*vid);
                     }
                     Some(StepEvent::Ended) => {
                         events.push((*vid, STATUS_IDLE, None));
                         finished.push(*vid);
+                        ended_vids.push(*vid);
                     }
                     None => {}
                 }
@@ -483,6 +492,12 @@ impl PlayMonitor {
         for (vid, secs, incr) in updates {
             let _ = add_play_stats(&self.db, vid, secs, incr);
         }
+        for vid in ended_vids {
+            self.save_watch.finish_and_persist(&self.db, vid);
+        }
+        for vid in timeout_vids {
+            self.save_watch.cancel_session(vid);
+        }
         for (vid, status, reason) in events {
             self.emit(vid, status, reason);
         }
@@ -492,6 +507,8 @@ impl PlayMonitor {
     pub fn flush_all_on_exit(&self) {
         let now = Instant::now();
         let mut updates: Vec<(i64, i64, bool)> = Vec::new();
+        let mut ended_vids: Vec<i64> = Vec::new();
+        let mut cancel_vids: Vec<i64> = Vec::new();
         {
             let mut sessions = match self.inner.sessions.lock() {
                 Ok(s) => s,
@@ -507,6 +524,9 @@ impl PlayMonitor {
                     if pending > 0 || incr {
                         updates.push((*vid, pending, incr));
                     }
+                    ended_vids.push(*vid);
+                } else {
+                    cancel_vids.push(*vid);
                 }
             }
             sessions.clear();
@@ -514,12 +534,22 @@ impl PlayMonitor {
         for (vid, secs, incr) in updates {
             let _ = add_play_stats(&self.db, vid, secs, incr);
         }
+        for vid in ended_vids {
+            self.save_watch.finish_and_persist(&self.db, vid);
+        }
+        for vid in cancel_vids {
+            self.save_watch.cancel_session(vid);
+        }
     }
 }
 
 /// supervisor：有活跃会话时按 2s 心跳，无会话时阻塞休眠（不空转）
-fn supervisor_loop(inner: Arc<MonitorInner>, db: Arc<Db>) {
-    let monitor = PlayMonitor { db, inner };
+fn supervisor_loop(inner: Arc<MonitorInner>, db: Arc<Db>, save_watch: Arc<SaveWatchManager>) {
+    let monitor = PlayMonitor {
+        db,
+        inner,
+        save_watch,
+    };
     loop {
         let idle = match monitor.inner.sessions.lock() {
             Ok(s) => s.is_empty(),

@@ -53,6 +53,7 @@ import type {
   UnblockOutcome,
   VersionState,
   VideoAvailability,
+  VersionDetectedUserPaths,
   WritebackCandidates,
 } from "./types";
 
@@ -253,6 +254,20 @@ export const api = {
     invoke<void>("set_version_user_path", { versionId, path }),
   getAlterSummary: (versionId: number) =>
     invoke<AlterSummary>("get_alter_summary", { versionId }),
+  // ---- v22：游玩期用户目录监听 ----
+  getVersionDetectedUserPaths: (versionId: number) =>
+    invoke<VersionDetectedUserPaths>("get_version_detected_user_paths", { versionId }),
+  dismissDetectedUserPath: (versionId: number, fullPath: string) =>
+    invoke<void>("dismiss_detected_user_path", { versionId, fullPath }),
+  getSaveWatchBlacklist: () => invoke<string[]>("get_save_watch_blacklist"),
+  setSaveWatchBlacklist: (patterns: string[]) =>
+    invoke<string[]>("set_save_watch_blacklist", { patterns }),
+  resetSaveWatchBlacklist: () => invoke<string[]>("reset_save_watch_blacklist"),
+  ignoreSaveWatchTopDir: (topDir: string, versionId?: number | null) =>
+    invoke<string[]>("ignore_save_watch_top_dir", {
+      topDir,
+      versionId: versionId ?? null,
+    }),
 
   // ---- 启动 / 仓库（v2）----
   launchGame: (gameId: number) => invoke<void>("launch_game", { gameId }),
