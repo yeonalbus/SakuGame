@@ -365,7 +365,18 @@ async function confirmEvict() {
     for (const c of selected) {
       phase.value = `正在检测「${c.game_name}」的存档变更…`;
       const det = await api.detectCacheChanges(c.version_id);
-      if (det.files.length === 0) {
+      let hasDetectedUserPaths = false;
+      if (det.files.length === 0 && det.user_path_state === "unset") {
+        phase.value = `正在探测「${c.game_name}」的外部存档目录…`;
+        try {
+          const probe = await api.probeVersionUserPaths(c.version_id);
+          hasDetectedUserPaths = probe.candidates.length > 0;
+        } catch {
+          // 探测失败不阻塞清理流程
+        }
+      }
+      const userPathUnreachable = det.user_path_state === "unreachable";
+      if (det.files.length === 0 && !hasDetectedUserPaths && !userPathUnreachable) {
         phase.value = `正在移出「${c.game_name}」的缓存副本…`;
         await api.removeCache(c.version_id);
         continue;

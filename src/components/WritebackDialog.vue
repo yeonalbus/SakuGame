@@ -309,7 +309,7 @@ async function cancel() {
           <template v-if="plan.user_path_state === 'unset'">
             <div v-if="detected && detected.candidates.length > 0" class="wb-detect-box">
               <div class="wb-detect-head">
-                <strong>用户路径未配置 — 游玩期间检测到以下疑似存档目录</strong>
+                <strong>用户路径未配置 — 检测到以下疑似存档目录</strong>
                 <span class="faint">可直接采纳为存档路径并立即重检回写清单</span>
               </div>
               <div

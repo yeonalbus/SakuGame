@@ -563,10 +563,22 @@ fn run_writeback_task(
     };
     if stage.is_empty() || stage == "detect" {
         let candidates = crate::alter::detect(db, version_id)?;
-        let has_detected_user_paths = candidates.user_path_state == "unset"
-            && crate::save_watch::load_version_detected(db, version_id)
-                .map(|d| !d.candidates.is_empty())
-                .unwrap_or(false);
+        let has_detected_user_paths = if candidates.user_path_state == "unset" {
+            match crate::save_watch::probe_version_user_paths(db, version_id) {
+                Ok(res) => !res.candidates.is_empty(),
+                Err(e) => {
+                    crate::logger::warn(
+                        "save_watch",
+                        &format!("回写检测前自动探测用户路径失败 version_id={version_id}: {e}"),
+                    );
+                    crate::save_watch::load_version_detected(db, version_id)
+                        .map(|d| !d.candidates.is_empty())
+                        .unwrap_or(false)
+                }
+            }
+        } else {
+            false
+        };
         // 仅同步存档且未检测到变动文件（且无待确认的疑似用户目录）时，直接完成任务，不弹确认窗
         if task.keep_cache && candidates.files.is_empty() && !has_detected_user_paths {
             db.with(|conn| {
