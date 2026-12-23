@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use crate::cache;
 use crate::db::{Db, DEFAULT_SAVE_WATCH_BLACKLIST};
@@ -664,11 +664,11 @@ pub fn resolve_version_probe_target(
 
         let cache_rel: Option<String> = conn
             .query_row(
-                "SELECT relative_path FROM cache_entries WHERE version_id=?1 AND status='ok'",
+                "SELECT dest_rel FROM cache_entries WHERE version_id=?1 AND status='ok'",
                 params![version_id],
                 |r| r.get(0),
             )
-            .ok();
+            .optional()?;
 
         let exe_rel: Option<String> = conn
             .query_row(
@@ -709,7 +709,7 @@ pub fn resolve_version_probe_target(
 
     let version_dir = if let Some(crel) = cache_rel {
         let pool = cache::pool_root(db)?;
-        let dir = join_rel_path(&pool, &crel);
+        let dir = cache::join_rel(&pool, &crel);
         if dir.is_dir() {
             Some(dir)
         } else {
@@ -717,10 +717,16 @@ pub fn resolve_version_probe_target(
         }
     } else if !is_offline {
         locator::resolve(&locators).and_then(|(_, root)| {
-            let repo_root = join_rel_path(Path::new(&root), &rel_root);
-            let dir = join_rel_path(&repo_root, &ver_rel);
-            if dir.is_dir() {
-                Some(dir)
+            let direct = join_rel_path(Path::new(&root), &ver_rel);
+            if direct.is_dir() {
+                Some(direct)
+            } else if !rel_root.trim().is_empty() {
+                let with_rel_root = join_rel_path(&join_rel_path(Path::new(&root), &rel_root), &ver_rel);
+                if with_rel_root.is_dir() {
+                    Some(with_rel_root)
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -1794,6 +1800,79 @@ mod tests {
         assert_eq!(merged[2].rel_path, r"StudioB\LogOnlyGame");
         assert_eq!(merged[2].source, "both");
         assert!(merged[2].log_only, "双命中时仍须保留纯日志降权");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_version_probe_target_hits_cache_and_online_repo() {
+        let dir = std::env::temp_dir().join(format!(
+            "sakugame_probe_target_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pool_dir = dir.join("pool");
+        let cached_ver = pool_dir.join("R01").join("St4327690").join("Ver1");
+        let repo_dir = dir.join("repo");
+        let repo_ver = repo_dir.join("St9999999").join("Ver1");
+        std::fs::create_dir_all(&cached_ver).unwrap();
+        std::fs::create_dir_all(&repo_ver).unwrap();
+
+        let db = Db::open(&dir.join("test.db")).unwrap();
+        std::fs::create_dir_all(&pool_dir).unwrap();
+        db.set_setting("cache_pool_root", &pool_dir.to_string_lossy()).unwrap();
+
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO repositories(id, name, relative_root, created_at) VALUES(1,'NAS','Game','x')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO repository_locators(repository_id, kind, path_template) VALUES(1,'drive',?1)",
+                params![repo_dir.to_string_lossy().to_string()],
+            )?;
+            c.execute(
+                "INSERT INTO games(id, repository_id, relative_path, layout, display_name,
+                    size_bytes, status, created_at, updated_at)
+                 VALUES(1,1,'St4327690','standard','St4327690',0,'ok','x','x')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO games(id, repository_id, relative_path, layout, display_name,
+                    size_bytes, status, created_at, updated_at)
+                 VALUES(2,1,'St9999999','standard','St9999999',0,'ok','x','x')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO game_versions(id, game_id, relative_path, version_label, display_name,
+                    game_type, size_bytes, source, status, created_at, updated_at)
+                 VALUES(1,1,'St4327690/Ver1','Ver1','Ver1','folder',0,'scan','ok','x','x')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO game_versions(id, game_id, relative_path, version_label, display_name,
+                    game_type, size_bytes, source, status, created_at, updated_at)
+                 VALUES(2,2,'St9999999/Ver1','Ver1','Ver1','folder',0,'scan','ok','x','x')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO cache_entries(repository_id, game_id, version_id, repo_no, dest_rel, size_bytes, file_count, status, created_at)
+                 VALUES(1,1,1,'R01','R01/St4327690/Ver1',10,1,'ok','x')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let (hit_cache, _, _) = resolve_version_probe_target(&db, 1)
+            .unwrap()
+            .expect("已缓存版本应命中缓存池 dest_rel");
+        assert_eq!(hit_cache, cached_ver);
+
+        let (hit_repo, _, _) = resolve_version_probe_target(&db, 2)
+            .unwrap()
+            .expect("未缓存但仓库在线时应命中 locator 仓库目录");
+        assert_eq!(hit_repo, repo_ver);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
