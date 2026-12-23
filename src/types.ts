@@ -387,6 +387,22 @@ export interface TransferPreflight {
   available_disk_bytes: number;
 }
 
+export type VerifyFailureReason =
+  | "missing"
+  | "av_blocked"
+  | "access_denied"
+  | "locked"
+  | "size_mismatch"
+  | "hash_mismatch"
+  | "unexpected_extra"
+  | "io_error";
+
+export interface FailedFileDetail {
+  path: string;
+  reason: VerifyFailureReason;
+  detail?: string | null;
+}
+
 export interface TransferTaskView {
   task_id: number;
   repository_id: number;
@@ -414,6 +430,7 @@ export interface TransferTaskView {
   eta_secs: number | null;
   error: string | null;
   failed_files: string[];
+  failed_details?: FailedFileDetail[];
   /** v0.8.0：archive 任务的目标 HDD 仓库 */
   target_repository_id: number | null;
   /** v0.8.0：archive 源端清理方式（delete / move_to_cache） */

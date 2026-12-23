@@ -656,6 +656,37 @@ pub struct TransferPreflight {
     pub available_disk_bytes: i64,
 }
 
+/// 校验失败原因分类（按后续处置动作划分）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyFailureReason {
+    /// 目标文件写入后缺失（若为可执行文件，极可能被杀软隔离删除）
+    Missing,
+    /// Windows 安全软件显式拦截（OS 225 / 226）
+    AvBlocked,
+    /// 权限拒绝或安全策略拒访（PermissionDenied）
+    AccessDenied,
+    /// 文件正被其他进程占用（OS 32 / 33）
+    Locked,
+    /// 写入后文件大小与源端不一致
+    SizeMismatch,
+    /// 写入后 Blake3 哈希与源端不一致
+    HashMismatch,
+    /// 暂存区出现清单之外的多余文件
+    UnexpectedExtra,
+    /// 其他读取 I/O 错误
+    IoError,
+}
+
+/// 单个校验失败文件的结构化明细
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedFileDetail {
+    pub path: String,
+    pub reason: VerifyFailureReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 /// 任务视图（IPC 返回）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferTaskView {
@@ -685,6 +716,9 @@ pub struct TransferTaskView {
     pub eta_secs: Option<i64>,
     pub error: Option<String>,
     pub failed_files: Vec<String>,
+    /// 结构化校验失败明细（旧任务无此列时为空）
+    #[serde(default)]
+    pub failed_details: Vec<FailedFileDetail>,
     /// v0.8.0：archive 任务的目标 HDD 仓库
     #[serde(default)]
     pub target_repository_id: Option<i64>,

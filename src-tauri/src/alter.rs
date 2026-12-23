@@ -800,16 +800,29 @@ pub fn run_writeback(app: Option<&AppHandle>, db: &Db, task_id: i64) -> AppResul
     // 校验通过前绝不清理缓存池副本；校验失败也不触碰原 SakuAlter
     set_stage(app, db, task_id, "store")?;
     if let Err(e) = apply_manifest(db, &final_manifest) {
-        if let AppError::VerifyMismatch { failed_files } = &e {
+        if let AppError::VerifyMismatch {
+            failed_files,
+            failed_details,
+        } = &e
+        {
+            let msg = crate::hdd_writer::summarize_verify_failures(failed_details);
             let failed_json = serde_json::to_string(failed_files).unwrap_or_default();
+            let details_json = serde_json::to_string(failed_details).unwrap_or_default();
             let _ = db.with(|conn| {
                 conn.execute(
                     "UPDATE transfer_tasks SET status='error', error_message=?1,
-                        failed_files=?2, updated_at=?3 WHERE id=?4",
-                    params![e.to_string(), failed_json, Db::now(), task_id],
+                        failed_files=?2, failed_details=?3, updated_at=?4 WHERE id=?5",
+                    params![msg, failed_json, details_json, Db::now(), task_id],
                 )?;
                 Ok(())
             });
+            crate::logger::error(
+                "writeback",
+                &format!(
+                    "回写校验失败 task_id={task_id} {msg} | {}",
+                    crate::hdd_writer::format_verify_log_details(failed_details, 20)
+                ),
+            );
             crate::transfer::emit_task_state(app, db, task_id);
             return Ok(());
         }
@@ -1785,7 +1798,7 @@ mod tests {
         let files: Vec<crate::hdd_writer::CopiedFile> = entries.into_values().collect();
         let err = crate::hdd_writer::verify_tree_full(&tmp, &files, None).unwrap_err();
         let failed = match err {
-            AppError::VerifyMismatch { failed_files } => failed_files,
+            AppError::VerifyMismatch { failed_files, .. } => failed_files,
             other => panic!("应返回 VerifyMismatch，实际: {other:?}"),
         };
         assert_eq!(failed, vec!["BG/save.dat".to_string()]);

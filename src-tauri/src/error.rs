@@ -102,7 +102,10 @@ pub enum AppError {
 
     /// v0.8.0：写盘后全量 Blake3 回读校验发现不一致（或缺失）的文件清单
     #[error("回读校验失败：存在与源内容不一致的文件")]
-    VerifyMismatch { failed_files: Vec<String> },
+    VerifyMismatch {
+        failed_files: Vec<String>,
+        failed_details: Vec<crate::models::FailedFileDetail>,
+    },
 
     // ---- v0.3.0：在线元数据 / 网络 ----
     #[error("网络请求失败: {0}")]

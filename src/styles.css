@@ -9741,6 +9741,54 @@ button.gdet-tag-pill:hover {
   padding: 7px 11px;
 }
 
+.tv-failed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tv-failed-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tv-failed-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 500;
+}
+
+.tv-failed-badge.danger {
+  color: var(--danger);
+  background: rgba(235, 87, 87, 0.14);
+}
+
+.tv-failed-badge.warn {
+  color: #f0a95c;
+  background: rgba(224, 169, 92, 0.14);
+}
+
+.tv-failed-badge.muted {
+  color: var(--text-faint);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.tv-failed-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tv-failed-more {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
 .tv-failed-actions {
   display: flex;
   flex-wrap: wrap;

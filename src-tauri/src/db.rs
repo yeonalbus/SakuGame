@@ -70,6 +70,10 @@ impl Db {
                 [],
             )?;
         }
+        // transfer_tasks 追加 failed_details（JSON 数组，记录每个失败文件的结构化原因）
+        if !table_has_column(&conn, "transfer_tasks", "failed_details")? {
+            conn.execute("ALTER TABLE transfer_tasks ADD COLUMN failed_details TEXT", [])?;
+        }
         // v19 → v20：game_metadata 追加 source_url（元数据来源网址）；games 追加 custom_links_json（自定义网址条目）
         if table_exists(&conn, "game_metadata")?
             && !table_has_column(&conn, "game_metadata", "source_url")?
@@ -395,6 +399,7 @@ CREATE TABLE IF NOT EXISTS transfer_tasks (
                    CHECK (status IN ('queued','running','paused','waiting_confirm','error','done','cancelled')),
     error_message  TEXT,
     failed_files   TEXT,
+    failed_details TEXT,
     created_at     TEXT    NOT NULL,
     started_at     TEXT,
     finished_at    TEXT,
@@ -2048,6 +2053,30 @@ mod tests {
             db2.get_setting("schema_version").unwrap().as_deref(),
             Some("21")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_adds_failed_details_column_to_legacy_transfer_tasks() {
+        let (db, dir) = temp_db("legacy_failed_details");
+        let path = dir.join("test.db");
+        // 模拟旧库缺少 failed_details 列（SQLite 3.35+ 支持 DROP COLUMN）
+        db.with(|c| {
+            c.execute("ALTER TABLE transfer_tasks DROP COLUMN failed_details", [])?;
+            assert!(!table_has_column(c, "transfer_tasks", "failed_details")?);
+            Ok(())
+        })
+        .unwrap();
+        drop(db);
+        let db2 = Db::open(&path).unwrap();
+        db2.with(|c| {
+            assert!(
+                table_has_column(c, "transfer_tasks", "failed_details")?,
+                "Db::open 应自动补齐 failed_details 列"
+            );
+            Ok(())
+        })
+        .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

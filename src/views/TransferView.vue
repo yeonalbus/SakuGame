@@ -9,7 +9,11 @@ import {
   saveDrillOrigin,
   setContainerScrollTop,
 } from "../scrollMemory";
-import type { TransferProgressEvent, TransferTaskView } from "../types";
+import type {
+  TransferProgressEvent,
+  TransferTaskView,
+  VerifyFailureReason,
+} from "../types";
 
 const emit = defineEmits<{ toast: [text: string, error?: boolean]; open: [id: number] }>();
 
@@ -177,12 +181,37 @@ function pipelineOf(t: TransferTaskView): { key: string; label: string; state: S
   });
 }
 
+function failureReasonMeta(reason: VerifyFailureReason): {
+  label: string;
+  tone: "danger" | "warn" | "muted";
+} {
+  switch (reason) {
+    case "av_blocked":
+      return { label: "杀软拦截", tone: "danger" };
+    case "missing":
+      return { label: "缺失/疑似被删", tone: "danger" };
+    case "access_denied":
+      return { label: "权限拒绝", tone: "danger" };
+    case "locked":
+      return { label: "文件被占用", tone: "warn" };
+    case "size_mismatch":
+      return { label: "大小不一致", tone: "warn" };
+    case "hash_mismatch":
+      return { label: "内容不一致", tone: "warn" };
+    case "unexpected_extra":
+      return { label: "多余文件", tone: "muted" };
+    case "io_error":
+    default:
+      return { label: "读取失败", tone: "danger" };
+  }
+}
+
 /** v0.8.0：archive 任务阶段文案 / 状态说明 */
 function archiveMessageOf(t: TransferTaskView): { text: string; tone: string } {
   if (t.status === "error") {
     if (t.failed_files.length > 0) {
       return {
-        text: `${t.error || "校验失败"}（${t.failed_files.length} 个文件异常）`,
+        text: t.error || `校验失败（${t.failed_files.length} 个文件异常）`,
         tone: "err",
       };
     }
@@ -577,8 +606,26 @@ onUnmounted(() => {
           </span>
         </div>
 
-        <div v-if="t.status === 'error' && t.failed_files.length" class="tv-failed">
-          失败文件：{{ t.failed_files.slice(0, 5).join("、") }}{{ t.failed_files.length > 5 ? " 等" : "" }}
+        <div v-if="t.status === 'error' && (t.failed_details?.length || t.failed_files.length)" class="tv-failed">
+          <div v-if="t.failed_details?.length" class="tv-failed-list">
+            <div
+              v-for="item in t.failed_details.slice(0, 5)"
+              :key="item.path"
+              class="tv-failed-item"
+              :title="item.detail || item.path"
+            >
+              <span class="tv-failed-badge" :class="failureReasonMeta(item.reason).tone">
+                {{ failureReasonMeta(item.reason).label }}
+              </span>
+              <span class="tv-failed-path">{{ item.path }}</span>
+            </div>
+            <div v-if="t.failed_details.length > 5" class="tv-failed-more">
+              等共 {{ t.failed_details.length }} 个文件，完整明细见 SakuLog
+            </div>
+          </div>
+          <template v-else>
+            失败文件：{{ t.failed_files.slice(0, 5).join("、") }}{{ t.failed_files.length > 5 ? " 等" : "" }}
+          </template>
           <template v-if="hasArchiveFailedActions(t)">
             <div class="tv-failed-actions">
               <button :disabled="busy[t.task_id]" @click="retryArchive(t)">重试失败文件</button>

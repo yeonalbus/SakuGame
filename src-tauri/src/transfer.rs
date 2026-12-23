@@ -18,7 +18,8 @@ use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::hdd_writer;
 use crate::models::{
-    ArchivePlacement, TransferProgressEvent, TransferStatus, TransferTaskView,
+    ArchivePlacement, FailedFileDetail, TransferProgressEvent, TransferStatus, TransferTaskView,
+    VerifyFailureReason,
 };
 use crate::play_monitor::PlayMonitor;
 use crate::scanner::extend_path;
@@ -541,7 +542,7 @@ fn spawn_task_thread(engine: Arc<TransferEngine>, app: AppHandle, task: TaskRow)
         engine.slots_used.fetch_sub(slots, Ordering::SeqCst);
         engine.running.lock().unwrap().remove(&task.id);
         if let Err(e) = &result {
-            set_error(&engine.db, task.id, &e.to_string(), None);
+            set_error(&engine.db, task.id, &e.to_string(), None, None);
             emit_state(Some(&app), task_view(&engine.db, task.id));
         }
         engine.notify();
@@ -733,7 +734,7 @@ fn run_task(
             "校验失败：期望 {expected_files} 个文件 / {} 字节，实际 {staging_files} 个 / {staging_bytes} 字节",
             written.load(Ordering::SeqCst)
         );
-        set_error(db, task.id, &msg, Some(&failed_list));
+        set_error(db, task.id, &msg, Some(&failed_list), None);
         emit_state(app, task_view(db, task.id));
         return Ok(());
     }
@@ -743,6 +744,7 @@ fn run_task(
             task.id,
             &format!("{} 个文件搬运失败", failed_list.len()),
             Some(&failed_list),
+            None,
         );
         emit_state(app, task_view(db, task.id));
         return Ok(());
@@ -752,7 +754,7 @@ fn run_task(
     let dest = join_rel(&pool_root, &task.dest_rel);
     if dest.exists() {
         let msg = "目标路径已存在，请先清理缓存池后再试".to_string();
-        set_error(db, task.id, &msg, None);
+        set_error(db, task.id, &msg, None, None);
         let _ = std::fs::remove_dir_all(extend_path(&staging));
         emit_state(app, task_view(db, task.id));
         return Ok(());
@@ -768,7 +770,7 @@ fn run_task(
         let _ = std::fs::remove_dir_all(extend_path(&dest));
         clear_alter_state(db, version_id);
         let msg = format!("变更组注入 / 初始记录失败：{e}");
-        set_error(db, task.id, &msg, None);
+        set_error(db, task.id, &msg, None, None);
         emit_state(app, task_view(db, task.id));
         return Ok(());
     }
@@ -1023,16 +1025,49 @@ fn persist_progress(db: &Db, task_id: i64, written: i64, files: i64) {
     });
 }
 
-fn set_error(db: &Db, task_id: i64, msg: &str, failed: Option<&[String]>) {
+fn set_error(
+    db: &Db,
+    task_id: i64,
+    msg: &str,
+    failed: Option<&[String]>,
+    details: Option<&[FailedFileDetail]>,
+) {
     let failed_json = failed.map(|f| serde_json::to_string(f).unwrap_or_default());
+    let details_json = details.map(|d| serde_json::to_string(d).unwrap_or_default());
     let _ = db.with(|conn| {
         conn.execute(
             "UPDATE transfer_tasks SET status='error', error_message=?1, failed_files=?2,
-                updated_at=?3 WHERE id=?4",
-            params![msg, failed_json, Db::now(), task_id],
+                failed_details=?3, updated_at=?4 WHERE id=?5",
+            params![msg, failed_json, details_json, Db::now(), task_id],
         )?;
         Ok(())
     });
+    if let Some(d) = details.filter(|d| !d.is_empty()) {
+        crate::logger::error(
+            "transfer",
+            &format!(
+                "任务失败 task_id={task_id} err={msg} | {}",
+                hdd_writer::format_verify_log_details(d, 20)
+            ),
+        );
+    } else if let Some(f) = failed.filter(|f| !f.is_empty()) {
+        let preview: Vec<&str> = f.iter().take(20).map(|s| s.as_str()).collect();
+        let suffix = if f.len() > 20 {
+            format!(" ... (共 {} 项)", f.len())
+        } else {
+            String::new()
+        };
+        crate::logger::error(
+            "transfer",
+            &format!(
+                "任务失败 task_id={task_id} err={msg} | failed={}{}",
+                preview.join(", "),
+                suffix
+            ),
+        );
+    } else {
+        crate::logger::error("transfer", &format!("任务失败 task_id={task_id} err={msg}"));
+    }
 }
 
 /// v2.1：版本层根定位（锚点优先）。封装成一处，便于后续换定位策略。
@@ -1355,7 +1390,7 @@ pub(crate) fn run_archive_task_in(
             }
             Ok(StageResult::Stop) => return Ok(()),
             Err(e) => {
-                set_error(db, cur.id, &e.to_string(), None);
+                set_error(db, cur.id, &e.to_string(), None, None);
                 emit_state(app, task_view(db, cur.id));
                 return Ok(());
             }
@@ -1402,7 +1437,7 @@ fn archive_mark_done(
     db.with(|conn| {
         conn.execute(
             "UPDATE transfer_tasks SET status='done', stage='done', finished_at=?1, updated_at=?1,
-                warning_message=?2, error_message=NULL, failed_files=NULL WHERE id=?3",
+                warning_message=?2, error_message=NULL, failed_files=NULL, failed_details=NULL WHERE id=?3",
             params![now, warning, task_id],
         )?;
         Ok(())
@@ -1446,7 +1481,7 @@ fn archive_stage_writing(
         conn.execute(
             "UPDATE transfer_tasks SET stage='writing', total_bytes=?1, total_files=?2,
                 written_bytes=0, written_files=0, error_message=NULL, failed_files=NULL,
-                updated_at=?3 WHERE id=?4",
+                failed_details=NULL, updated_at=?3 WHERE id=?4",
             params![total_bytes, total_files, Db::now(), task.id],
         )?;
         Ok(())
@@ -1570,17 +1605,23 @@ fn archive_stage_verifying(
         ));
     }
 
-    let failed: Vec<String> = db
+    let (failed, prev_details): (Vec<String>, Vec<FailedFileDetail>) = db
         .with(|conn| {
-            let s: Option<String> = conn
+            let row: Option<(Option<String>, Option<String>)> = conn
                 .query_row(
-                    "SELECT failed_files FROM transfer_tasks WHERE id=?1",
+                    "SELECT failed_files, failed_details FROM transfer_tasks WHERE id=?1",
                     params![task.id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            Ok(s.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-                .unwrap_or_default())
+            let (f_json, d_json) = row.unwrap_or((None, None));
+            let f = f_json
+                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+                .unwrap_or_default();
+            let d = d_json
+                .and_then(|s| serde_json::from_str::<Vec<FailedFileDetail>>(&s).ok())
+                .unwrap_or_default();
+            Ok((f, d))
         })
         .unwrap_or_default();
 
@@ -1588,12 +1629,26 @@ fn archive_stage_verifying(
         *manifest = Some(archive_source_manifest(&src_game)?);
     }
 
-    if !failed.is_empty() {
+    // 多余文件无法从源重传，重试前先从暂存区清理并从重传清单中剔除
+    let mut extra_paths: HashSet<String> = HashSet::new();
+    for d in &prev_details {
+        if d.reason == VerifyFailureReason::UnexpectedExtra {
+            let p = join_rel(&staging, &d.path);
+            let _ = std::fs::remove_file(extend_path(&p));
+            extra_paths.insert(d.path.clone());
+        }
+    }
+    let retry_targets: Vec<String> = failed
+        .into_iter()
+        .filter(|p| !extra_paths.contains(p))
+        .collect();
+
+    if !retry_targets.is_empty() {
         let mut noop = |_p: hdd_writer::WriteProgress| {};
         let outcome = hdd_writer::retry_failed_files(
             &src_game,
             &staging,
-            &failed,
+            &retry_targets,
             &hdd_writer::WriteOptions::default(),
             &mut noop,
             Some(Arc::clone(pause)),
@@ -1603,7 +1658,7 @@ fn archive_stage_verifying(
             hdd_writer::CopyOutcome::Completed(_) => {
                 db.with(|conn| {
                     conn.execute(
-                        "UPDATE transfer_tasks SET failed_files=NULL, error_message=NULL, updated_at=?1 WHERE id=?2",
+                        "UPDATE transfer_tasks SET failed_files=NULL, failed_details=NULL, error_message=NULL, updated_at=?1 WHERE id=?2",
                         params![Db::now(), task.id],
                     )?;
                     Ok(())
@@ -1632,7 +1687,7 @@ fn archive_stage_verifying(
         Ok(()) => {
             db.with(|conn| {
                 conn.execute(
-                    "UPDATE transfer_tasks SET failed_files=NULL, error_message=NULL, updated_at=?1 WHERE id=?2",
+                    "UPDATE transfer_tasks SET failed_files=NULL, failed_details=NULL, error_message=NULL, updated_at=?1 WHERE id=?2",
                     params![Db::now(), task.id],
                 )?;
                 Ok(())
@@ -1640,14 +1695,17 @@ fn archive_stage_verifying(
             set_stage(db, app, task.id, "committing")?;
             Ok(StageResult::Continue)
         }
-        Err(AppError::VerifyMismatch { failed_files }) => {
-            let msg = format!("全量校验失败：{} 个文件不一致", failed_files.len());
-            set_error(db, task.id, &msg, Some(&failed_files));
+        Err(AppError::VerifyMismatch {
+            failed_files,
+            failed_details,
+        }) => {
+            let msg = hdd_writer::summarize_verify_failures(&failed_details);
+            set_error(db, task.id, &msg, Some(&failed_files), Some(&failed_details));
             emit_state(app, task_view(db, task.id));
             Ok(StageResult::Stop)
         }
         Err(e) => {
-            set_error(db, task.id, &e.to_string(), None);
+            set_error(db, task.id, &e.to_string(), None, None);
             emit_state(app, task_view(db, task.id));
             Ok(StageResult::Stop)
         }
@@ -2042,7 +2100,7 @@ const TASK_VIEW_SELECT: &str = "SELECT t.id, t.repository_id, t.game_id, t.versi
         v.version_label, t.total_bytes, t.written_bytes, t.total_files,
         t.written_files, t.status, t.error_message, t.failed_files, t.direction, t.stage,
         t.concurrency, t.target_repository_id, t.cleanup_mode, t.keep_version_id, t.warning_message,
-        t.keep_cache
+        t.keep_cache, t.failed_details
  FROM transfer_tasks t
  JOIN games g ON g.id = t.game_id
  LEFT JOIN game_versions v ON v.id = t.version_id";
@@ -2051,6 +2109,7 @@ const TASK_VIEW_SELECT: &str = "SELECT t.id, t.repository_id, t.game_id, t.versi
 fn task_view_from_row(r: &Row<'_>) -> rusqlite::Result<TransferTaskView> {
     let status: String = r.get(11)?;
     let failed_json: Option<String> = r.get(13)?;
+    let failed_details_json: Option<String> = r.get(22)?;
     let direction: String = r.get(14)?;
     let game_name: String = r.get(5)?;
     let label: Option<String> = r.get(6)?;
@@ -2082,6 +2141,9 @@ fn task_view_from_row(r: &Row<'_>) -> rusqlite::Result<TransferTaskView> {
         error: r.get(12)?,
         failed_files: failed_json
             .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .unwrap_or_default(),
+        failed_details: failed_details_json
+            .and_then(|s| serde_json::from_str::<Vec<FailedFileDetail>>(&s).ok())
             .unwrap_or_default(),
         target_repository_id: r.get(17)?,
         cleanup_mode: r.get(18)?,
@@ -3145,6 +3207,13 @@ mod tests {
             failed.contains("Ver1") && failed.contains("game.exe"),
             "failed_files 应精确列出异常文件：{failed}"
         );
+        let view = task_view(&env.db, task_id).unwrap();
+        assert_eq!(view.failed_details.len(), 1);
+        assert_eq!(view.failed_details[0].path, "Ver1/game.exe");
+        assert_eq!(
+            view.failed_details[0].reason,
+            VerifyFailureReason::HashMismatch
+        );
         assert!(env.ssd_root.join("GameA").join("Ver1").join("game.exe").exists());
         assert!(staging.exists(), "校验失败应保留暂存供重试");
         assert_eq!(archive_game_repo(&env.db, gid), Some(env.ssd_id));
@@ -3162,12 +3231,53 @@ mod tests {
 
         let (status, stage, failed, warning) = archive_task_cols(&env.db, task_id);
         assert_eq!(status, "done", "stage={stage:?} failed={failed:?} warning={warning:?}");
+        let view_done = task_view(&env.db, task_id).unwrap();
+        assert!(view_done.failed_details.is_empty(), "完成后应清空 failed_details");
         assert_eq!(
             std::fs::read(env.hdd_root.join("GameA").join("Ver1").join("game.exe")).unwrap(),
             b"hello"
         );
         assert!(!env.ssd_root.join("GameA").exists());
         assert_eq!(archive_game_repo(&env.db, gid), Some(env.hdd_id));
+        let _ = std::fs::remove_dir_all(&env.dir);
+    }
+
+    /// 暂存区出现多余文件时标记 UnexpectedExtra，重试自动清理多余文件并完成入库
+    #[test]
+    fn archive_verify_extra_file_cleaned_on_retry() {
+        let env = archive_env("ar_extra");
+        let gid = archive_game(&env.db, env.ssd_id, "GameA", "standard", "src-uuid");
+        let _vid = archive_version(&env.db, gid, "GameA/Ver1", "Ver1");
+        archive_put(&env.ssd_root.join("GameA").join("Ver1").join("game.exe"), b"hello");
+
+        let task_id = archive_insert_task(&env, gid, "delete", None, "verifying", "running");
+        let staging = env
+            .hdd_root
+            .join(format!(".SakuMoving_{}_GameA", task_id));
+        archive_put(&staging.join("Ver1").join("game.exe"), b"hello");
+        archive_put(&staging.join("Thumbs.db"), b"junk");
+
+        let task = load_task(&env.db, task_id).unwrap().unwrap();
+        let pause = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        run_archive_task_in(&env.engine, None, &task, &pause, &cancel, &env.meta_root).unwrap();
+
+        let view = task_view(&env.db, task_id).unwrap();
+        assert_eq!(view.status, TransferStatus::Error);
+        assert_eq!(view.failed_details.len(), 1);
+        assert_eq!(view.failed_details[0].path, "Thumbs.db");
+        assert_eq!(
+            view.failed_details[0].reason,
+            VerifyFailureReason::UnexpectedExtra
+        );
+
+        retry_archive_failed_files(&env.engine, task_id).unwrap();
+        let task = load_task(&env.db, task_id).unwrap().unwrap();
+        run_archive_task_in(&env.engine, None, &task, &pause, &cancel, &env.meta_root).unwrap();
+
+        let (status, _stage, _failed, _warning) = archive_task_cols(&env.db, task_id);
+        assert_eq!(status, "done");
+        assert!(!env.hdd_root.join("GameA").join("Thumbs.db").exists());
         let _ = std::fs::remove_dir_all(&env.dir);
     }
 

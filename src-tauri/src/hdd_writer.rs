@@ -18,6 +18,7 @@ use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 
 use crate::error::{AppError, AppResult};
+use crate::models::{FailedFileDetail, VerifyFailureReason};
 use crate::scanner::extend_path;
 
 /// 默认分块大小（1 MiB）
@@ -218,18 +219,154 @@ pub fn retry_failed_files(
     copy_files_serial(src_root, dst_root, &files, &o, progress, pause, cancel)
 }
 
+/// 按后续处置动作对回读 I/O 错误进行分类
+fn classify_io_error(e: &std::io::Error) -> (VerifyFailureReason, String) {
+    match e.raw_os_error() {
+        Some(code @ (225 | 226)) => {
+            return (
+                VerifyFailureReason::AvBlocked,
+                format!("OS {code}: 文件被安全软件拦截或判定含风险"),
+            );
+        }
+        Some(code @ (32 | 33)) => {
+            return (
+                VerifyFailureReason::Locked,
+                format!("OS {code}: 文件正被其他进程占用"),
+            );
+        }
+        _ => {}
+    }
+    match e.kind() {
+        std::io::ErrorKind::NotFound => (
+            VerifyFailureReason::Missing,
+            format!("目标文件不存在 ({e})"),
+        ),
+        std::io::ErrorKind::PermissionDenied => (
+            VerifyFailureReason::AccessDenied,
+            format!("无权读取目标文件 ({e})"),
+        ),
+        _ => (VerifyFailureReason::IoError, format!("{e}")),
+    }
+}
+
+/// 判断相对路径是否属于常见可执行 / 脚本 / 驱动文件（缺失时高度疑似被杀软隔离）
+pub fn is_executable_like(rel_path: &str) -> bool {
+    let lower = rel_path.to_ascii_lowercase();
+    [
+        ".exe", ".dll", ".bat", ".cmd", ".com", ".scr", ".ps1", ".msi", ".sys",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
+/// 生成给用户展示的校验失败分类摘要
+pub fn summarize_verify_failures(details: &[FailedFileDetail]) -> String {
+    if details.is_empty() {
+        return "全量校验失败".to_string();
+    }
+    let mut av_blocked = 0usize;
+    let mut missing = 0usize;
+    let mut access_denied = 0usize;
+    let mut locked = 0usize;
+    let mut mismatch = 0usize;
+    let mut unexpected_extra = 0usize;
+    let mut io_error = 0usize;
+    let mut suspect_av = false;
+
+    for d in details {
+        match d.reason {
+            VerifyFailureReason::AvBlocked => {
+                av_blocked += 1;
+                suspect_av = true;
+            }
+            VerifyFailureReason::Missing => {
+                missing += 1;
+                if is_executable_like(&d.path) {
+                    suspect_av = true;
+                }
+            }
+            VerifyFailureReason::AccessDenied => access_denied += 1,
+            VerifyFailureReason::Locked => locked += 1,
+            VerifyFailureReason::SizeMismatch | VerifyFailureReason::HashMismatch => mismatch += 1,
+            VerifyFailureReason::UnexpectedExtra => unexpected_extra += 1,
+            VerifyFailureReason::IoError => io_error += 1,
+        }
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    if av_blocked > 0 {
+        parts.push(format!("{av_blocked} 个被杀软拦截"));
+    }
+    if missing > 0 {
+        parts.push(format!("{missing} 个写入后缺失"));
+    }
+    if access_denied > 0 {
+        parts.push(format!("{access_denied} 个拒绝访问"));
+    }
+    if locked > 0 {
+        parts.push(format!("{locked} 个被占用"));
+    }
+    if mismatch > 0 {
+        parts.push(format!("{mismatch} 个内容不一致"));
+    }
+    if unexpected_extra > 0 {
+        parts.push(format!("{unexpected_extra} 个多余文件"));
+    }
+    if io_error > 0 {
+        parts.push(format!("{io_error} 个读取失败"));
+    }
+
+    let mut msg = format!("全量校验失败：{}", parts.join("、"));
+    if suspect_av {
+        msg.push_str("（疑似被目标盘/NAS 杀软拦截，请检查白名单）");
+    } else if locked > 0 && locked == details.len() {
+        msg.push_str("（可稍后重试）");
+    }
+    msg
+}
+
+/// 格式化用于 SakuLog 的校验失败逐文件明细（最多输出 `limit` 条）
+pub fn format_verify_log_details(details: &[FailedFileDetail], limit: usize) -> String {
+    let total = details.len();
+    let shown: Vec<String> = details
+        .iter()
+        .take(limit)
+        .map(|d| {
+            let reason = match d.reason {
+                VerifyFailureReason::Missing => "missing",
+                VerifyFailureReason::AvBlocked => "av_blocked",
+                VerifyFailureReason::AccessDenied => "access_denied",
+                VerifyFailureReason::Locked => "locked",
+                VerifyFailureReason::SizeMismatch => "size_mismatch",
+                VerifyFailureReason::HashMismatch => "hash_mismatch",
+                VerifyFailureReason::UnexpectedExtra => "unexpected_extra",
+                VerifyFailureReason::IoError => "io_error",
+            };
+            match &d.detail {
+                Some(info) if !info.is_empty() => format!("{} [{}] {}", d.path, reason, info),
+                _ => format!("{} [{}]", d.path, reason),
+            }
+        })
+        .collect();
+    if total > limit {
+        format!("{} ... (共 {} 项)", shown.join("; "), total)
+    } else {
+        shown.join("; ")
+    }
+}
+
 /// 全量 Blake3 回读校验。
 ///
 /// 逐文件从 `root` 重新打开读取计算哈希，与 `manifest` 的源哈希 / 大小比对；
-/// 缺失、大小或内容不一致的文件全部收集进 `VerifyMismatch.failed_files`。
-/// 临时区出现 manifest 之外的文件同样视为不一致。
+/// 缺失、拒访、损坏或内容不一致的文件全部按原因分类收集进 `VerifyMismatch.failed_details`。
+/// 临时区出现 manifest 之外的文件同样记录为 `UnexpectedExtra`。
 /// 全部通过返回 `Ok(())`。
 pub fn verify_tree_full(
     root: &Path,
     manifest: &[CopiedFile],
     mut progress: Option<&mut dyn FnMut(u64, u64)>,
 ) -> AppResult<()> {
-    let mut failed: Vec<String> = Vec::new();
+    let mut failed_details: Vec<FailedFileDetail> = Vec::new();
     let mut checked_bytes: u64 = 0;
     let mut checked_files: u64 = 0;
 
@@ -244,11 +381,30 @@ pub fn verify_tree_full(
                 if let Some(cb) = progress.as_deref_mut() {
                     cb(checked_bytes, checked_files);
                 }
-                if size != f.size_bytes || hash != f.src_hash {
-                    failed.push(f.rel_path.clone());
+                if size != f.size_bytes {
+                    failed_details.push(FailedFileDetail {
+                        path: f.rel_path.clone(),
+                        reason: VerifyFailureReason::SizeMismatch,
+                        detail: Some(format!("预期 {} 字节，实际 {} 字节", f.size_bytes, size)),
+                    });
+                } else if hash != f.src_hash {
+                    let s_prefix = &f.src_hash[..f.src_hash.len().min(8)];
+                    let d_prefix = &hash[..hash.len().min(8)];
+                    failed_details.push(FailedFileDetail {
+                        path: f.rel_path.clone(),
+                        reason: VerifyFailureReason::HashMismatch,
+                        detail: Some(format!("Blake3 不一致 (源 {s_prefix}.. / 目标 {d_prefix}..)")),
+                    });
                 }
             }
-            Err(_) => failed.push(f.rel_path.clone()),
+            Err(e) => {
+                let (reason, detail) = classify_io_error(&e);
+                failed_details.push(FailedFileDetail {
+                    path: f.rel_path.clone(),
+                    reason,
+                    detail: Some(detail),
+                });
+            }
         }
     }
 
@@ -256,18 +412,24 @@ pub fn verify_tree_full(
     if let Ok(extra) = collect_files(root) {
         for (rel, _) in extra {
             if !expected.contains(rel.as_str()) {
-                failed.push(rel);
+                failed_details.push(FailedFileDetail {
+                    path: rel,
+                    reason: VerifyFailureReason::UnexpectedExtra,
+                    detail: Some("暂存区多出非源文件".into()),
+                });
             }
         }
     }
 
-    if failed.is_empty() {
+    if failed_details.is_empty() {
         Ok(())
     } else {
-        failed.sort();
-        failed.dedup();
+        failed_details.sort_by(|a, b| a.path.cmp(&b.path));
+        failed_details.dedup_by(|a, b| a.path == b.path);
+        let failed_files = failed_details.iter().map(|d| d.path.clone()).collect();
         Err(AppError::VerifyMismatch {
-            failed_files: failed,
+            failed_files,
+            failed_details,
         })
     }
 }
@@ -589,7 +751,7 @@ mod tests {
 
         let err = verify_tree_full(&dst, &files, None).unwrap_err();
         let failed = match err {
-            AppError::VerifyMismatch { failed_files } => failed_files,
+            AppError::VerifyMismatch { failed_files, .. } => failed_files,
             other => panic!("应返回 VerifyMismatch，实际：{other:?}"),
         };
         assert_eq!(failed, vec!["sub/target.bin".to_string()]);
@@ -633,7 +795,7 @@ mod tests {
         std::fs::write(dst.join("unexpected.txt"), b"x").unwrap();
         let err = verify_tree_full(&dst, &files, None).unwrap_err();
         let failed = match err {
-            AppError::VerifyMismatch { failed_files } => failed_files,
+            AppError::VerifyMismatch { failed_files, .. } => failed_files,
             other => panic!("应返回 VerifyMismatch，实际：{other:?}"),
         };
         assert_eq!(
@@ -721,6 +883,56 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, AppError::Io(_)), "目标已存在应返回 IO 错误：{err:?}");
         assert_eq!(std::fs::read(dst.join("a.bin")).unwrap(), b"OLD");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn verify_classifies_reasons_and_summarizes_av_suspect() {
+        let base = temp_base("classify");
+        let src = base.join("src");
+        let dst = base.join("dst");
+        write_file(&src, "Tool/kmyHook.exe", b"exe-bytes");
+        write_file(&src, "data.bin", b"12345");
+        write_file(&src, "hash.bin", b"abcde");
+
+        let files = run_copy(&src, &dst).files();
+        // 1) 删除 exe 模拟杀软隔离；2) 截断 data.bin；3) 篡改 hash.bin 同长度；4) 多出 Thumbs.db
+        std::fs::remove_file(dst.join("Tool/kmyHook.exe")).unwrap();
+        std::fs::write(dst.join("data.bin"), b"12").unwrap();
+        std::fs::write(dst.join("hash.bin"), b"abcfg").unwrap();
+        std::fs::write(dst.join("Thumbs.db"), b"extra").unwrap();
+
+        let err = verify_tree_full(&dst, &files, None).unwrap_err();
+        let details = match err {
+            AppError::VerifyMismatch { failed_details, .. } => failed_details,
+            other => panic!("应返回 VerifyMismatch，实际：{other:?}"),
+        };
+        assert_eq!(details.len(), 4);
+        let find = |p: &str| details.iter().find(|d| d.path == p).unwrap().reason;
+        assert_eq!(find("Tool/kmyHook.exe"), VerifyFailureReason::Missing);
+        assert_eq!(find("data.bin"), VerifyFailureReason::SizeMismatch);
+        assert_eq!(find("hash.bin"), VerifyFailureReason::HashMismatch);
+        assert_eq!(find("Thumbs.db"), VerifyFailureReason::UnexpectedExtra);
+
+        let summary = summarize_verify_failures(&details);
+        assert!(summary.contains("1 个写入后缺失"), "summary={summary}");
+        assert!(summary.contains("2 个内容不一致"), "summary={summary}");
+        assert!(summary.contains("1 个多余文件"), "summary={summary}");
+        assert!(
+            summary.contains("杀软拦截"),
+            "可执行文件缺失应附带杀软拦截提示：{summary}"
+        );
+
+        let non_exe_summary = summarize_verify_failures(&[FailedFileDetail {
+            path: "save.dat".into(),
+            reason: VerifyFailureReason::HashMismatch,
+            detail: None,
+        }]);
+        assert!(
+            !non_exe_summary.contains("杀软拦截"),
+            "普通文件哈希不一致不应误报杀软拦截：{non_exe_summary}"
+        );
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }
