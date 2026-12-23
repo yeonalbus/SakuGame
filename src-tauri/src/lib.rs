@@ -147,6 +147,7 @@ pub fn run() {
             commands::list_blocklist,
             commands::unblock,
             commands::start_scan,
+            commands::start_scan_all,
             commands::scan_single_game,
             commands::pause_scan,
             commands::resume_scan,

@@ -47,6 +47,8 @@ impl AppState {
 pub struct ScanSlot {
     pub active: Option<ActiveScan>,
     pub next_job_id: u64,
+    pub batch_running: bool,
+    pub batch_cancelled: bool,
 }
 
 pub struct ActiveScan {

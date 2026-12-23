@@ -163,6 +163,7 @@ export const api = {
 
   // 扫描
   startScan: (repositoryId: number) => invoke<number>("start_scan", { repositoryId }),
+  startScanAll: () => invoke<number>("start_scan_all"),
   scanSingleGame: (gameId: number) => invoke<number>("scan_single_game", { gameId }),
   pauseScan: () => invoke<void>("pause_scan"),
   resumeScan: () => invoke<void>("resume_scan"),

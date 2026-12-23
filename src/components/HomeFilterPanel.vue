@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import type { UnlistenFn } from "@tauri-apps/api/event";
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import catalog from "../../shared/catalog/catalog.json";
-import { api, errorText } from "../api";
+import { api, errorText, onScanFailed, onScanFinished, onScanProgress } from "../api";
 import DualStateFilterDropdown, { type DualFilterOption } from "./DualStateFilterDropdown.vue";
 import HomeSortControl from "./HomeSortControl.vue";
 import {
@@ -30,7 +31,14 @@ import {
   selectionMode,
 } from "../homeSelectionState";
 import { sortCollections } from "../collectionSortState";
-import type { ActiveCatalog, ActiveGroupInfo, CollectionRow, GameRow, HomeScope } from "../types";
+import type {
+  ActiveCatalog,
+  ActiveGroupInfo,
+  CollectionRow,
+  GameRow,
+  HomeScope,
+  RepositoryRow,
+} from "../types";
 
 const props = defineProps<{
   /** 全库档案（用于推导可选项与库内标签集合） */
@@ -47,6 +55,8 @@ const props = defineProps<{
   collections: CollectionRow[];
   /** v0.5.0：当前次级范围（判断是否收藏夹视图，控制「移出当前收藏夹」） */
   scope: HomeScope;
+  /** 全部仓库列表（用于主页「扫描」按钮显示名称） */
+  repositories?: RepositoryRow[];
 }>();
 
 const emit = defineEmits<{
@@ -342,15 +352,82 @@ function onDocKeydown(e: KeyboardEvent) {
   }
 }
 
-onMounted(() => {
+// ---- 主页仓库扫描 ----
+const scanning = ref(false);
+const scanStarting = ref(false);
+const scanUnlisteners: UnlistenFn[] = [];
+
+const showScanBtn = computed(
+  () => props.scope.kind === "all" || props.scope.kind === "repo",
+);
+
+async function syncScanStatus() {
+  try {
+    const p = await api.scanStatus();
+    scanning.value = p?.phase === "scanning" || p?.phase === "paused";
+  } catch {
+    /* 忽略 */
+  }
+}
+
+async function onTriggerScan() {
+  if (scanning.value || scanStarting.value) return;
+  scanStarting.value = true;
+  try {
+    if (props.scope.kind === "all") {
+      const count = await api.startScanAll();
+      scanning.value = true;
+      emit("toast", `开始串行扫描全部 ${count} 个仓库`);
+    } else if (props.scope.kind === "repo") {
+      const repoId = props.scope.repoId;
+      const repoName =
+        props.repositories?.find((r) => r.id === repoId)?.name ?? `仓库 #${repoId}`;
+      await api.startScan(repoId);
+      scanning.value = true;
+      emit("toast", `开始扫描「${repoName}」`);
+    }
+  } catch (e) {
+    emit("toast", errorText(e), true);
+    await syncScanStatus();
+  } finally {
+    scanStarting.value = false;
+  }
+}
+
+onMounted(async () => {
   void loadCatalog();
   document.addEventListener("mousedown", onDocMouseDown);
   document.addEventListener("keydown", onDocKeydown);
+  await syncScanStatus();
+  scanUnlisteners.push(
+    await onScanProgress(() => {
+      scanning.value = true;
+    }),
+  );
+  scanUnlisteners.push(
+    await onScanFinished((s) => {
+      const repoName =
+        props.repositories?.find((r) => r.id === s.repository_id)?.name ??
+        `仓库 #${s.repository_id}`;
+      emit(
+        "toast",
+        `扫描完成（${repoName}）：新增 ${s.added}，更新 ${s.updated}，缺失 ${s.missing}`,
+      );
+      void syncScanStatus();
+    }),
+  );
+  scanUnlisteners.push(
+    await onScanFailed((p) => {
+      emit("toast", p.message, true);
+      void syncScanStatus();
+    }),
+  );
 });
 
 onUnmounted(() => {
   document.removeEventListener("mousedown", onDocMouseDown);
   document.removeEventListener("keydown", onDocKeydown);
+  scanUnlisteners.forEach((fn) => fn());
 });
 </script>
 
@@ -363,6 +440,27 @@ onUnmounted(() => {
         >{{ scopeLabel }} · <strong>{{ filteredCount }}</strong> / {{ scopedTotal }}</span
       >
       <HomeSortControl />
+      <button
+        v-if="showScanBtn"
+        type="button"
+        class="filter-trigger-btn scan-trigger"
+        :class="{ 'has-active': scanning, 'is-scanning': scanning }"
+        :disabled="scanning || scanStarting"
+        :title="
+          scope.kind === 'all'
+            ? '按序串行扫描全部仓库'
+            : '扫描当前仓库'
+        "
+        @click="onTriggerScan"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+          <path d="M3 3v5h5" />
+          <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+          <path d="M16 16h5v5" />
+        </svg>
+        <span>{{ scanning ? "扫描中" : "扫描" }}</span>
+      </button>
       <button
         type="button"
         class="filter-trigger-btn multi-trigger"

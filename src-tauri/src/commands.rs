@@ -1387,6 +1387,123 @@ pub fn start_scan(
 }
 
 #[tauri::command]
+pub fn start_scan_all(app: AppHandle, state: State<'_, AppState>) -> AppResult<usize> {
+    let db = state.db.clone();
+    let slot = state.scan.clone();
+    let repos: Vec<(i64, String)> = db.with(|conn| {
+        let mut stmt = conn.prepare("SELECT id, name FROM repositories ORDER BY id ASC")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })?;
+    if repos.is_empty() {
+        return Err(AppError::InvalidInput("还没有配置仓库路径".into()));
+    }
+
+    {
+        let mut guard = slot.lock().map_err(|e| AppError::Internal(e.to_string()))?;
+        if guard.active.is_some() || guard.batch_running {
+            return Err(AppError::ScanBusy);
+        }
+        guard.batch_running = true;
+        guard.batch_cancelled = false;
+    }
+
+    let total = repos.len();
+    crate::logger::info("scan", &format!("开始串行扫描全部 {total} 个仓库"));
+
+    let app2 = app.clone();
+    let db2 = db.clone();
+    let slot2 = slot.clone();
+    std::thread::spawn(move || {
+        struct BatchGuard(Arc<Mutex<ScanSlot>>);
+        impl Drop for BatchGuard {
+            fn drop(&mut self) {
+                if let Ok(mut g) = self.0.lock() {
+                    g.batch_running = false;
+                    g.batch_cancelled = false;
+                }
+            }
+        }
+        let _batch_guard = BatchGuard(slot2.clone());
+
+        for (repo_id, repo_name) in repos {
+            let cancelled = slot2
+                .lock()
+                .map(|g| g.batch_cancelled)
+                .unwrap_or(true);
+            if cancelled {
+                break;
+            }
+
+            let root = match resolve_repository(&db2, repo_id) {
+                Ok(r) => r,
+                Err(e) => {
+                    crate::logger::warn(
+                        "scan",
+                        &format!("串行扫描跳过不可达仓库 repo_id={repo_id} ({repo_name})：{e}"),
+                    );
+                    let _ = app2.emit(
+                        "scan://failed",
+                        serde_json::json!({
+                            "job_id": 0,
+                            "message": format!("已跳过不可达仓库「{repo_name}」：{e}")
+                        }),
+                    );
+                    continue;
+                }
+            };
+
+            let start_index: u32 = db2
+                .with(|conn| {
+                    let v: Option<i64> = conn
+                        .query_row(
+                            "SELECT next_index FROM scan_checkpoints WHERE repository_id=?1",
+                            params![repo_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    Ok(v.unwrap_or(0).max(0) as u32)
+                })
+                .unwrap_or(0);
+
+            let (job_id, control, last) = match begin_batch_item_job(&slot2, repo_id) {
+                Ok(v) => v,
+                Err(_) => break,
+            };
+            if let Err(e) = insert_job_row(&db2, repo_id) {
+                crate::logger::warn("scan", &format!("insert_job_row 失败：{e}"));
+                release_job(&slot2, job_id);
+                continue;
+            }
+
+            crate::logger::info(
+                "scan",
+                &format!("串行扫描仓库 repo_id={repo_id} ({repo_name}) job_id={job_id} start_index={start_index}"),
+            );
+            run_full_scan(
+                app2.clone(),
+                db2.clone(),
+                slot2.clone(),
+                repo_id,
+                job_id,
+                control.clone(),
+                last,
+                start_index,
+                root,
+            );
+
+            if control.signal() == scanner::ControlSignal::Cancelled {
+                break;
+            }
+        }
+    });
+
+    Ok(total)
+}
+
+#[tauri::command]
 pub fn scan_single_game(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1469,18 +1586,28 @@ pub fn resume_scan(state: State<'_, AppState>) -> AppResult<()> {
 
 #[tauri::command]
 pub fn cancel_scan(state: State<'_, AppState>) -> AppResult<()> {
-    let guard = state.scan.lock().map_err(|e| AppError::Internal(e.to_string()))?;
-    let active = guard.active.as_ref().ok_or(AppError::NoActiveScan)?;
-    active.control.cancel();
-    // 清除断点（D10：取消 = 从头再来）
-    state.db.with(|conn| {
-        conn.execute(
-            "DELETE FROM scan_checkpoints WHERE repository_id=?1",
-            params![active.repository_id],
-        )?;
-        Ok(())
-    })?;
-    Ok(())
+    let mut guard = state.scan.lock().map_err(|e| AppError::Internal(e.to_string()))?;
+    if guard.batch_running {
+        guard.batch_cancelled = true;
+    }
+    if let Some(active) = guard.active.as_ref() {
+        active.control.cancel();
+        let repo_id = active.repository_id;
+        drop(guard);
+        // 清除断点（D10：取消 = 从头再来）
+        state.db.with(|conn| {
+            conn.execute(
+                "DELETE FROM scan_checkpoints WHERE repository_id=?1",
+                params![repo_id],
+            )?;
+            Ok(())
+        })?;
+        return Ok(());
+    }
+    if guard.batch_running {
+        return Ok(());
+    }
+    Err(AppError::NoActiveScan)
 }
 
 #[tauri::command]
@@ -1522,7 +1649,27 @@ fn begin_job(
 ) -> AppResult<(u64, ScanControl, Arc<Mutex<Option<ScanProgress>>>)> {
     let _ = db;
     let mut guard = slot.lock().map_err(|e| AppError::Internal(e.to_string()))?;
-    if guard.active.is_some() {
+    if guard.active.is_some() || guard.batch_running {
+        return Err(AppError::ScanBusy);
+    }
+    let job_id = guard.alloc_job_id();
+    let control = ScanControl::new();
+    let last: Arc<Mutex<Option<ScanProgress>>> = Arc::new(Mutex::new(None));
+    guard.active = Some(ActiveScan {
+        job_id,
+        repository_id,
+        control: control.clone(),
+        last: last.clone(),
+    });
+    Ok((job_id, control, last))
+}
+
+fn begin_batch_item_job(
+    slot: &Arc<Mutex<ScanSlot>>,
+    repository_id: i64,
+) -> AppResult<(u64, ScanControl, Arc<Mutex<Option<ScanProgress>>>)> {
+    let mut guard = slot.lock().map_err(|e| AppError::Internal(e.to_string()))?;
+    if guard.active.is_some() || !guard.batch_running || guard.batch_cancelled {
         return Err(AppError::ScanBusy);
     }
     let job_id = guard.alloc_job_id();
@@ -2561,7 +2708,7 @@ fn is_scanning(state: &State<'_, AppState>) -> bool {
     state
         .scan
         .lock()
-        .map(|g| g.active.is_some())
+        .map(|g| g.active.is_some() || g.batch_running)
         .unwrap_or(false)
 }
 
@@ -9711,5 +9858,44 @@ mod tests {
             repository_display_name(&with_blank),
             r"G:\Games\Steam\steamapps\common"
         );
+    }
+
+    #[test]
+    fn scan_slot_batch_exclusivity_and_cancel() {
+        let db_dir = std::env::temp_dir().join(format!(
+            "sakugame_scan_slot_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&db_dir).unwrap();
+        let db = Db::open(&db_dir.join("test.db")).unwrap();
+        let slot = Arc::new(Mutex::new(ScanSlot::default()));
+
+        // 标记 batch_running 后，普通 begin_job 必须被 ScanBusy 拦截
+        {
+            let mut g = slot.lock().unwrap();
+            g.batch_running = true;
+        }
+        assert!(matches!(begin_job(&db, &slot, 1), Err(AppError::ScanBusy)));
+
+        // 批量子任务可正常获取槽位，并在 release_job 后释放
+        let (job_id, control, _) = begin_batch_item_job(&slot, 1).unwrap();
+        assert_eq!(control.signal(), scanner::ControlSignal::Continue);
+        release_job(&slot, job_id);
+
+        // batch_cancelled 置位后不可再分配子任务
+        {
+            let mut g = slot.lock().unwrap();
+            g.batch_cancelled = true;
+        }
+        assert!(matches!(
+            begin_batch_item_job(&slot, 2),
+            Err(AppError::ScanBusy)
+        ));
+
+        let _ = std::fs::remove_dir_all(&db_dir);
     }
 }

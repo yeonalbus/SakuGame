@@ -12334,3 +12334,16 @@ mark.subpage-hl {
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+@keyframes spin-360 {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.scan-trigger.is-scanning svg {
+  animation: spin-360 1.2s linear infinite;
+}

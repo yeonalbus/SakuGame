@@ -619,6 +619,7 @@ onUnmounted(() => {
       :filtered-count="finalGames.length"
       :visible-ids="visibleIds"
       :collections="collections ?? []"
+      :repositories="repositories ?? []"
       :scope="scope"
       @toast="(text, error) => emit('toast', text, error)"
       @collections-changed="emit('collectionsChanged')"
