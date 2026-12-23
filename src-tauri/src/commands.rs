@@ -3102,24 +3102,36 @@ pub fn dismiss_detected_user_path(
 
 /// v22：读取游玩期用户目录监听的顶层目录忽略名单
 #[tauri::command]
-pub fn get_save_watch_blacklist(state: State<'_, AppState>) -> AppResult<Vec<String>> {
-    crate::save_watch::load_blacklist(&state.db)
+pub fn get_save_watch_blacklist(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::models::SaveWatchBlacklistEntry>> {
+    crate::save_watch::load_blacklist_entries(&state.db)
 }
 
-/// v22：更新游玩期用户目录监听的顶层目录忽略名单
+/// 新增游玩期用户目录监听的顶层目录忽略规则（归为 user）
 #[tauri::command]
-pub fn set_save_watch_blacklist(
+pub fn add_save_watch_blacklist_pattern(
     state: State<'_, AppState>,
-    patterns: Vec<String>,
-) -> AppResult<Vec<String>> {
-    crate::save_watch::save_blacklist(&state.db, &patterns)
+    pattern: String,
+) -> AppResult<Vec<crate::models::SaveWatchBlacklistEntry>> {
+    crate::save_watch::add_blacklist_pattern(&state.db, &pattern)
+}
+
+/// 移除游玩期用户目录监听的顶层目录忽略规则
+#[tauri::command]
+pub fn remove_save_watch_blacklist_pattern(
+    state: State<'_, AppState>,
+    pattern: String,
+) -> AppResult<Vec<crate::models::SaveWatchBlacklistEntry>> {
+    crate::save_watch::remove_blacklist_pattern(&state.db, &pattern)
 }
 
 /// v22：恢复游玩期用户目录监听默认忽略名单
 #[tauri::command]
-pub fn reset_save_watch_blacklist(state: State<'_, AppState>) -> AppResult<Vec<String>> {
-    let defaults = crate::save_watch::default_blacklist();
-    crate::save_watch::save_blacklist(&state.db, &defaults)
+pub fn reset_save_watch_blacklist(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::models::SaveWatchBlacklistEntry>> {
+    crate::save_watch::reset_blacklist_entries(&state.db)
 }
 
 /// v22：将指定顶层目录加入黑名单，并可选从指定版本的待选记录中移除
@@ -3128,13 +3140,9 @@ pub fn ignore_save_watch_top_dir(
     state: State<'_, AppState>,
     top_dir: String,
     version_id: Option<i64>,
-) -> AppResult<Vec<String>> {
+) -> AppResult<Vec<crate::models::SaveWatchBlacklistEntry>> {
     let trimmed = top_dir.trim();
-    let mut list = crate::save_watch::load_blacklist(&state.db)?;
-    if !trimmed.is_empty() {
-        list.push(trimmed.to_string());
-    }
-    let updated = crate::save_watch::save_blacklist(&state.db, &list)?;
+    let updated = crate::save_watch::ensure_blacklist_pattern_user(&state.db, trimmed)?;
     if let (Some(vid), false) = (version_id, trimmed.is_empty()) {
         let _ = crate::save_watch::remove_top_dir_from_version(&state.db, vid, trimmed);
     }

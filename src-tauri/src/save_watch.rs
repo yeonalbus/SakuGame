@@ -17,8 +17,8 @@ use crate::db::{Db, DEFAULT_SAVE_WATCH_BLACKLIST};
 use crate::error::{AppError, AppResult};
 use crate::locator;
 use crate::models::{
-    DetectedSubdir, DetectedUserPathCandidate, RepositoryLocator, UserPathProbeResult,
-    VersionDetectedUserPaths,
+    DetectedSubdir, DetectedUserPathCandidate, RepositoryLocator, SaveWatchBlacklistEntry,
+    UserPathProbeResult, VersionDetectedUserPaths,
 };
 use crate::plugins::{has_active_save_detectors, run_save_detectors, SaveDetectorOutcome};
 
@@ -32,23 +32,222 @@ pub fn default_blacklist() -> Vec<String> {
     serde_json::from_str::<Vec<String>>(DEFAULT_SAVE_WATCH_BLACKLIST).unwrap_or_default()
 }
 
-pub fn load_blacklist(db: &Db) -> AppResult<Vec<String>> {
-    let raw = db.get_setting("save_watch_blacklist")?;
-    let Some(s) = raw else {
-        return Ok(default_blacklist());
-    };
-    match serde_json::from_str::<Vec<String>>(&s) {
-        Ok(list) => Ok(normalize_patterns(&list)),
-        Err(_) => Ok(default_blacklist()),
-    }
+pub fn default_blacklist_entries(now: &str) -> Vec<SaveWatchBlacklistEntry> {
+    default_blacklist()
+        .into_iter()
+        .map(|pattern| SaveWatchBlacklistEntry {
+            pattern,
+            source: "default".to_string(),
+            added_at: now.to_string(),
+        })
+        .collect()
 }
 
-pub fn save_blacklist(db: &Db, patterns: &[String]) -> AppResult<Vec<String>> {
-    let normalized = normalize_patterns(patterns);
+fn default_pattern_set() -> HashSet<String> {
+    default_blacklist()
+        .into_iter()
+        .map(|p| p.trim().to_lowercase())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+fn normalize_blacklist_entries(
+    entries: &[SaveWatchBlacklistEntry],
+    fallback_now: &str,
+    default_set: &HashSet<String>,
+) -> (Vec<SaveWatchBlacklistEntry>, bool) {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(entries.len());
+    let mut changed = false;
+
+    for raw in entries {
+        let trimmed = raw.pattern.trim();
+        if trimmed.is_empty() {
+            changed = true;
+            continue;
+        }
+        let key = trimmed.to_lowercase();
+        if !seen.insert(key.clone()) {
+            changed = true;
+            continue;
+        }
+        let source = match raw.source.as_str() {
+            "default" | "user" => raw.source.clone(),
+            _ => {
+                changed = true;
+                if default_set.contains(&key) {
+                    "default".to_string()
+                } else {
+                    "user".to_string()
+                }
+            }
+        };
+        let added_at = if raw.added_at.trim().is_empty() {
+            changed = true;
+            fallback_now.to_string()
+        } else {
+            raw.added_at.trim().to_string()
+        };
+        if trimmed != raw.pattern || added_at != raw.added_at {
+            changed = true;
+        }
+        out.push(SaveWatchBlacklistEntry {
+            pattern: trimmed.to_string(),
+            source,
+            added_at,
+        });
+    }
+
+    (out, changed)
+}
+
+pub fn load_blacklist_entries(db: &Db) -> AppResult<Vec<SaveWatchBlacklistEntry>> {
+    let now = Db::now();
+    let default_set = default_pattern_set();
+    let raw = db.get_setting("save_watch_blacklist")?;
+    let Some(s) = raw else {
+        let defaults = default_blacklist_entries(&now);
+        save_blacklist_entries(db, &defaults)?;
+        return Ok(defaults);
+    };
+
+    if let Ok(entries) = serde_json::from_str::<Vec<SaveWatchBlacklistEntry>>(&s) {
+        let (normalized, changed) = normalize_blacklist_entries(&entries, &now, &default_set);
+        if changed {
+            return save_blacklist_entries(db, &normalized);
+        }
+        return Ok(normalized);
+    }
+
+    // 向下兼容旧版 Vec<String>：在默认集合中的标为 default，其余标为 user，统一回填当前时间
+    if let Ok(legacy_list) = serde_json::from_str::<Vec<String>>(&s) {
+        let normalized_patterns = normalize_patterns(&legacy_list);
+        let migrated: Vec<SaveWatchBlacklistEntry> = normalized_patterns
+            .into_iter()
+            .map(|pattern| {
+                let source = if default_set.contains(&pattern.to_lowercase()) {
+                    "default".to_string()
+                } else {
+                    "user".to_string()
+                };
+                SaveWatchBlacklistEntry {
+                    pattern,
+                    source,
+                    added_at: now.clone(),
+                }
+            })
+            .collect();
+        return save_blacklist_entries(db, &migrated);
+    }
+
+    let defaults = default_blacklist_entries(&now);
+    save_blacklist_entries(db, &defaults)
+}
+
+pub fn save_blacklist_entries(
+    db: &Db,
+    entries: &[SaveWatchBlacklistEntry],
+) -> AppResult<Vec<SaveWatchBlacklistEntry>> {
+    let now = Db::now();
+    let default_set = default_pattern_set();
+    let (normalized, _) = normalize_blacklist_entries(entries, &now, &default_set);
     let json = serde_json::to_string(&normalized)
         .map_err(|e| AppError::Internal(e.to_string()))?;
     db.set_setting("save_watch_blacklist", &json)?;
     Ok(normalized)
+}
+
+pub fn add_blacklist_pattern(db: &Db, raw: &str) -> AppResult<Vec<SaveWatchBlacklistEntry>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("规则不能为空".into()));
+    }
+    let mut entries = load_blacklist_entries(db)?;
+    let key = trimmed.to_lowercase();
+    if entries.iter().any(|e| e.pattern.to_lowercase() == key) {
+        return Err(AppError::InvalidInput(format!("规则「{trimmed}」已存在")));
+    }
+    entries.push(SaveWatchBlacklistEntry {
+        pattern: trimmed.to_string(),
+        source: "user".to_string(),
+        added_at: Db::now(),
+    });
+    save_blacklist_entries(db, &entries)
+}
+
+pub fn remove_blacklist_pattern(db: &Db, pattern: &str) -> AppResult<Vec<SaveWatchBlacklistEntry>> {
+    let key = pattern.trim().to_lowercase();
+    let mut entries = load_blacklist_entries(db)?;
+    entries.retain(|e| e.pattern.to_lowercase() != key);
+    save_blacklist_entries(db, &entries)
+}
+
+pub fn reset_blacklist_entries(db: &Db) -> AppResult<Vec<SaveWatchBlacklistEntry>> {
+    let defaults = default_blacklist_entries(&Db::now());
+    save_blacklist_entries(db, &defaults)
+}
+
+pub fn ensure_blacklist_pattern_user(
+    db: &Db,
+    raw: &str,
+) -> AppResult<Vec<SaveWatchBlacklistEntry>> {
+    let trimmed = raw.trim();
+    let mut entries = load_blacklist_entries(db)?;
+    if trimmed.is_empty() {
+        return Ok(entries);
+    }
+    let key = trimmed.to_lowercase();
+    if entries.iter().any(|e| e.pattern.to_lowercase() == key) {
+        return Ok(entries);
+    }
+    entries.push(SaveWatchBlacklistEntry {
+        pattern: trimmed.to_string(),
+        source: "user".to_string(),
+        added_at: Db::now(),
+    });
+    save_blacklist_entries(db, &entries)
+}
+
+pub fn load_blacklist(db: &Db) -> AppResult<Vec<String>> {
+    Ok(load_blacklist_entries(db)?
+        .into_iter()
+        .map(|e| e.pattern)
+        .collect())
+}
+
+pub fn save_blacklist(db: &Db, patterns: &[String]) -> AppResult<Vec<String>> {
+    let now = Db::now();
+    let default_set = default_pattern_set();
+    let existing = load_blacklist_entries(db).unwrap_or_default();
+    let existing_map: HashMap<String, SaveWatchBlacklistEntry> = existing
+        .into_iter()
+        .map(|e| (e.pattern.to_lowercase(), e))
+        .collect();
+    let entries: Vec<SaveWatchBlacklistEntry> = normalize_patterns(patterns)
+        .into_iter()
+        .map(|pattern| {
+            let key = pattern.to_lowercase();
+            if let Some(prev) = existing_map.get(&key) {
+                SaveWatchBlacklistEntry {
+                    pattern,
+                    source: prev.source.clone(),
+                    added_at: prev.added_at.clone(),
+                }
+            } else {
+                SaveWatchBlacklistEntry {
+                    pattern,
+                    source: if default_set.contains(&key) {
+                        "default".to_string()
+                    } else {
+                        "user".to_string()
+                    },
+                    added_at: now.clone(),
+                }
+            }
+        })
+        .collect();
+    let saved = save_blacklist_entries(db, &entries)?;
+    Ok(saved.into_iter().map(|e| e.pattern).collect())
 }
 
 fn normalize_patterns(patterns: &[String]) -> Vec<String> {
@@ -1873,6 +2072,69 @@ mod tests {
             .unwrap()
             .expect("未缓存但仓库在线时应命中 locator 仓库目录");
         assert_eq!(hit_repo, repo_ver);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blacklist_legacy_migration_and_crud_preserves_metadata() {
+        let dir = std::env::temp_dir().join(format!(
+            "sakugame_sw_bl_mig_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("test.db")).unwrap();
+
+        // 模拟旧格式 Vec<String>
+        db.set_setting(
+            "save_watch_blacklist",
+            r#"["Microsoft","CustomNoise","MToolClient_*"]"#,
+        )
+        .unwrap();
+
+        let migrated = load_blacklist_entries(&db).unwrap();
+        assert_eq!(migrated.len(), 3);
+        assert_eq!(migrated[0].pattern, "Microsoft");
+        assert_eq!(migrated[0].source, "default");
+        assert!(!migrated[0].added_at.is_empty());
+        assert_eq!(migrated[1].pattern, "CustomNoise");
+        assert_eq!(migrated[1].source, "user");
+        assert_eq!(migrated[2].source, "default");
+
+        // 已持久化为新格式
+        let raw_after = db.get_setting("save_watch_blacklist").unwrap().unwrap();
+        assert!(raw_after.contains("\"source\""));
+
+        // 缺失 added_at 的新格式条目会自动补全
+        db.set_setting(
+            "save_watch_blacklist",
+            r#"[{"pattern":"Microsoft","source":"default","added_at":""}]"#,
+        )
+        .unwrap();
+        let patched = load_blacklist_entries(&db).unwrap();
+        assert_eq!(patched.len(), 1);
+        assert!(!patched[0].added_at.is_empty());
+
+        // 删除默认项后重新添加同名项，应归为 user
+        let after_rm = remove_blacklist_pattern(&db, "microsoft").unwrap();
+        assert!(after_rm.is_empty());
+        let after_readd = add_blacklist_pattern(&db, "Microsoft").unwrap();
+        assert_eq!(after_readd.len(), 1);
+        assert_eq!(after_readd[0].source, "user");
+
+        // ensure_blacklist_pattern_user 对已存在项保留原 source/added_at
+        let ensured_dup = ensure_blacklist_pattern_user(&db, "microsoft").unwrap();
+        assert_eq!(ensured_dup.len(), 1);
+        assert_eq!(ensured_dup[0].added_at, after_readd[0].added_at);
+
+        // 重置恢复默认
+        let reset = reset_blacklist_entries(&db).unwrap();
+        assert!(!reset.is_empty());
+        assert!(reset.iter().all(|e| e.source == "default"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

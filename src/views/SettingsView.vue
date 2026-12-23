@@ -5,8 +5,8 @@ import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorText, formatBytes, onScanFailed, onScanFinished, onScanProgress } from "../api";
-import MarkdownSubsetCard from "../components/MarkdownSubsetCard.vue";
 import MissingGamesDialog from "../components/MissingGamesDialog.vue";
+import SettingsIgnoreListSubpage from "../components/SettingsIgnoreListSubpage.vue";
 import { askConfirm } from "../confirm";
 import type {
   AppPathsInfo,
@@ -18,13 +18,30 @@ import type {
   PluginPythonStatus,
   PluginSettingDef,
   RepositoryRow,
+  SaveWatchBlacklistEntry,
   ScanProgress,
   StorageType,
 } from "../types";
 
 const emit = defineEmits<{ toast: [text: string, error?: boolean]; changed: [] }>();
 
-const tab = ref<"repos" | "general" | "network" | "blocklist" | "plugins" | "about">("repos");
+type SettingsTab = "repos" | "general" | "network" | "plugins" | "about";
+const tab = ref<SettingsTab>("repos");
+const generalSubpage = ref<null | "blocklist" | "watch">(null);
+
+function switchTab(next: SettingsTab) {
+  tab.value = next;
+  generalSubpage.value = null;
+}
+
+function openGeneralSubpage(sub: "blocklist" | "watch") {
+  generalSubpage.value = sub;
+  if (sub === "blocklist") {
+    void loadBlocklist();
+  } else {
+    void loadSaveWatchBlacklist();
+  }
+}
 
 // ---- v0.6.0 v3：常规（界面偏好） ----
 /** 「Markdown 渲染默认开关」：仅作用于新建的随笔段落 */
@@ -149,7 +166,7 @@ async function loadPlugins(scan = false, refreshPython = false) {
 }
 
 async function enterPluginsTab() {
-  tab.value = "plugins";
+  switchTab("plugins");
   await loadPlugins(false, false);
 }
 
@@ -259,8 +276,7 @@ const pluginSummary = computed(() => {
 
 const repos = ref<RepositoryRow[]>([]);
 const blocklist = ref<BlocklistRow[]>([]);
-const saveWatchBlacklist = ref<string[]>([]);
-const newWatchBlacklistPattern = ref("");
+const saveWatchBlacklist = ref<SaveWatchBlacklistEntry[]>([]);
 const saveWatchBlacklistBusy = ref(false);
 const progress = ref<ScanProgress | null>(null);
 const version = ref("");
@@ -415,45 +431,6 @@ const warningTotal = computed(() => {
   return w.root_loose_files + w.truncated_with_version_dirs + w.enum_failed + w.anchor_failed;
 });
 
-/** 黑名单收纳层：以档案为顶层折叠显示（"ABC/" 仅作视觉归纳，不承担功能） */
-interface BlockGroup {
-  key: string;
-  firstAt: string;
-  items: BlocklistRow[];
-}
-
-const blockGroups = computed<BlockGroup[]>(() => {
-  const map = new Map<string, BlockGroup>();
-  for (const row of blocklist.value) {
-    const key =
-      row.kind === "game" ? row.relative_path : (row.relative_path.split("/")[0] ?? row.relative_path);
-    let group = map.get(key);
-    if (!group) {
-      group = { key, firstAt: row.created_at, items: [] };
-      map.set(key, group);
-    } else if (row.created_at < group.firstAt) {
-      group.firstAt = row.created_at;
-    }
-    group.items.push(row);
-  }
-  const groups = [...map.values()];
-  for (const group of groups) {
-    // 平铺层：档案在前、版本在后；同类按路径排序
-    group.items.sort((a, b) => {
-      if (a.kind !== b.kind) return a.kind === "game" ? -1 : 1;
-      return a.relative_path.localeCompare(b.relative_path);
-    });
-  }
-  // 收纳层：按拉黑顺序（最早的在前）
-  groups.sort((a, b) => a.firstAt.localeCompare(b.firstAt));
-  return groups;
-});
-
-function shortVersionName(path: string): string {
-  const parts = path.split("/");
-  return parts.length > 1 ? parts[parts.length - 1] : path;
-}
-
 async function loadRepos() {
   try {
     repos.value = await api.listRepositories();
@@ -478,16 +455,12 @@ async function loadSaveWatchBlacklist() {
   }
 }
 
-async function addWatchBlacklistPattern() {
-  const raw = newWatchBlacklistPattern.value.trim();
+async function addWatchBlacklistPattern(rawPattern: string) {
+  const raw = rawPattern.trim();
   if (!raw || saveWatchBlacklistBusy.value) return;
   saveWatchBlacklistBusy.value = true;
   try {
-    saveWatchBlacklist.value = await api.setSaveWatchBlacklist([
-      ...saveWatchBlacklist.value,
-      raw,
-    ]);
-    newWatchBlacklistPattern.value = "";
+    saveWatchBlacklist.value = await api.addSaveWatchBlacklistPattern(raw);
     emit("toast", `已添加监听忽略规则「${raw}」`);
   } catch (e) {
     emit("toast", errorText(e), true);
@@ -500,10 +473,8 @@ async function removeWatchBlacklistPattern(pattern: string) {
   if (saveWatchBlacklistBusy.value) return;
   saveWatchBlacklistBusy.value = true;
   try {
-    const next = saveWatchBlacklist.value.filter(
-      (p) => p.toLowerCase() !== pattern.toLowerCase(),
-    );
-    saveWatchBlacklist.value = await api.setSaveWatchBlacklist(next);
+    saveWatchBlacklist.value = await api.removeSaveWatchBlacklistPattern(pattern);
+    emit("toast", `已移除监听忽略规则「${pattern}」`);
   } catch (e) {
     emit("toast", errorText(e), true);
   } finally {
@@ -513,6 +484,12 @@ async function removeWatchBlacklistPattern(pattern: string) {
 
 async function resetWatchBlacklist() {
   if (saveWatchBlacklistBusy.value) return;
+  const ok = await askConfirm(
+    "恢复默认监听忽略名单",
+    "将清空所有「用户添加」规则，并重新恢复全部内置默认目录规则。此操作不可撤销，确定继续吗？",
+    { confirmText: "确认恢复默认", danger: true },
+  );
+  if (!ok) return;
   saveWatchBlacklistBusy.value = true;
   try {
     saveWatchBlacklist.value = await api.resetSaveWatchBlacklist();
@@ -850,24 +827,14 @@ onUnmounted(() => {
 <template>
   <div class="settings-layout">
     <nav class="sub-nav">
-      <button class="nav-item" :class="{ active: tab === 'repos' }" @click="tab = 'repos'">
+      <button class="nav-item" :class="{ active: tab === 'repos' }" @click="switchTab('repos')">
         仓库管理
       </button>
-      <button class="nav-item" :class="{ active: tab === 'general' }" @click="tab = 'general'">
+      <button class="nav-item" :class="{ active: tab === 'general' }" @click="switchTab('general')">
         常规
       </button>
-      <button class="nav-item" :class="{ active: tab === 'network' }" @click="tab = 'network'">
+      <button class="nav-item" :class="{ active: tab === 'network' }" @click="switchTab('network')">
         网络
-      </button>
-      <button
-        class="nav-item"
-        :class="{ active: tab === 'blocklist' }"
-        @click="
-          tab = 'blocklist';
-          loadBlocklist();
-        "
-      >
-        黑名单（{{ blocklist.length }}）
       </button>
       <button
         class="nav-item"
@@ -876,68 +843,129 @@ onUnmounted(() => {
       >
         扩展插槽
       </button>
-      <button class="nav-item" :class="{ active: tab === 'about' }" @click="tab = 'about'">
+      <button class="nav-item" :class="{ active: tab === 'about' }" @click="switchTab('about')">
         关于
       </button>
     </nav>
 
     <div v-if="tab === 'general'" class="section">
-      <h3>常规</h3>
-      <div class="net-form-grid">
-        <div class="net-form-row">
-          <span class="net-form-label">关闭窗口时</span>
-          <div class="net-form-ctrl">
-            <label class="net-switch">
-              <input
-                type="checkbox"
-                :checked="closeToTrayEnabled"
-                :disabled="generalSaving"
-                @change="onCloseToTrayChange"
-              />
-              <span class="net-slider" />
-            </label>
-            <span class="faint">
-              {{
-                closeToTrayEnabled
-                  ? "最小化到系统托盘（默认）：隐藏前端窗口，后台继续搬运与游玩统计，可从右下角托盘图标唤起"
-                  : "直接退出程序：点击右上角关闭按钮时结束进程（有活跃搬运任务时会先弹窗确认）"
-              }}
-            </span>
+      <template v-if="generalSubpage === null">
+        <div class="settings-group">
+          <h3>偏好设置</h3>
+          <div class="net-form-grid settings-card">
+            <div class="net-form-row">
+              <span class="net-form-label">关闭窗口时</span>
+              <div class="net-form-ctrl">
+                <label class="net-switch">
+                  <input
+                    type="checkbox"
+                    :checked="closeToTrayEnabled"
+                    :disabled="generalSaving"
+                    @change="onCloseToTrayChange"
+                  />
+                  <span class="net-slider" />
+                </label>
+                <span class="faint">
+                  {{
+                    closeToTrayEnabled
+                      ? "最小化到系统托盘（默认）：隐藏前端窗口，后台继续搬运与游玩统计，可从右下角托盘图标唤起"
+                      : "直接退出程序：点击右上角关闭按钮时结束进程（有活跃搬运任务时会先弹窗确认）"
+                  }}
+                </span>
+              </div>
+            </div>
+            <div class="net-form-row">
+              <span class="net-form-label">Markdown 渲染默认开关</span>
+              <div class="net-form-ctrl">
+                <label class="net-switch">
+                  <input
+                    type="checkbox"
+                    :checked="markdownDefaultEnabled"
+                    :disabled="generalSaving"
+                    @change="onMarkdownDefaultChange"
+                  />
+                  <span class="net-slider" />
+                </label>
+                <span class="faint">
+                  {{
+                    markdownDefaultEnabled
+                      ? "已开启：新建的随笔段落默认启用 Markdown 渲染（仅影响之后新建的段落，不回溯已保存内容）"
+                      : "当前关闭（默认）：新建的随笔段落按纯文本展示，可在段落上单独开启 md"
+                  }}
+                </span>
+              </div>
+            </div>
           </div>
         </div>
-        <div class="net-form-row">
-          <span class="net-form-label">Markdown 渲染默认开关</span>
-          <div class="net-form-ctrl">
-            <label class="net-switch">
-              <input
-                type="checkbox"
-                :checked="markdownDefaultEnabled"
-                :disabled="generalSaving"
-                @change="onMarkdownDefaultChange"
-              />
-              <span class="net-slider" />
-            </label>
-            <span class="faint">
-              {{
-                markdownDefaultEnabled
-                  ? "已开启：新建的随笔段落默认启用 Markdown 渲染（仅影响之后新建的段落，不回溯已保存内容）"
-                  : "当前关闭（默认）：新建的随笔段落按纯文本展示，可在段落上单独开启 md"
-              }}
-            </span>
-          </div>
-        </div>
-      </div>
 
-      <section class="general-md-card">
-        <div class="general-md-header">
-          <span class="general-md-title">支持的 Markdown 格式子集</span>
-          <span class="general-md-scope-badge">
-            <span class="general-md-scope-dot" />
-            作用于「我的随笔」与「便签」· 段落小标题仅支持行内语法
-          </span>
+        <div class="settings-group">
+          <h3>过滤与忽略</h3>
+          <div class="drill-list">
+            <button type="button" class="drill-row" @click="openGeneralSubpage('blocklist')">
+              <div class="drill-row-left">
+                <span class="drill-row-title">黑名单</span>
+                <span class="drill-row-desc">
+                  管理已删除的档案与版本，防止下次扫描重复判定；取消拉黑后立即恢复
+                </span>
+              </div>
+              <div class="drill-row-right">
+                <span class="drill-count-pill">{{ blocklist.length }} 条</span>
+                <svg
+                  class="drill-chevron"
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="m9 18 6-6-6-6" />
+                </svg>
+              </div>
+            </button>
+
+            <button type="button" class="drill-row" @click="openGeneralSubpage('watch')">
+              <div class="drill-row-left">
+                <span class="drill-row-title">用户目录监听忽略名单</span>
+                <span class="drill-row-desc">
+                  游玩期自动探测存档路径时忽略的顶层目录名（支持结尾 * 通配）
+                </span>
+              </div>
+              <div class="drill-row-right">
+                <span class="drill-count-pill">{{ saveWatchBlacklist.length }} 条</span>
+                <svg
+                  class="drill-chevron"
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="m9 18 6-6-6-6" />
+                </svg>
+              </div>
+            </button>
+          </div>
         </div>
-        <MarkdownSubsetCard />
-      </section>
+      </template>
+
+      <SettingsIgnoreListSubpage
+        v-else
+        :mode="generalSubpage"
+        :blocklist="blocklist"
+        :watch-entries="saveWatchBlacklist"
+        :busy="saveWatchBlacklistBusy"
+        @back="generalSubpage = null"
+        @unblock="unblock"
+        @add-watch="addWatchBlacklistPattern"
+        @remove-watch="removeWatchBlacklistPattern"
+        @reset-watch="resetWatchBlacklist"
+      />
     </div>
 
     <div v-else-if="tab === 'network'" class="section">
@@ -1204,7 +1232,11 @@ onUnmounted(() => {
           还没有配置仓库路径
         </div>
 
-        <button class="primary" style="margin-top: 6px" @click="showForm = !showForm">
+        <button
+          class="primary"
+          style="margin-top: 6px"
+          @click="showForm ? resetRepoForm() : (showForm = true)"
+        >
           {{ showForm ? "收起" : "添加路径" }}
         </button>
 
@@ -1499,82 +1531,11 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div v-else-if="tab === 'blocklist'">
-      <div class="section">
-        <h3>黑名单</h3>
-        <div class="faint" style="margin-bottom: 12px; line-height: 1.8">
-          删除的档案与版本会保留在这里，避免下次扫描重复判定。<br />
-          取消拉黑会<strong>立即恢复</strong>（档案 → 主页；版本 → 所属档案），不必等下一次扫描。<br />
-          但已丢弃的手填数据（名称 / 编号 / 封面 / 版本配置）不会恢复。
-        </div>
-
-        <div v-for="g in blockGroups" :key="g.key" class="block-group">
-          <div class="block-group-head">
-            <span class="block-group-name">{{ g.key }}/</span>
-            <span class="faint">{{ g.items.length }} 条</span>
-          </div>
-          <div v-for="row in g.items" :key="row.id" class="block-row">
-            <span class="tag" :class="row.kind === 'game' ? 'ok' : ''">
-              {{ row.kind === "game" ? "档案" : "版本" }}
-            </span>
-            <span class="mono block-path" :title="row.relative_path">
-              {{ row.kind === "game" ? row.relative_path : shortVersionName(row.relative_path) }}
-            </span>
-            <button @click="unblock(row)">取消拉黑</button>
-          </div>
-        </div>
-
-        <div v-if="blocklist.length === 0" class="faint">黑名单为空</div>
-      </div>
-
-      <div class="section" style="margin-top: 16px">
-        <h3>用户目录监听忽略名单（顶层目录）</h3>
-        <div class="faint" style="margin-bottom: 10px; line-height: 1.7">
-          游玩期自动监听用户目录时，命中这里顶层文件夹名的事件会被直接忽略（大小写不敏感，支持结尾
-          <code>*</code> 前缀通配，如 <code>MToolClient_*</code>）。
-        </div>
-        <div class="sw-bl-add">
-          <input
-            v-model="newWatchBlacklistPattern"
-            class="mono"
-            placeholder="输入顶层文件夹名或前缀（例如 MToolClient_*）"
-            @keyup.enter="addWatchBlacklistPattern"
-          />
-          <button
-            class="primary sm"
-            :disabled="saveWatchBlacklistBusy || !newWatchBlacklistPattern.trim()"
-            @click="addWatchBlacklistPattern"
-          >
-            添加规则
-          </button>
-          <button class="sm" :disabled="saveWatchBlacklistBusy" @click="resetWatchBlacklist">
-            恢复默认
-          </button>
-        </div>
-        <div class="sw-bl-tags">
-          <span v-for="pat in saveWatchBlacklist" :key="pat" class="sw-bl-tag mono">
-            {{ pat }}
-            <button
-              type="button"
-              class="sw-bl-del"
-              title="移除"
-              :disabled="saveWatchBlacklistBusy"
-              @click="removeWatchBlacklistPattern(pat)"
-            >
-              ×
-            </button>
-          </span>
-        </div>
-      </div>
-    </div>
-
     <div v-else>
       <div class="section">
         <h3>关于</h3>
         <div class="kv">
           <dt>版本号</dt>
-          <dd>{{ version }}</dd>
-          <dt>构筑版本号</dt>
           <dd>{{ version }}</dd>
           <dt>更新检查</dt>
           <dd>
@@ -1646,15 +1607,6 @@ onUnmounted(() => {
             </button>
             <span v-else class="faint">获取中…</span>
           </dd>
-          <dt>问题反馈</dt>
-          <dd>
-            <div class="update-check-row">
-              <button type="button" class="sm" @click="openIssuesPage">
-                前往 GitHub Issues 提交反馈
-              </button>
-              <span class="faint">反馈时建议附上版本号与 SakuLog 当日日志</span>
-            </div>
-          </dd>
           <dt>SakuGame 本地元数据路径</dt>
           <dd>
             <button
@@ -1667,6 +1619,15 @@ onUnmounted(() => {
               {{ appPaths.meta_dir }}
             </button>
             <span v-else class="faint">获取中…</span>
+          </dd>
+          <dt>问题反馈</dt>
+          <dd>
+            <div class="update-check-row">
+              <button type="button" class="sm" @click="openIssuesPage">
+                前往 GitHub Issues 提交反馈
+              </button>
+              <span class="faint">反馈时建议附上版本号与 SakuLog 当日日志</span>
+            </div>
           </dd>
         </div>
       </div>

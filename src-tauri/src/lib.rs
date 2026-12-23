@@ -53,6 +53,10 @@ pub fn run() {
             if let Err(e) = cache::reconcile(&db) {
                 logger::warn("startup", &format!("cache::reconcile 失败：{e}"));
             }
+            // 启动时刷一遍目录监听忽略名单：将老格式或缺失时间回填为本次启动时间
+            if let Err(e) = save_watch::load_blacklist_entries(&db) {
+                logger::warn("startup", &format!("save_watch::load_blacklist_entries 失败：{e}"));
+            }
             // 清理在库游戏下无用户数据的历史残留 missing 版本，并重算档案大小
             match store::cleanup_orphan_missing_versions(&db) {
                 Ok(n) if n > 0 => logger::info("startup", &format!("已清理 {n} 条无用户数据的历史缺失版本")),
@@ -182,7 +186,8 @@ pub fn run() {
             commands::probe_version_user_paths,
             commands::dismiss_detected_user_path,
             commands::get_save_watch_blacklist,
-            commands::set_save_watch_blacklist,
+            commands::add_save_watch_blacklist_pattern,
+            commands::remove_save_watch_blacklist_pattern,
             commands::reset_save_watch_blacklist,
             commands::ignore_save_watch_top_dir,
             commands::get_version_states,

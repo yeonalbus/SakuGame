@@ -617,6 +617,13 @@ export interface UserPathProbeResult {
   message: string | null;
 }
 
+/** 游玩期用户目录监听忽略名单条目（带来源与添加时间） */
+export interface SaveWatchBlacklistEntry {
+  pattern: string;
+  source: "default" | "user";
+  added_at: string;
+}
+
 export type ViewKey =
   | "home"
   | "collections"

@@ -44,6 +44,7 @@ import type {
   RecommendPoolCount,
   RepositoryDeletePreview,
   RepositoryRow,
+  SaveWatchBlacklistEntry,
   ScanProgress,
   ScanSummary,
   SearchHint,
@@ -262,12 +263,16 @@ export const api = {
     invoke<UserPathProbeResult>("probe_version_user_paths", { versionId }),
   dismissDetectedUserPath: (versionId: number, fullPath: string) =>
     invoke<void>("dismiss_detected_user_path", { versionId, fullPath }),
-  getSaveWatchBlacklist: () => invoke<string[]>("get_save_watch_blacklist"),
-  setSaveWatchBlacklist: (patterns: string[]) =>
-    invoke<string[]>("set_save_watch_blacklist", { patterns }),
-  resetSaveWatchBlacklist: () => invoke<string[]>("reset_save_watch_blacklist"),
+  getSaveWatchBlacklist: () =>
+    invoke<SaveWatchBlacklistEntry[]>("get_save_watch_blacklist"),
+  addSaveWatchBlacklistPattern: (pattern: string) =>
+    invoke<SaveWatchBlacklistEntry[]>("add_save_watch_blacklist_pattern", { pattern }),
+  removeSaveWatchBlacklistPattern: (pattern: string) =>
+    invoke<SaveWatchBlacklistEntry[]>("remove_save_watch_blacklist_pattern", { pattern }),
+  resetSaveWatchBlacklist: () =>
+    invoke<SaveWatchBlacklistEntry[]>("reset_save_watch_blacklist"),
   ignoreSaveWatchTopDir: (topDir: string, versionId?: number | null) =>
-    invoke<string[]>("ignore_save_watch_top_dir", {
+    invoke<SaveWatchBlacklistEntry[]>("ignore_save_watch_top_dir", {
       topDir,
       versionId: versionId ?? null,
     }),

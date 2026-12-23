@@ -1484,3 +1484,13 @@ pub struct UserPathProbeResult {
     pub candidates: Vec<DetectedUserPathCandidate>,
     pub message: Option<String>,
 }
+
+/// 游玩期用户目录监听忽略名单条目（带来源与添加时间）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SaveWatchBlacklistEntry {
+    pub pattern: String,
+    /// `"default"`（内置默认）或 `"user"`（用户添加）
+    pub source: String,
+    /// RFC3339 时间戳；历史条目回填为启动时间
+    pub added_at: String,
+}
