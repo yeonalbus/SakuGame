@@ -319,6 +319,8 @@ async function cancel() {
               >
                 <div class="wb-detect-title">
                   <span class="tag">{{ cand.root_label }}</span>
+                  <span v-if="cand.source === 'both'" class="tag ok">双重确认</span>
+                  <span v-else-if="cand.source === 'fingerprint'" class="tag">引擎指纹</span>
                   <button
                     type="button"
                     class="mono wb-detect-rel link-path"

@@ -14,7 +14,9 @@ use rusqlite::params;
 
 use crate::db::{Db, DEFAULT_SAVE_WATCH_BLACKLIST};
 use crate::error::{AppError, AppResult};
-use crate::models::{DetectedSubdir, DetectedUserPathCandidate, VersionDetectedUserPaths};
+use crate::models::{
+    DetectedSubdir, DetectedUserPathCandidate, UserPathProbeResult, VersionDetectedUserPaths,
+};
 
 const IGNORED_ROOT_FILES: [&str; 4] = ["desktop.ini", "thumbs.db", "ntuser.dat", "ntuser.ini"];
 
@@ -351,6 +353,8 @@ pub fn aggregate_candidates(
                 log_only,
                 sample_files,
                 detected_at: detected_at.to_string(),
+                source: "watch".to_string(),
+                engine: None,
             }
         })
         .collect();
@@ -418,6 +422,24 @@ pub fn load_version_detected(db: &Db, version_id: i64) -> AppResult<VersionDetec
         version_id,
         checked_at,
         candidates,
+    })
+}
+
+pub fn probe_version_user_paths(db: &Db, version_id: i64) -> AppResult<UserPathProbeResult> {
+    let detected = load_version_detected(db, version_id)?;
+    let message = if detected.candidates.is_empty() {
+        Some("没有检测到可疑目录，可能不存在或没有存档过".to_string())
+    } else {
+        None
+    };
+    Ok(UserPathProbeResult {
+        version_id,
+        has_detector_plugins: false,
+        save_in_game_dir: false,
+        engine_name: None,
+        repo_offline: false,
+        candidates: detected.candidates,
+        message,
     })
 }
 
@@ -1167,5 +1189,80 @@ mod tests {
         assert_eq!(cands.len(), 1);
         assert_eq!(cands[0].rel_path, r"アリスソフト\ランス01");
         assert!(cands[0].sample_files.iter().any(|f| f == "save01_データ.dat"));
+    }
+
+    #[test]
+    fn probe_version_user_paths_handles_empty_and_existing_candidates() {
+        let dir = std::env::temp_dir().join(format!(
+            "sakugame_probe_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let save_dir = dir.join("Playmeow").join("TestGame");
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let db = Db::open(&dir.join("test.db")).unwrap();
+
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO repositories(id, name, relative_root, created_at) VALUES(1,'R','','x')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO games(id, repository_id, relative_path, layout, display_name,
+                    size_bytes, status, created_at, updated_at)
+                 VALUES(1,1,'G','standard','G',0,'ok','x','x')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO game_versions(id, game_id, relative_path, version_label, display_name,
+                    game_type, size_bytes, source, status, created_at, updated_at)
+                 VALUES(1,1,'G/Ver','Ver','Ver','folder',0,'scan','ok','x','x')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 1) 无候选时返回固定提示文案
+        let empty = probe_version_user_paths(&db, 1).unwrap();
+        assert!(!empty.has_detector_plugins);
+        assert!(!empty.save_in_game_dir);
+        assert!(empty.candidates.is_empty());
+        assert_eq!(
+            empty.message.as_deref(),
+            Some("没有检测到可疑目录，可能不存在或没有存档过")
+        );
+
+        // 2) 有候选且目录存在时返回候选，message 为 None
+        let cand = DetectedUserPathCandidate {
+            root_label: "LocalLow".to_string(),
+            top_dir: "Playmeow".to_string(),
+            rel_path: r"Playmeow\TestGame".to_string(),
+            full_path: save_dir.to_string_lossy().to_string(),
+            subdirs: Vec::new(),
+            file_count: 2,
+            total_bytes: 1024,
+            log_only: false,
+            sample_files: vec!["save.dat".to_string()],
+            detected_at: "2026-12-23T17:00:00Z".to_string(),
+            source: "watch".to_string(),
+            engine: None,
+        };
+        let json = serde_json::to_string(&vec![cand]).unwrap();
+        db.with(|c| {
+            c.execute(
+                "UPDATE game_versions SET detected_user_paths_json=?1 WHERE id=1",
+                params![json],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let hit = probe_version_user_paths(&db, 1).unwrap();
+        assert_eq!(hit.candidates.len(), 1);
+        assert_eq!(hit.candidates[0].source, "watch");
+        assert!(hit.message.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

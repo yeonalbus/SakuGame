@@ -1445,6 +1445,10 @@ pub struct DetectedSubdir {
     pub sample_files: Vec<String>,
 }
 
+fn default_detect_source() -> String {
+    "watch".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DetectedUserPathCandidate {
     pub root_label: String,
@@ -1457,6 +1461,10 @@ pub struct DetectedUserPathCandidate {
     pub log_only: bool,
     pub sample_files: Vec<String>,
     pub detected_at: String,
+    #[serde(default = "default_detect_source")]
+    pub source: String,
+    #[serde(default)]
+    pub engine: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1464,4 +1472,15 @@ pub struct VersionDetectedUserPaths {
     pub version_id: i64,
     pub checked_at: Option<String>,
     pub candidates: Vec<DetectedUserPathCandidate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserPathProbeResult {
+    pub version_id: i64,
+    pub has_detector_plugins: bool,
+    pub save_in_game_dir: bool,
+    pub engine_name: Option<String>,
+    pub repo_offline: bool,
+    pub candidates: Vec<DetectedUserPathCandidate>,
+    pub message: Option<String>,
 }

@@ -53,6 +53,7 @@ import type {
   UnblockOutcome,
   VersionState,
   VideoAvailability,
+  UserPathProbeResult,
   VersionDetectedUserPaths,
   WritebackCandidates,
 } from "./types";
@@ -257,6 +258,8 @@ export const api = {
   // ---- v22：游玩期用户目录监听 ----
   getVersionDetectedUserPaths: (versionId: number) =>
     invoke<VersionDetectedUserPaths>("get_version_detected_user_paths", { versionId }),
+  probeVersionUserPaths: (versionId: number) =>
+    invoke<UserPathProbeResult>("probe_version_user_paths", { versionId }),
   dismissDetectedUserPath: (versionId: number, fullPath: string) =>
     invoke<void>("dismiss_detected_user_path", { versionId, fullPath }),
   getSaveWatchBlacklist: () => invoke<string[]>("get_save_watch_blacklist"),

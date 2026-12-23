@@ -595,6 +595,8 @@ export interface DetectedUserPathCandidate {
   log_only: boolean;
   sample_files: string[];
   detected_at: string;
+  source?: "both" | "watch" | "fingerprint" | string;
+  engine?: string | null;
 }
 
 /** v22：版本最近游玩捕获到的疑似用户目录清单 */
@@ -602,6 +604,17 @@ export interface VersionDetectedUserPaths {
   version_id: number;
   checked_at: string | null;
   candidates: DetectedUserPathCandidate[];
+}
+
+/** v22：用户路径自动探测返回 */
+export interface UserPathProbeResult {
+  version_id: number;
+  has_detector_plugins: boolean;
+  save_in_game_dir: boolean;
+  engine_name: string | null;
+  repo_offline: boolean;
+  candidates: DetectedUserPathCandidate[];
+  message: string | null;
 }
 
 export type ViewKey =

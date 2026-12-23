@@ -28,7 +28,7 @@ use crate::models::{
     MetadataSearchItem, MissingGameRow, NetworkConfig, NewRepository, RecommendFilter,
     RecommendPoolCount, RepositoryDeletePreview, RepositoryLocator, RepositoryRow, ScanPhase,
     ScanProgress, ScanScope, ScanSummary, SearchHint, TransferPreflight, TransferTaskView,
-    VersionDetectedUserPaths,
+    UserPathProbeResult, VersionDetectedUserPaths,
     UnblockOutcome, VersionState, VideoAvailability, WritebackCandidates,
 };
 use crate::play_monitor;
@@ -3079,6 +3079,15 @@ pub fn get_version_detected_user_paths(
     version_id: i64,
 ) -> AppResult<VersionDetectedUserPaths> {
     crate::save_watch::load_version_detected(&state.db, version_id)
+}
+
+/// v22：触发版本用户路径自动探测（当前仅汇总游玩期监听候选，预留引擎指纹插件聚合）
+#[tauri::command]
+pub fn probe_version_user_paths(
+    state: State<'_, AppState>,
+    version_id: i64,
+) -> AppResult<UserPathProbeResult> {
+    crate::save_watch::probe_version_user_paths(&state.db, version_id)
 }
 
 /// v22：从指定版本的待选记录中忽略单个候选路径

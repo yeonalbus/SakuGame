@@ -1918,6 +1918,42 @@ button.danger-solid:hover:not(:disabled) {
   gap: 6px;
 }
 
+.earc-userpath-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.earc-userpath-actions button.is-open {
+  border-color: var(--accent, #6ca4ff);
+  color: var(--accent, #6ca4ff);
+}
+
+.earc-probe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.earc-probe-head-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.earc-probe-empty {
+  font-size: 12px;
+  padding: 4px 0;
+}
+
+.earc-probe-in-game {
+  font-size: 12px;
+  color: #6bc48d;
+  padding: 4px 0;
+}
+
 .earc-detect-head {
   font-size: 12px;
 }

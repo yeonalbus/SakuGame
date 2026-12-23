@@ -25,7 +25,7 @@ import type {
   LaunchMode,
   MetadataDetailSection,
   PlayStatus,
-  VersionDetectedUserPaths,
+  UserPathProbeResult,
   VersionState,
 } from "../types";
 
@@ -210,7 +210,9 @@ const customLanguages = ref<string[]>([]);
 
 const states = ref<Record<number, VersionState>>({});
 const alters = ref<Record<number, AlterSummary>>({});
-const detectedByVer = ref<Record<number, VersionDetectedUserPaths>>({});
+const probeOpen = ref(false);
+const probeBusy = ref(false);
+const probeResult = ref<UserPathProbeResult | null>(null);
 
 const deepOpen = ref(false);
 const deepCandidates = ref<ExeCandidate[]>([]);
@@ -1343,17 +1345,6 @@ function anchorStateText(s: AlterSummary | undefined): string {
   }
 }
 
-function userPathStateText(s: AlterSummary | undefined): string {
-  switch (s?.user_path_state) {
-    case "ok":
-      return "已配置";
-    case "unreachable":
-      return "不可达";
-    default:
-      return "未配置";
-  }
-}
-
 /** 相对版本目录的启动项路径（同目录时省略） */
 function exeSubPath(e: { relative_path: string }): string {
   const v = activeVersion.value;
@@ -1644,9 +1635,10 @@ function resetFromDetail() {
   void loadCustomLanguages();
   void loadLaunchers();
   void reloadStates();
+  probeOpen.value = false;
+  probeResult.value = null;
   if (activeVersion.value) {
     void loadAlter(activeVersion.value.id);
-    void loadDetectedUserPaths(activeVersion.value.id);
   }
 }
 
@@ -1663,11 +1655,12 @@ function syncAfterRefresh() {
   }
   alters.value = {};
   deepOpen.value = false;
+  probeOpen.value = false;
+  probeResult.value = null;
   if (!newDraft.value && !activeVersion.value) activeKey.value = initialKey();
   void reloadStates();
   if (activeVersion.value) {
     void loadAlter(activeVersion.value.id);
-    void loadDetectedUserPaths(activeVersion.value.id);
   }
 }
 
@@ -1692,14 +1685,26 @@ async function loadAlter(id: number) {
   }
 }
 
-async function loadDetectedUserPaths(id: number) {
-  if (isSsdRepo.value) return;
+async function runAutoProbe() {
+  const v = activeVersion.value;
+  if (!v || isSsdRepo.value || probeBusy.value) return;
+  probeBusy.value = true;
   try {
-    const det = await api.getVersionDetectedUserPaths(id);
-    detectedByVer.value = { ...detectedByVer.value, [id]: det };
-  } catch {
-    /* 忽略 */
+    probeResult.value = await api.probeVersionUserPaths(v.id);
+    probeOpen.value = true;
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  } finally {
+    probeBusy.value = false;
   }
+}
+
+function toggleAutoProbe() {
+  if (probeOpen.value) {
+    probeOpen.value = false;
+    return;
+  }
+  void runAutoProbe();
 }
 
 async function openDetectedPath(path: string) {
@@ -1713,8 +1718,10 @@ async function openDetectedPath(path: string) {
 async function ignoreDetectedInEdit(versionId: number, cand: DetectedUserPathCandidate) {
   try {
     await api.ignoreSaveWatchTopDir(cand.top_dir, versionId);
-    await loadDetectedUserPaths(versionId);
     emit("toast", `已将顶层目录「${cand.top_dir}」加入监听忽略名单`);
+    if (probeOpen.value) {
+      probeResult.value = await api.probeVersionUserPaths(versionId);
+    }
   } catch (e) {
     emit("toast", errorText(e), true);
   }
@@ -1739,9 +1746,10 @@ watch(
 );
 
 watch(activeVersion, (v) => {
+  probeOpen.value = false;
+  probeResult.value = null;
   if (v) {
     void loadAlter(v.id);
-    void loadDetectedUserPaths(v.id);
   }
 });
 
@@ -2432,12 +2440,21 @@ async function requestClose() {
             <!-- 用户路径（v0.7.0：本机 SSD 无搬运 / 回写，隐藏该配置） -->
             <div v-if="!isSsdRepo">
               <div class="earc-label-row">
-                <span class="earc-label">
-                  用户路径（存档 / 配置文件目录，用于跨版本注入与回写）
-                </span>
-                <span class="tag" :class="activeDraft.userPath.trim() ? 'ok' : 'off'">
-                  {{ activeDraft.userPath.trim() ? "已配置" : "未配置" }}
-                </span>
+                <span class="earc-label">用户路径</span>
+                <div class="earc-userpath-actions">
+                  <span class="tag" :class="activeDraft.userPath.trim() ? 'ok' : 'off'">
+                    {{ activeDraft.userPath.trim() ? "已配置" : "未配置" }}
+                  </span>
+                  <button
+                    type="button"
+                    class="xs"
+                    :class="{ 'is-open': probeOpen }"
+                    :disabled="probeBusy"
+                    @click="toggleAutoProbe"
+                  >
+                    {{ probeBusy ? "探测中…" : "＋ 自动探测" }}
+                  </button>
+                </div>
               </div>
               <div class="earc-path-row">
                 <input
@@ -2447,46 +2464,69 @@ async function requestClose() {
                 />
                 <button @click="browseUserPath">浏览…</button>
               </div>
-              <div class="faint earc-tip">
-                用户目录状态：{{ userPathStateText(activeAlter) }} ·
-                搬运时注入变更组、移出缓存时回写存档都需要它
-              </div>
-              <div
-                v-if="
-                  !activeDraft.userPath.trim() &&
-                  detectedByVer[activeVersion.id]?.candidates.length
-                "
-                class="earc-detect-list"
-              >
-                <div class="faint earc-detect-head">
-                  游玩期间检测到疑似用户目录（点击填入后记得保存）：
+              <div v-if="probeOpen" class="earc-detect-list">
+                <div class="earc-probe-head">
+                  <span class="faint">
+                    自动探测结果
+                    <template v-if="probeResult?.engine_name">
+                      · {{ probeResult.engine_name }}
+                    </template>
+                  </span>
+                  <div class="earc-probe-head-btns">
+                    <button
+                      class="xs"
+                      type="button"
+                      :disabled="probeBusy"
+                      @click="runAutoProbe"
+                    >
+                      {{ probeBusy ? "探测中…" : "重新探测" }}
+                    </button>
+                    <button class="xs" type="button" @click="probeOpen = false">收起</button>
+                  </div>
                 </div>
+                <template v-if="probeResult && probeResult.candidates.length > 0">
+                  <div
+                    v-for="cand in probeResult.candidates"
+                    :key="cand.full_path"
+                    class="earc-detect-row"
+                  >
+                    <span class="tag">{{ cand.root_label }}</span>
+                    <span v-if="cand.source === 'both'" class="tag ok">双重确认</span>
+                    <span v-else-if="cand.source === 'fingerprint'" class="tag">引擎指纹</span>
+                    <button
+                      type="button"
+                      class="mono earc-detect-path link-path"
+                      :title="`点击打开：${cand.full_path}`"
+                      @click="openDetectedPath(cand.full_path)"
+                    >
+                      {{ cand.rel_path }}
+                    </button>
+                    <span v-if="cand.log_only" class="tag warn">仅日志</span>
+                    <span class="faint">{{ cand.file_count }}项</span>
+                    <button
+                      class="sm"
+                      type="button"
+                      @click="activeDraft.userPath = cand.full_path"
+                    >
+                      填入
+                    </button>
+                    <button
+                      class="sm"
+                      type="button"
+                      @click="ignoreDetectedInEdit(activeVersion.id, cand)"
+                    >
+                      忽略
+                    </button>
+                  </div>
+                </template>
                 <div
-                  v-for="cand in detectedByVer[activeVersion.id].candidates"
-                  :key="cand.full_path"
-                  class="earc-detect-row"
+                  v-else-if="probeResult?.save_in_game_dir"
+                  class="earc-probe-in-game"
                 >
-                  <span class="tag">{{ cand.root_label }}</span>
-                  <button
-                    type="button"
-                    class="mono earc-detect-path link-path"
-                    :title="`点击打开：${cand.full_path}`"
-                    @click="openDetectedPath(cand.full_path)"
-                  >
-                    {{ cand.rel_path }}
-                  </button>
-                  <span v-if="cand.log_only" class="tag warn">仅日志</span>
-                  <span class="faint">{{ cand.file_count }}项</span>
-                  <button class="sm" type="button" @click="activeDraft.userPath = cand.full_path">
-                    填入
-                  </button>
-                  <button
-                    class="sm"
-                    type="button"
-                    @click="ignoreDetectedInEdit(activeVersion.id, cand)"
-                  >
-                    忽略
-                  </button>
+                  存档文件位于游戏文件夹中，无需额外配置用户目录
+                </div>
+                <div v-else class="faint earc-probe-empty">
+                  {{ probeResult?.message || "没有检测到可疑目录，可能不存在或没有存档过" }}
                 </div>
               </div>
             </div>

@@ -179,6 +179,7 @@ pub fn run() {
             commands::set_version_user_path,
             commands::get_alter_summary,
             commands::get_version_detected_user_paths,
+            commands::probe_version_user_paths,
             commands::dismiss_detected_user_path,
             commands::get_save_watch_blacklist,
             commands::set_save_watch_blacklist,
