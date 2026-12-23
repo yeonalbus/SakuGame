@@ -563,8 +563,12 @@ fn run_writeback_task(
     };
     if stage.is_empty() || stage == "detect" {
         let candidates = crate::alter::detect(db, version_id)?;
-        // 仅同步存档且未检测到变动文件时，直接完成任务，不弹确认窗
-        if task.keep_cache && candidates.files.is_empty() {
+        let has_detected_user_paths = candidates.user_path_state == "unset"
+            && crate::save_watch::load_version_detected(db, version_id)
+                .map(|d| !d.candidates.is_empty())
+                .unwrap_or(false);
+        // 仅同步存档且未检测到变动文件（且无待确认的疑似用户目录）时，直接完成任务，不弹确认窗
+        if task.keep_cache && candidates.files.is_empty() && !has_detected_user_paths {
             db.with(|conn| {
                 conn.execute(
                     "UPDATE transfer_tasks SET status='done', stage=NULL, total_files=0, total_bytes=0,

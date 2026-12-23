@@ -1869,6 +1869,22 @@ button.danger-solid:hover:not(:disabled) {
   word-break: break-all;
 }
 
+.link-path {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--accent, #6ca4ff);
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-size: inherit;
+}
+
+.link-path:hover {
+  filter: brightness(1.18);
+}
+
 .wb-detect-samples {
   font-size: 11.5px;
 }

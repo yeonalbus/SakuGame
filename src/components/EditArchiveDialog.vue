@@ -1702,6 +1702,14 @@ async function loadDetectedUserPaths(id: number) {
   }
 }
 
+async function openDetectedPath(path: string) {
+  try {
+    await api.openInExplorer(path);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
 async function ignoreDetectedInEdit(versionId: number, cand: DetectedUserPathCandidate) {
   try {
     await api.ignoreSaveWatchTopDir(cand.top_dir, versionId);
@@ -2459,9 +2467,14 @@ async function requestClose() {
                   class="earc-detect-row"
                 >
                   <span class="tag">{{ cand.root_label }}</span>
-                  <span class="mono earc-detect-path" :title="cand.full_path">
+                  <button
+                    type="button"
+                    class="mono earc-detect-path link-path"
+                    :title="`点击打开：${cand.full_path}`"
+                    @click="openDetectedPath(cand.full_path)"
+                  >
                     {{ cand.rel_path }}
-                  </span>
+                  </button>
                   <span v-if="cand.log_only" class="tag warn">仅日志</span>
                   <span class="faint">{{ cand.file_count }}项</span>
                   <button class="sm" type="button" @click="activeDraft.userPath = cand.full_path">

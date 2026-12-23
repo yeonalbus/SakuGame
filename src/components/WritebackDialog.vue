@@ -207,6 +207,14 @@ async function adoptDetectedPath(cand: DetectedUserPathCandidate) {
   }
 }
 
+async function openPath(path: string) {
+  try {
+    await api.openInExplorer(path);
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
 async function ignoreDetectedTopDir(cand: DetectedUserPathCandidate) {
   if (!plan.value || busy.value) return;
   busy.value = true;
@@ -311,7 +319,14 @@ async function cancel() {
               >
                 <div class="wb-detect-title">
                   <span class="tag">{{ cand.root_label }}</span>
-                  <span class="mono wb-detect-rel" :title="cand.full_path">{{ cand.rel_path }}</span>
+                  <button
+                    type="button"
+                    class="mono wb-detect-rel link-path"
+                    :title="`点击打开：${chosenTarget[cand.full_path] || cand.full_path}`"
+                    @click="openPath(chosenTarget[cand.full_path] || cand.full_path)"
+                  >
+                    {{ cand.rel_path }}
+                  </button>
                   <span v-if="cand.log_only" class="tag warn">仅检测到日志，可能无存档</span>
                   <span class="faint">
                     {{ cand.file_count }} 个文件 · {{ formatBytes(cand.total_bytes) }}
