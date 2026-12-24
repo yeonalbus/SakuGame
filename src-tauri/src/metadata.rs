@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use reqwest::blocking::Client;
@@ -3024,6 +3024,21 @@ pub fn merge_changelog_dedup(
 // ---------------------------------------------------------------------------
 
 fn emit_progress(app: &AppHandle, game_id: i64, stage: &str, done: usize, total: usize) {
+    emit_progress_stats(app, game_id, stage, done, total, 0, 0, 0, 0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_progress_stats(
+    app: &AppHandle,
+    game_id: i64,
+    stage: &str,
+    done: usize,
+    total: usize,
+    downloaded_bytes: u64,
+    known_total_bytes: u64,
+    speed_bps: u64,
+    active_count: usize,
+) {
     let _ = app.emit(
         "metadata://progress",
         MetadataProgressEvent {
@@ -3031,8 +3046,68 @@ fn emit_progress(app: &AppHandle, game_id: i64, stage: &str, done: usize, total:
             stage: stage.to_string(),
             done,
             total,
+            downloaded_bytes,
+            known_total_bytes,
+            speed_bps,
+            active_count,
         },
     );
+}
+
+struct DownloadMetrics {
+    downloaded_bytes: AtomicU64,
+    known_total_bytes: AtomicU64,
+    active_count: AtomicUsize,
+    done_files: AtomicUsize,
+    last_speed_bps: AtomicU64,
+    stage: Mutex<String>,
+}
+
+impl DownloadMetrics {
+    fn new(initial_stage: &str) -> Self {
+        Self {
+            downloaded_bytes: AtomicU64::new(0),
+            known_total_bytes: AtomicU64::new(0),
+            active_count: AtomicUsize::new(0),
+            done_files: AtomicUsize::new(0),
+            last_speed_bps: AtomicU64::new(0),
+            stage: Mutex::new(initial_stage.to_string()),
+        }
+    }
+
+    fn set_stage(&self, next: String) {
+        if let Ok(mut guard) = self.stage.lock() {
+            *guard = next;
+        }
+    }
+
+    fn stage_text(&self) -> String {
+        self.stage.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+}
+
+struct ActiveGuard<'a> {
+    metrics: &'a DownloadMetrics,
+}
+
+impl<'a> ActiveGuard<'a> {
+    fn new(metrics: &'a DownloadMetrics) -> Self {
+        metrics.active_count.fetch_add(1, Ordering::SeqCst);
+        Self { metrics }
+    }
+}
+
+impl Drop for ActiveGuard<'_> {
+    fn drop(&mut self) {
+        self.metrics.active_count.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn compute_speed_bps(delta_bytes: u64, elapsed_ms: u128) -> u64 {
+    if elapsed_ms == 0 {
+        return 0;
+    }
+    ((delta_bytes as f64 * 1000.0) / elapsed_ms as f64).round() as u64
 }
 
 fn ext_from_url(url: &str, default_ext: &str) -> String {
@@ -3077,7 +3152,9 @@ fn download_to_file(
     url: &str,
     dest: &Path,
     cancel: &AtomicBool,
+    metrics: Option<&DownloadMetrics>,
 ) -> AppResult<bool> {
+    let _active_guard = metrics.map(ActiveGuard::new);
     if cancel.load(Ordering::SeqCst) {
         return Ok(false);
     }
@@ -3093,6 +3170,9 @@ fn download_to_file(
             "下载资源返回 {} ({url})",
             resp.status()
         )));
+    }
+    if let (Some(m), Some(len)) = (metrics, resp.content_length()) {
+        m.known_total_bytes.fetch_add(len, Ordering::SeqCst);
     }
     if cancel.load(Ordering::SeqCst) {
         return Ok(false);
@@ -3119,6 +3199,9 @@ fn download_to_file(
             drop(f);
             let _ = fs::remove_file(&ext_dest);
             return Err(AppError::Io(e));
+        }
+        if let Some(m) = metrics {
+            m.downloaded_bytes.fetch_add(n as u64, Ordering::SeqCst);
         }
     }
     Ok(true)
@@ -3455,107 +3538,194 @@ pub fn fetch_and_prepare(
         }
     }
 
+    let initial_stage = if !tasks.is_empty() {
+        format!("正在下载图片 0 / {total_downloads}")
+    } else if need_videos && !new_meta.videos.is_empty() {
+        format!("正在下载视频 0 / {total_downloads}")
+    } else {
+        "正在处理元数据...".to_string()
+    };
+    let metrics = DownloadMetrics::new(&initial_stage);
+    let stop_sampler = AtomicBool::new(false);
+
     if !tasks.is_empty() {
-        emit_progress(
+        emit_progress_stats(
             app,
             game_id,
-            &format!("正在下载图片 0 / {total_downloads}"),
+            &initial_stage,
             0,
             total_downloads.max(1),
+            0,
+            0,
+            0,
+            0,
         );
     }
 
-    let image_outcome = run_image_download_tasks(
-        &tasks,
-        cancel,
-        total_downloads,
-        |task, cancel_flag| download_to_file(&client, &task.url, &task.dest, cancel_flag),
-        |done_now, total, is_video_thumb| {
-            let label = if is_video_thumb {
-                "正在下载视频封面"
-            } else {
-                "正在下载图片"
-            };
-            emit_progress(
-                app,
-                game_id,
-                &format!("{label} {done_now} / {total}"),
-                done_now,
-                total,
-            );
-        },
-    );
+    let download_res: AppResult<bool> = std::thread::scope(|s| {
+        let _sampler = if !tasks.is_empty() || (need_videos && !new_meta.videos.is_empty()) {
+            Some(s.spawn(|| {
+                let mut prev_bytes = 0u64;
+                let mut prev_at = Instant::now();
+                loop {
+                    for _ in 0..5 {
+                        if stop_sampler.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    if stop_sampler.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let now_bytes = metrics.downloaded_bytes.load(Ordering::SeqCst);
+                    let now_at = Instant::now();
+                    let delta = now_bytes.saturating_sub(prev_bytes);
+                    let elapsed_ms = now_at.duration_since(prev_at).as_millis();
+                    let speed = compute_speed_bps(delta, elapsed_ms);
+                    metrics.last_speed_bps.store(speed, Ordering::SeqCst);
+                    prev_bytes = now_bytes;
+                    prev_at = now_at;
 
-    match image_outcome {
-        ImageDownloadOutcome::Cancelled => {
+                    emit_progress_stats(
+                        app,
+                        game_id,
+                        &metrics.stage_text(),
+                        metrics.done_files.load(Ordering::SeqCst),
+                        total_downloads.max(1),
+                        now_bytes,
+                        metrics.known_total_bytes.load(Ordering::SeqCst),
+                        speed,
+                        metrics.active_count.load(Ordering::SeqCst),
+                    );
+                }
+            }))
+        } else {
+            None
+        };
+
+        let image_outcome = run_image_download_tasks(
+            &tasks,
+            cancel,
+            total_downloads,
+            |task, cancel_flag| {
+                download_to_file(&client, &task.url, &task.dest, cancel_flag, Some(&metrics))
+            },
+            |done_now, total, is_video_thumb| {
+                let label = if is_video_thumb {
+                    "正在下载视频封面"
+                } else {
+                    "正在下载图片"
+                };
+                let stage = format!("{label} {done_now} / {total}");
+                metrics.done_files.store(done_now, Ordering::SeqCst);
+                metrics.set_stage(stage.clone());
+                emit_progress_stats(
+                    app,
+                    game_id,
+                    &stage,
+                    done_now,
+                    total,
+                    metrics.downloaded_bytes.load(Ordering::SeqCst),
+                    metrics.known_total_bytes.load(Ordering::SeqCst),
+                    metrics.last_speed_bps.load(Ordering::SeqCst),
+                    metrics.active_count.load(Ordering::SeqCst),
+                );
+            },
+        );
+
+        match image_outcome {
+            ImageDownloadOutcome::Cancelled => {
+                stop_sampler.store(true, Ordering::SeqCst);
+                return Ok(false);
+            }
+            ImageDownloadOutcome::Failed(e) => {
+                stop_sampler.store(true, Ordering::SeqCst);
+                return Err(e);
+            }
+            ImageDownloadOutcome::Completed(paths) => {
+                for (slot, local_path) in paths {
+                    match slot {
+                        ImageDownloadSlot::Cover => new_meta.cover_local = Some(local_path),
+                        ImageDownloadSlot::Thumb => new_meta.thumb_local = Some(local_path),
+                        ImageDownloadSlot::Sample(i) => {
+                            if let Some(smp) = new_meta.samples.get_mut(i) {
+                                smp.local_path = Some(local_path);
+                            }
+                        }
+                        ImageDownloadSlot::Detail { sec, img } => {
+                            if let Some(s) = new_meta.details.get_mut(sec) {
+                                if let Some(im) = s.images.get_mut(img) {
+                                    im.local_path = Some(local_path);
+                                }
+                            }
+                        }
+                        ImageDownloadSlot::Changelog { item, img } => {
+                            if let Some(ch) = new_meta.changelog.get_mut(item) {
+                                if let Some(im) = ch.images.get_mut(img) {
+                                    im.local_path = Some(local_path);
+                                }
+                            }
+                        }
+                        ImageDownloadSlot::VideoThumb(i) => {
+                            if let Some(vid) = new_meta.videos.get_mut(i) {
+                                vid.thumb_local = Some(local_path);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut done = tasks.len();
+
+        // 可选下载视频到本地（视频体积可达数十 MB，单独用长超时 client，避免 30s 总超时被掐断）
+        if need_videos && !new_meta.videos.is_empty() {
+            let video_client = build_client(&cfg, 300)?;
+            for (i, vid) in new_meta.videos.iter_mut().enumerate() {
+                done += 1;
+                let stage = format!("正在下载视频 {done} / {total_downloads}");
+                metrics.done_files.store(done, Ordering::SeqCst);
+                metrics.set_stage(stage.clone());
+                emit_progress_stats(
+                    app,
+                    game_id,
+                    &stage,
+                    done,
+                    total_downloads.max(1),
+                    metrics.downloaded_bytes.load(Ordering::SeqCst),
+                    metrics.known_total_bytes.load(Ordering::SeqCst),
+                    metrics.last_speed_bps.load(Ordering::SeqCst),
+                    metrics.active_count.load(Ordering::SeqCst),
+                );
+                let lower = vid.url.to_lowercase();
+                if lower.contains(".mp4") || lower.contains(".webm") {
+                    let ext = ext_from_url(&vid.url, "mp4");
+                    let dest = staging_dir.join("videos").join(format!("pv_{i}.{ext}"));
+                    match download_to_file(&video_client, &vid.url, &dest, cancel, Some(&metrics)) {
+                        Ok(true) => vid.local_path = Some(dest.to_string_lossy().to_string()),
+                        Ok(false) => {
+                            stop_sampler.store(true, Ordering::SeqCst);
+                            return Ok(false);
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+
+        stop_sampler.store(true, Ordering::SeqCst);
+        Ok(true)
+    });
+
+    match download_res {
+        Ok(true) => {}
+        Ok(false) => {
             abort_cleanup(&staging_dir);
             return Ok((cancelled_outcome(), None));
         }
-        ImageDownloadOutcome::Failed(e) => {
+        Err(e) => {
             abort_cleanup(&staging_dir);
             return Err(e);
-        }
-        ImageDownloadOutcome::Completed(paths) => {
-            for (slot, local_path) in paths {
-                match slot {
-                    ImageDownloadSlot::Cover => new_meta.cover_local = Some(local_path),
-                    ImageDownloadSlot::Thumb => new_meta.thumb_local = Some(local_path),
-                    ImageDownloadSlot::Sample(i) => {
-                        if let Some(smp) = new_meta.samples.get_mut(i) {
-                            smp.local_path = Some(local_path);
-                        }
-                    }
-                    ImageDownloadSlot::Detail { sec, img } => {
-                        if let Some(s) = new_meta.details.get_mut(sec) {
-                            if let Some(im) = s.images.get_mut(img) {
-                                im.local_path = Some(local_path);
-                            }
-                        }
-                    }
-                    ImageDownloadSlot::Changelog { item, img } => {
-                        if let Some(ch) = new_meta.changelog.get_mut(item) {
-                            if let Some(im) = ch.images.get_mut(img) {
-                                im.local_path = Some(local_path);
-                            }
-                        }
-                    }
-                    ImageDownloadSlot::VideoThumb(i) => {
-                        if let Some(vid) = new_meta.videos.get_mut(i) {
-                            vid.thumb_local = Some(local_path);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let mut done = tasks.len();
-
-    // 可选下载视频到本地（视频体积可达数十 MB，单独用长超时 client，避免 45s 总超时被掐断）
-    if need_videos && !new_meta.videos.is_empty() {
-        let video_client = build_client(&cfg, 300)?;
-        for (i, vid) in new_meta.videos.iter_mut().enumerate() {
-            done += 1;
-            emit_progress(
-                app,
-                game_id,
-                &format!("正在下载视频 {done} / {total_downloads}"),
-                done,
-                total_downloads.max(1),
-            );
-            let lower = vid.url.to_lowercase();
-            if lower.contains(".mp4") || lower.contains(".webm") {
-                let ext = ext_from_url(&vid.url, "mp4");
-                let dest = staging_dir.join("videos").join(format!("pv_{i}.{ext}"));
-                match download_to_file(&video_client, &vid.url, &dest, cancel) {
-                    Ok(true) => vid.local_path = Some(dest.to_string_lossy().to_string()),
-                    Ok(false) => {
-                        abort_cleanup(&staging_dir);
-                        return Ok((cancelled_outcome(), None));
-                    }
-                    Err(_) => {}
-                }
-            }
         }
     }
 
@@ -5850,5 +6020,30 @@ $J( function() {
         );
         assert!(matches!(outcome, ImageDownloadOutcome::Cancelled));
         assert!(executed.load(Ordering::SeqCst) < tasks.len());
+    }
+
+    #[test]
+    fn compute_speed_bps_handles_normal_zero_and_empty_elapsed() {
+        assert_eq!(compute_speed_bps(1024, 500), 2048);
+        assert_eq!(compute_speed_bps(0, 500), 0);
+        assert_eq!(compute_speed_bps(4096, 0), 0);
+    }
+
+    #[test]
+    fn download_metrics_active_guard_tracks_and_resets_on_drop() {
+        let metrics = DownloadMetrics::new("正在下载图片 0 / 2");
+        assert_eq!(metrics.active_count.load(Ordering::SeqCst), 0);
+        {
+            let _g1 = ActiveGuard::new(&metrics);
+            assert_eq!(metrics.active_count.load(Ordering::SeqCst), 1);
+            {
+                let _g2 = ActiveGuard::new(&metrics);
+                assert_eq!(metrics.active_count.load(Ordering::SeqCst), 2);
+                metrics.downloaded_bytes.fetch_add(1536, Ordering::SeqCst);
+            }
+            assert_eq!(metrics.active_count.load(Ordering::SeqCst), 1);
+        }
+        assert_eq!(metrics.active_count.load(Ordering::SeqCst), 0);
+        assert_eq!(metrics.downloaded_bytes.load(Ordering::SeqCst), 1536);
     }
 }

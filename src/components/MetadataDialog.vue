@@ -76,6 +76,24 @@ function toggleTempSteamType(id: number) {
 const activeWorkno = ref("");
 const progressText = ref("");
 const progressPct = ref(15);
+const downloadedBytes = ref(0);
+const knownTotalBytes = ref(0);
+const speedBps = ref(0);
+const activeCount = ref(0);
+const hasTransferStats = ref(false);
+
+function formatTransferBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatTransferSpeed(bps: number): string {
+  if (bps <= 0) return "0 KB/s";
+  if (bps < 1024 * 1024) return `${Math.round(bps / 1024)} KB/s`;
+  return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+}
 
 // 冲突对比态
 const sessionId = ref("");
@@ -215,6 +233,17 @@ onMounted(async () => {
     if (ev.game_id !== props.gameId) return;
     progressText.value = ev.stage;
     progressPct.value = ev.total > 0 ? Math.min(100, Math.round((ev.done / ev.total) * 100)) : 20;
+    downloadedBytes.value = ev.downloaded_bytes ?? 0;
+    knownTotalBytes.value = ev.known_total_bytes ?? 0;
+    speedBps.value = ev.speed_bps ?? 0;
+    activeCount.value = ev.active_count ?? 0;
+    if (
+      downloadedBytes.value > 0 ||
+      knownTotalBytes.value > 0 ||
+      activeCount.value > 0
+    ) {
+      hasTransferStats.value = true;
+    }
   });
 });
 
@@ -257,6 +286,11 @@ async function pickResult(item: MetadataSearchItem) {
   activeWorkno.value = badge ? `${item.workno} ${badge}` : item.workno;
   progressText.value = `正在获取 ${sourceLabelOf(item.source)} 商品信息...`;
   progressPct.value = 12;
+  downloadedBytes.value = 0;
+  knownTotalBytes.value = 0;
+  speedBps.value = 0;
+  activeCount.value = 0;
+  hasTransferStats.value = false;
   phase.value = "loading";
 
   try {
@@ -524,6 +558,19 @@ async function cancelConflict() {
           <div class="meta-progress-wrap">
             <div class="meta-progress-fill" :style="{ width: progressPct + '%' }" />
           </div>
+          <div v-if="hasTransferStats" class="meta-loading-stats">
+            <span>
+              已下载 {{ formatTransferBytes(downloadedBytes) }}<template v-if="knownTotalBytes > downloadedBytes"> / {{ formatTransferBytes(knownTotalBytes) }}（已探明）</template>
+            </span>
+            <span>·</span>
+            <span :class="{ 'meta-loading-stats-stalled': speedBps === 0 && activeCount > 0 }">
+              速度 {{ formatTransferSpeed(speedBps) }}<template v-if="speedBps === 0 && activeCount > 0">（等待响应）</template>
+            </span>
+            <template v-if="activeCount > 0">
+              <span>·</span>
+              <span>{{ activeCount }} 项传输中</span>
+            </template>
+          </div>
           <div class="meta-loading-tip">
             正在写入 SakuMeta 暂存目录，获取期间请勿关闭窗口。如需中止请点击下方按钮。
           </div>
@@ -688,5 +735,20 @@ async function cancelConflict() {
 .meta-badge.mono {
   border-color: var(--border);
   color: var(--text-faint);
+}
+
+.meta-loading-stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.meta-loading-stats-stalled {
+  color: var(--warn, #e0a040);
 }
 </style>

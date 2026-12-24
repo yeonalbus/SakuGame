@@ -875,6 +875,10 @@ export interface MetadataProgressEvent {
   stage: string;
   done: number;
   total: number;
+  downloaded_bytes: number;
+  known_total_bytes: number;
+  speed_bps: number;
+  active_count: number;
 }
 
 export interface VideoAvailability {

@@ -1204,6 +1204,14 @@ pub struct MetadataProgressEvent {
     pub stage: String,
     pub done: usize,
     pub total: usize,
+    #[serde(default)]
+    pub downloaded_bytes: u64,
+    #[serde(default)]
+    pub known_total_bytes: u64,
+    #[serde(default)]
+    pub speed_bps: u64,
+    #[serde(default)]
+    pub active_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
