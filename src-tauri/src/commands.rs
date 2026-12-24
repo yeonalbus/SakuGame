@@ -3923,6 +3923,41 @@ pub fn set_network_config(state: State<'_, AppState>, config: NetworkConfig) -> 
 // ---------------------------------------------------------------------------
 
 const MARKDOWN_DEFAULT_ENABLED_KEY: &str = "markdown_default_enabled";
+const CHANGELOG_DISPLAY_STYLE_KEY: &str = "changelog_display_style";
+const STEAM_CHANGELOG_TYPES_KEY: &str = "steam_changelog_types";
+
+fn normalize_changelog_display_style(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some("auto"),
+        "compact" => Some("compact"),
+        "article" => Some("article"),
+        _ => None,
+    }
+}
+
+fn normalize_steam_changelog_types(raw: &[u32]) -> Vec<u32> {
+    let mut out: Vec<u32> = raw
+        .iter()
+        .copied()
+        .filter(|t| matches!(t, 12 | 13 | 14 | 28))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn load_steam_changelog_types(db: &Db) -> AppResult<Vec<u32>> {
+    match db.get_setting(STEAM_CHANGELOG_TYPES_KEY)? {
+        Some(raw) => {
+            if let Ok(parsed) = serde_json::from_str::<Vec<u32>>(&raw) {
+                Ok(normalize_steam_changelog_types(&parsed))
+            } else {
+                Ok(vec![12, 13, 14])
+            }
+        }
+        None => Ok(vec![12, 13, 14]),
+    }
+}
 
 /// 「Markdown 渲染默认开关」：仅作用于「＋ 添加段落」新建的随笔段落，缺省关闭
 #[tauri::command]
@@ -3941,6 +3976,41 @@ pub fn set_markdown_default_enabled(state: State<'_, AppState>, enabled: bool) -
         if enabled { "true" } else { "false" },
     )?;
     Ok(enabled)
+}
+
+/// 「更新说明展示样式」：`"auto"`（智能，默认） | `"compact"`（简明） | `"article"`（公告）
+#[tauri::command]
+pub fn get_changelog_display_style(state: State<'_, AppState>) -> AppResult<String> {
+    Ok(state
+        .db
+        .get_setting(CHANGELOG_DISPLAY_STYLE_KEY)?
+        .and_then(|raw| normalize_changelog_display_style(&raw).map(str::to_string))
+        .unwrap_or_else(|| "auto".to_string()))
+}
+
+#[tauri::command]
+pub fn set_changelog_display_style(state: State<'_, AppState>, style: String) -> AppResult<String> {
+    let norm = normalize_changelog_display_style(&style)
+        .ok_or_else(|| AppError::InvalidInput("更新说明展示样式仅支持 auto / compact / article".into()))?;
+    state.db.set_setting(CHANGELOG_DISPLAY_STYLE_KEY, norm)?;
+    Ok(norm.to_string())
+}
+
+/// 「Steam 更新日志抓取范围」：默认 `[12, 13, 14]`（28 不选中），允许空数组
+#[tauri::command]
+pub fn get_steam_changelog_types(state: State<'_, AppState>) -> AppResult<Vec<u32>> {
+    load_steam_changelog_types(&state.db)
+}
+
+#[tauri::command]
+pub fn set_steam_changelog_types(
+    state: State<'_, AppState>,
+    types: Vec<u32>,
+) -> AppResult<Vec<u32>> {
+    let norm = normalize_steam_changelog_types(&types);
+    let json = serde_json::to_string(&norm).unwrap_or_else(|_| "[12,13,14]".to_string());
+    state.db.set_setting(STEAM_CHANGELOG_TYPES_KEY, &json)?;
+    Ok(norm)
 }
 
 /// 关闭窗口时是否最小化到系统托盘（缺省开启）
@@ -3996,6 +4066,7 @@ pub async fn fetch_metadata(
     source: String,
     workno: String,
     force_overwrite: Option<bool>,
+    steam_changelog_types: Option<Vec<u32>>,
 ) -> AppResult<MetadataFetchOutcome> {
     let db = state.db.clone();
     let cancel = state.meta_cancel.clone();
@@ -4003,7 +4074,20 @@ pub async fn fetch_metadata(
     let force = force_overwrite.unwrap_or(false);
 
     let (outcome, pending) = tauri::async_runtime::spawn_blocking(move || {
-        metadata::fetch_and_prepare(&app, &db, game_id, &source, &workno, force, &cancel)
+        let cl_types = match steam_changelog_types {
+            Some(v) => normalize_steam_changelog_types(&v),
+            None => load_steam_changelog_types(&db)?,
+        };
+        metadata::fetch_and_prepare(
+            &app,
+            &db,
+            game_id,
+            &source,
+            &workno,
+            force,
+            &cl_types,
+            &cancel,
+        )
     })
     .await
     .map_err(|e| AppError::Internal(e.to_string()))??;
@@ -6674,6 +6758,56 @@ pub(crate) fn commit_archive_to_db_and_meta_in(
                 };
                 metadata::rewrite_game_metadata_paths(&mut meta, &rewrite);
                 metadata_to_save = Some(meta);
+            }
+        } else if let (Some(mut t_meta), Some(s_meta)) = (target_meta.clone(), src_meta.clone()) {
+            // 双方都有元数据时，去重合并更新日志（并把新条目引用的本地配图迁入目标目录）
+            let added_indices =
+                metadata::merge_changelog_dedup(&mut t_meta.changelog, &s_meta.changelog);
+            if !added_indices.is_empty() {
+                let target_chg_dir = meta_root
+                    .join(target_repo_id.to_string())
+                    .join(&target_uuid)
+                    .join("changelog_images");
+                for idx in added_indices {
+                    if let Some(ch) = t_meta.changelog.get_mut(idx) {
+                        for im in &mut ch.images {
+                            let Some(src_local) = im.local_path.clone() else {
+                                continue;
+                            };
+                            let src_p = PathBuf::from(&src_local);
+                            if !src_p.exists() {
+                                im.local_path = None;
+                                continue;
+                            }
+                            let file_name = src_p
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| format!("m_{}_{}", uuid::Uuid::new_v4(), n))
+                                .unwrap_or_else(|| format!("m_{}.jpg", uuid::Uuid::new_v4()));
+                            let dst_p = target_chg_dir.join(file_name);
+                            if let Some(parent) = dst_p.parent() {
+                                std::fs::create_dir_all(crate::scanner::extend_path(parent))?;
+                            }
+                            if std::fs::rename(
+                                crate::scanner::extend_path(&src_p),
+                                crate::scanner::extend_path(&dst_p),
+                            )
+                            .is_err()
+                            {
+                                std::fs::copy(
+                                    crate::scanner::extend_path(&src_p),
+                                    crate::scanner::extend_path(&dst_p),
+                                )?;
+                                let _ = std::fs::remove_file(crate::scanner::extend_path(&src_p));
+                            }
+                            let dst_str = dst_p.to_string_lossy().to_string();
+                            moved_files.push((src_local, dst_str.clone()));
+                            im.local_path = Some(dst_str);
+                        }
+                    }
+                }
+                t_meta.updated_at = Db::now();
+                metadata_to_save = Some(t_meta);
             }
         }
         final_cover_path = match (

@@ -1032,6 +1032,10 @@ pub struct MetadataChangelogItem {
     pub version: Option<String>,
     pub date: Option<String>,
     pub body: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub markdown: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<MetadataImageAsset>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1148,13 +1152,14 @@ pub struct GameMetadataPatch {
     pub samples: Vec<MetadataImageAsset>,
 }
 
-/// 导入图片的用途：详情段落 / 主封面 / 样本图
+/// 导入图片的用途：详情段落 / 主封面 / 样本图 / 更新日志配图
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MetaImageKind {
     Detail,
     Cover,
     Sample,
+    Changelog,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -24,6 +24,7 @@ import LaunchConfigDialog from "../components/LaunchConfigDialog.vue";
 import MetadataDialog from "../components/MetadataDialog.vue";
 import WritebackDialog from "../components/WritebackDialog.vue";
 import type {
+  ChangelogDisplayStyle,
   CollectionRow,
   GameDetail,
   GameDirectLinks,
@@ -31,6 +32,7 @@ import type {
   LauncherInfo,
   PlayStateEvent,
   PlayStatus,
+  ProviderChangelogStyle,
   RepositoryRow,
   TransferProgressEvent,
   TransferTaskView,
@@ -207,7 +209,7 @@ const hasUserNotes = computed(() => validUserNotes.value.length > 0);
 
 /**
  * v0.6.0 v3：阅读态外链点击委托。
- * 命中随笔渲染块中的 `a[data-external-url]` 时阻止默认跳转，改用系统浏览器打开（仅 http/https）。
+ * 命中随笔/更新日志渲染块中的 `a[data-external-url]` 时阻止默认跳转，改用系统浏览器打开（仅 http/https）。
  */
 function onNoteLinkClick(e: MouseEvent) {
   const target = e.target;
@@ -220,6 +222,76 @@ function onNoteLinkClick(e: MouseEvent) {
   void openUrl(url).catch(() => {
     emit("toast", "外链不可达，请检查网络代理设置", true);
   });
+}
+
+// ---------------------------------------------------------------------------
+// 更新说明展示样式（auto / compact / article）与展开状态
+// ---------------------------------------------------------------------------
+
+const changelogDisplayStyle = ref<ChangelogDisplayStyle>("auto");
+const providerStyleMap = ref<Record<string, ProviderChangelogStyle>>({
+  steam: "article",
+});
+const expandedChangelogs = ref<Set<number>>(new Set());
+
+async function loadChangelogPreferences() {
+  try {
+    const [style, providers] = await Promise.all([
+      api.getChangelogDisplayStyle().catch(() => "auto" as ChangelogDisplayStyle),
+      api.getActiveProviders().catch(() => []),
+    ]);
+    changelogDisplayStyle.value = style;
+    const map: Record<string, ProviderChangelogStyle> = { steam: "article" };
+    for (const p of providers) {
+      const pStyle: ProviderChangelogStyle = p.changelogStyle === "article" ? "article" : "compact";
+      map[p.id] = pStyle;
+      for (const sub of p.subSources ?? []) {
+        map[sub.id] = sub.changelogStyle === "article" ? "article" : pStyle;
+      }
+    }
+    providerStyleMap.value = map;
+  } catch {
+    /* 偏好加载失败不影响详情页展示 */
+  }
+}
+
+const effectiveChangelogStyle = computed<ProviderChangelogStyle>(() => {
+  if (changelogDisplayStyle.value === "compact") return "compact";
+  if (changelogDisplayStyle.value === "article") return "article";
+  const src = meta.value?.source ?? "";
+  return providerStyleMap.value[src] ?? "compact";
+});
+
+function isChangelogExpanded(idx: number): boolean {
+  return expandedChangelogs.value.has(idx);
+}
+
+function toggleChangelogItem(idx: number) {
+  const next = new Set(expandedChangelogs.value);
+  if (next.has(idx)) {
+    next.delete(idx);
+  } else {
+    next.add(idx);
+  }
+  expandedChangelogs.value = next;
+}
+
+function expandAllChangelogs(expand: boolean) {
+  if (!expand) {
+    expandedChangelogs.value = new Set();
+    return;
+  }
+  const len = meta.value?.changelog.length ?? 0;
+  expandedChangelogs.value = new Set(Array.from({ length: len }, (_, i) => i));
+}
+
+function changelogPreviewText(raw: string): string {
+  const flat = raw
+    .replace(/^#{1,3}\s+/gm, "")
+    .replace(/[`*_~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return flat || "（暂无正文）";
 }
 
 // 随笔被清空后（无论从哪个入口触发刷新），停留在该 Tab 时自动回退
@@ -815,6 +887,8 @@ async function load() {
     void loadRepoState();
     activeMediaIdx.value = 0;
     videoPlaying.value = false;
+    expandedChangelogs.value = new Set();
+    void loadChangelogPreferences();
     if (d.metadata && d.metadata.videos.length > 0) {
       videoStates.value = await api.checkGameVideos(props.gameId).catch(() => []);
       if (videoStates.value.some((v) => v.local_path && !v.local_ok)) {
@@ -2055,14 +2129,118 @@ onUnmounted(() => {
     </section>
 
     <!-- Tab 2：更新说明 -->
-    <section v-else-if="activeTab === 'changelog'" class="gdet-tab-panel">
-      <div v-for="(c, idx) in meta?.changelog ?? []" :key="idx" class="gdet-changelog-item">
-        <div class="gdet-changelog-head">
-          <span v-if="c.version" class="gdet-ver-tag">{{ c.version }}</span>
-          <span v-if="c.date" class="faint" style="font-size: 12px;">{{ c.date }}</span>
+    <section v-else-if="activeTab === 'changelog'" class="gdet-tab-panel" @click="onNoteLinkClick">
+      <div
+        v-if="effectiveChangelogStyle === 'article' && (meta?.changelog.length ?? 0) > 0"
+        class="gdet-clog-toolbar"
+      >
+        <span class="faint" style="font-size: 12px;">
+          共 {{ meta?.changelog.length ?? 0 }} 条更新公告（点击标题展开阅读）
+        </span>
+        <div class="gdet-clog-toolbar-ops">
+          <button type="button" class="sm" @click="expandAllChangelogs(true)">全部展开</button>
+          <button type="button" class="sm" @click="expandAllChangelogs(false)">全部收起</button>
         </div>
-        <p class="gdet-changelog-body">{{ c.body }}</p>
       </div>
+
+      <!-- 简明模式（compact）：全部直接展开 + 绿色版本胶囊 -->
+      <template v-if="effectiveChangelogStyle === 'compact'">
+        <div v-for="(c, idx) in meta?.changelog ?? []" :key="idx" class="gdet-changelog-item">
+          <div class="gdet-changelog-head">
+            <span v-if="c.version" class="gdet-ver-tag">{{ c.version }}</span>
+            <span v-if="c.date" class="faint" style="font-size: 12px;">{{ c.date }}</span>
+          </div>
+          <div
+            v-if="c.markdown && c.body"
+            class="md-render-body"
+            v-html="renderNoteBody(c.body)"
+          ></div>
+          <p v-else-if="c.body" class="gdet-changelog-body">{{ c.body }}</p>
+          <div v-if="(c.images?.length ?? 0) > 0" class="gdet-clog-gallery">
+            <div
+              v-for="(im, iIdx) in c.images ?? []"
+              :key="iIdx"
+              class="gdet-clog-img-wrap"
+            >
+              <img
+                :src="im.local_path ? convertFileSrc(im.local_path) : im.url"
+                alt=""
+                title="点击放大查看"
+                @click="
+                  openZoom(
+                    im.local_path ? convertFileSrc(im.local_path) : im.url,
+                    c.version || '更新日志配图',
+                  )
+                "
+              />
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- 公告模式（article）：全部默认折叠 + 加粗标题 + 摘要预览 + 2列配图网格 -->
+      <template v-else>
+        <div
+          v-for="(c, idx) in meta?.changelog ?? []"
+          :key="idx"
+          class="gdet-changelog-item is-article"
+        >
+          <div
+            class="gdet-clog-article-head"
+            @click="toggleChangelogItem(idx)"
+          >
+            <div class="gdet-clog-article-meta">
+              <span class="gdet-clog-article-title">{{ c.version || "更新公告" }}</span>
+              <span v-if="c.date" class="faint mono" style="font-size: 12px;">{{ c.date }}</span>
+              <span
+                v-if="!isChangelogExpanded(idx) && (c.images?.length ?? 0) > 0"
+                class="gdet-clog-img-pill"
+              >
+                🖼 {{ c.images?.length }}图
+              </span>
+            </div>
+            <button type="button" class="xs gdet-clog-fold-btn">
+              {{ isChangelogExpanded(idx) ? "收起 ▴" : "展开 ▾" }}
+            </button>
+          </div>
+
+          <p
+            v-if="!isChangelogExpanded(idx)"
+            class="gdet-clog-preview"
+            @click="toggleChangelogItem(idx)"
+          >
+            {{ changelogPreviewText(c.body) }}
+          </p>
+
+          <div v-else class="gdet-clog-article-body">
+            <div
+              v-if="c.markdown && c.body"
+              class="md-render-body"
+              v-html="renderNoteBody(c.body)"
+            ></div>
+            <p v-else-if="c.body" class="gdet-changelog-body">{{ c.body }}</p>
+            <div v-if="(c.images?.length ?? 0) > 0" class="gdet-clog-gallery">
+              <div
+                v-for="(im, iIdx) in c.images ?? []"
+                :key="iIdx"
+                class="gdet-clog-img-wrap"
+              >
+                <img
+                  :src="im.local_path ? convertFileSrc(im.local_path) : im.url"
+                  alt=""
+                  title="点击放大查看"
+                  @click="
+                    openZoom(
+                      im.local_path ? convertFileSrc(im.local_path) : im.url,
+                      c.version || '更新公告配图',
+                    )
+                  "
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
     </section>
 
     <!-- Tab 3：我的随笔（v0.6.0 v2；v0.6.0 v3 起按段落 md 开关渲染，外链走系统浏览器） -->

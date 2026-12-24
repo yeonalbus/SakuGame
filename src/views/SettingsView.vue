@@ -48,15 +48,71 @@ function openGeneralSubpage(sub: "blocklist" | "watch") {
 /** 「Markdown 渲染默认开关」：仅作用于新建的随笔段落 */
 const markdownDefaultEnabled = ref(false);
 const closeToTrayEnabled = ref(true);
+const changelogDisplayStyle = ref<"auto" | "compact" | "article">("auto");
+const steamChangelogTypes = ref<number[]>([12, 13, 14]);
 const generalSaving = ref(false);
+
+const CHANGELOG_STYLE_OPTIONS: { value: "auto" | "compact" | "article"; label: string }[] = [
+  { value: "auto", label: "智能" },
+  { value: "compact", label: "简明" },
+  { value: "article", label: "公告" },
+];
+
+const STEAM_CHANGELOG_TYPE_OPTIONS: { id: number; label: string }[] = [
+  { id: 14, label: "大型更新 (14)" },
+  { id: 13, label: "常规更新 (13)" },
+  { id: 12, label: "小型更新/补丁 (12)" },
+  { id: 28, label: "开发者新闻 (28)" },
+];
 
 async function loadGeneral() {
   try {
-    const [md, tray] = await Promise.all([api.getMarkdownDefaultEnabled(), api.getCloseToTray()]);
+    const [md, tray, clStyle, clTypes] = await Promise.all([
+      api.getMarkdownDefaultEnabled(),
+      api.getCloseToTray(),
+      api.getChangelogDisplayStyle(),
+      api.getSteamChangelogTypes(),
+    ]);
     markdownDefaultEnabled.value = md;
     closeToTrayEnabled.value = tray;
+    changelogDisplayStyle.value = clStyle;
+    steamChangelogTypes.value = clTypes;
   } catch (e) {
     emit("toast", errorText(e), true);
+  }
+}
+
+async function onChangelogStyleChange(style: "auto" | "compact" | "article") {
+  if (generalSaving.value || changelogDisplayStyle.value === style) return;
+  const prev = changelogDisplayStyle.value;
+  generalSaving.value = true;
+  changelogDisplayStyle.value = style;
+  try {
+    changelogDisplayStyle.value = await api.setChangelogDisplayStyle(style);
+    const label = CHANGELOG_STYLE_OPTIONS.find((x) => x.value === style)?.label ?? style;
+    emit("toast", `更新说明展示样式已切换为「${label}」`);
+  } catch (err) {
+    changelogDisplayStyle.value = prev;
+    emit("toast", errorText(err), true);
+  } finally {
+    generalSaving.value = false;
+  }
+}
+
+async function toggleSteamChangelogType(typeId: number) {
+  if (generalSaving.value) return;
+  const prev = [...steamChangelogTypes.value];
+  const exists = prev.includes(typeId);
+  const next = exists ? prev.filter((x) => x !== typeId) : [...prev, typeId];
+  generalSaving.value = true;
+  steamChangelogTypes.value = next;
+  try {
+    steamChangelogTypes.value = await api.setSteamChangelogTypes(next);
+  } catch (err) {
+    steamChangelogTypes.value = prev;
+    emit("toast", errorText(err), true);
+  } finally {
+    generalSaving.value = false;
   }
 }
 
@@ -1007,6 +1063,54 @@ onUnmounted(() => {
                       ? "已开启：新建的随笔段落默认启用 Markdown 渲染（仅影响之后新建的段落，不回溯已保存内容）"
                       : "当前关闭（默认）：新建的随笔段落按纯文本展示，可在段落上单独开启 md"
                   }}
+                </span>
+              </div>
+            </div>
+            <div class="net-form-row">
+              <span class="net-form-label">更新说明展示样式</span>
+              <div class="net-form-ctrl">
+                <div class="settings-seg">
+                  <button
+                    v-for="opt in CHANGELOG_STYLE_OPTIONS"
+                    :key="opt.value"
+                    type="button"
+                    class="settings-seg-btn"
+                    :class="{ active: changelogDisplayStyle === opt.value }"
+                    :disabled="generalSaving"
+                    @click="onChangelogStyleChange(opt.value)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                </div>
+                <span class="faint">
+                  {{
+                    changelogDisplayStyle === "auto"
+                      ? "智能（默认）：按数据源自动匹配，简明源直接平铺，Steam 等长文公告源默认折叠"
+                      : changelogDisplayStyle === "compact"
+                        ? "简明：所有档案的更新说明默认全展开，版本标签以胶囊呈现"
+                        : "公告：所有档案的更新说明默认折叠，以标题 + 摘要方式展示，点击展开阅读"
+                  }}
+                </span>
+              </div>
+            </div>
+            <div class="net-form-row">
+              <span class="net-form-label">Steam 更新日志范围</span>
+              <div class="net-form-ctrl">
+                <div class="settings-chip-group">
+                  <button
+                    v-for="opt in STEAM_CHANGELOG_TYPE_OPTIONS"
+                    :key="opt.id"
+                    type="button"
+                    class="meta-filter-chip"
+                    :class="{ active: steamChangelogTypes.includes(opt.id) }"
+                    :disabled="generalSaving"
+                    @click="toggleSteamChangelogType(opt.id)"
+                  >
+                    {{ steamChangelogTypes.includes(opt.id) ? "✓ " : "" }}{{ opt.label }}
+                  </button>
+                </div>
+                <span class="faint">
+                  默认抓取已勾选类型的最近 15 条 Steam 公告（全部取消则不抓取更新日志；下载元数据时可针对单次任务临时微调）
                 </span>
               </div>
             </div>

@@ -55,6 +55,22 @@ const searchError = ref("");
 const results = ref<MetadataSearchItem[]>([]);
 /** 子源筛选：`all` 或具体子源 id（插件 sub_sources） */
 const subFilter = ref<string>("all");
+/** Steam 日志抓取范围（从设置页读取默认值，弹窗内仅临时微调本次抓取） */
+const tempSteamChangelogTypes = ref<number[]>([12, 13, 14]);
+const STEAM_CHANGELOG_TYPE_OPTIONS: { id: number; label: string }[] = [
+  { id: 14, label: "大型更新 (14)" },
+  { id: 13, label: "常规更新 (13)" },
+  { id: 12, label: "小型更新/补丁 (12)" },
+  { id: 28, label: "开发者新闻 (28)" },
+];
+
+function toggleTempSteamType(id: number) {
+  if (tempSteamChangelogTypes.value.includes(id)) {
+    tempSteamChangelogTypes.value = tempSteamChangelogTypes.value.filter((x) => x !== id);
+  } else {
+    tempSteamChangelogTypes.value = [...tempSteamChangelogTypes.value, id];
+  }
+}
 
 // Loading 态
 const activeWorkno = ref("");
@@ -165,6 +181,11 @@ watch(
     subFilter.value = "all";
     // v0.4.0：先刷新插件数据源，再自动识别目录编号 / 清洗游戏名并预填（规格 L2.1.4 / §2.4）
     void (async () => {
+      try {
+        tempSteamChangelogTypes.value = await api.getSteamChangelogTypes();
+      } catch {
+        tempSteamChangelogTypes.value = [12, 13, 14];
+      }
       await loadPluginSources();
       await bootstrapHint();
     })();
@@ -239,7 +260,14 @@ async function pickResult(item: MetadataSearchItem) {
   phase.value = "loading";
 
   try {
-    let outcome = await api.fetchMetadata(props.gameId, item.source, item.workno, false);
+    const steamTypesArg = item.source === "steam" ? tempSteamChangelogTypes.value : null;
+    let outcome = await api.fetchMetadata(
+      props.gameId,
+      item.source,
+      item.workno,
+      false,
+      steamTypesArg,
+    );
     // 跨主源（Steam 与插件数据源之间切换）：后端返回 needs_overwrite，确认后整条覆盖
     if (outcome.status === "needs_overwrite") {
       const ok = await askConfirm(
@@ -251,7 +279,13 @@ async function pickResult(item: MetadataSearchItem) {
         phase.value = "search";
         return;
       }
-      outcome = await api.fetchMetadata(props.gameId, item.source, item.workno, true);
+      outcome = await api.fetchMetadata(
+        props.gameId,
+        item.source,
+        item.workno,
+        true,
+        steamTypesArg,
+      );
     }
     if (outcome.status === "cancelled") {
       phase.value = "search";
@@ -384,6 +418,20 @@ async function cancelConflict() {
 
         <div v-if="source === 'steam'" class="meta-source-tip">
           Steam 搜索单次最多返回 10 条且受商店登记语种影响；若未命中可换中 / 英文名，或直接粘贴 Steam 链接 / AppID。
+        </div>
+        <div v-if="source === 'steam'" class="meta-filter-bar">
+          <span class="meta-filter-label">日志范围</span>
+          <button
+            v-for="opt in STEAM_CHANGELOG_TYPE_OPTIONS"
+            :key="opt.id"
+            type="button"
+            class="meta-filter-chip"
+            :class="{ active: tempSteamChangelogTypes.includes(opt.id) }"
+            :disabled="searching"
+            @click="toggleTempSteamType(opt.id)"
+          >
+            {{ tempSteamChangelogTypes.includes(opt.id) ? "✓ " : "" }}{{ opt.label }}
+          </button>
         </div>
         <div v-if="activeSource.subSources.length" class="meta-filter-bar">
           <span class="meta-filter-label">子源筛选</span>

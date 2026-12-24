@@ -106,6 +106,10 @@ interface ChangelogDraft {
   version: string;
   date: string;
   body: string;
+  markdown: boolean;
+  images: DetailImageDraft[];
+  open: boolean;
+  editing: boolean;
 }
 
 interface MetaForm {
@@ -916,6 +920,10 @@ function buildMetaForm(): MetaForm {
     version: c.version ?? "",
     date: c.date ?? "",
     body: c.body,
+    markdown: Boolean(c.markdown),
+    images: (c.images ?? []).map((im) => ({ url: im.url, localPath: im.local_path })),
+    open: false,
+    editing: false,
   }));
   base.coverLocal = m.cover_local;
   base.coverUrl = m.cover_url;
@@ -947,7 +955,13 @@ function serializeBasicMeta(form: MetaForm): string {
 function serializeHeavyMeta(form: MetaForm): string {
   return JSON.stringify({
     details: form.details.map((d) => ({ heading: d.heading, body: d.body, images: d.images })),
-    changelog: form.changelog,
+    changelog: form.changelog.map((c) => ({
+      version: c.version,
+      date: c.date,
+      body: c.body,
+      markdown: c.markdown,
+      images: c.images,
+    })),
     coverLocal: form.coverLocal,
     coverUrl: form.coverUrl,
     samples: form.samples,
@@ -1004,20 +1018,20 @@ async function loadMarkdownDefault() {
 }
 
 /** md 胶囊：只切换渲染方式，绝不改写 heading / body 原文 */
-function toggleSectionMarkdown(sec: DetailSectionDraft) {
+function toggleSectionMarkdown(sec: { markdown: boolean; editing: boolean }) {
   sec.markdown = !sec.markdown;
   // 关闭渲染后回到编辑态，让原文立即可见
   if (!sec.markdown) sec.editing = true;
 }
 
 /** 折叠头点击收口：收起时强制退出编辑态（否则下次展开会直接进编辑态而非渲染态） */
-function toggleSection(sec: DetailSectionDraft) {
+function toggleSection(sec: { open: boolean; editing: boolean }) {
   sec.open = !sec.open;
   if (!sec.open) sec.editing = false;
 }
 
 /** 渲染态点击 → 切到编辑态，并聚焦该段正文输入框（优先 textarea） */
-function startEditSection(e: MouseEvent, sec: DetailSectionDraft) {
+function startEditSection(e: MouseEvent, sec: { editing: boolean }) {
   sec.editing = true;
   const host = (e.currentTarget as HTMLElement | null)?.closest(".earc-acc-card");
   void nextTick(() => {
@@ -1031,7 +1045,7 @@ function startEditSection(e: MouseEvent, sec: DetailSectionDraft) {
  * 段落失焦 → 恢复渲染态。
  * 焦点仍落在同一张段落卡片内（小标题 ↔ 正文、md 胶囊、操作按钮）时不退出编辑态，避免误闪烁。
  */
-function onSectionFocusout(e: FocusEvent, sec: DetailSectionDraft) {
+function onSectionFocusout(e: FocusEvent, sec: { editing: boolean }) {
   const next = e.relatedTarget as Node | null;
   if (next instanceof Element && next.closest(".earc-acc-card")) return;
   sec.editing = false;
@@ -1105,8 +1119,71 @@ function addDetailBlock() {
 }
 
 function addChangelogBlock() {
-  metaDraft.value.changelog.unshift({ version: "", date: "", body: "" });
+  metaDraft.value.changelog.unshift({
+    version: "",
+    date: "",
+    body: "",
+    markdown: markdownDefaultEnabled.value,
+    images: [],
+    open: true,
+    editing: true,
+  });
   detailSub.value = "changelog";
+}
+
+function toggleAllChangelogs(open: boolean) {
+  metaDraft.value.changelog.forEach((c) => {
+    c.open = open;
+    if (!open) c.editing = false;
+  });
+}
+
+function moveChangelog(index: number, delta: number) {
+  const list = metaDraft.value.changelog;
+  const target = index + delta;
+  if (target < 0 || target >= list.length) return;
+  const [item] = list.splice(index, 1);
+  list.splice(target, 0, item);
+}
+
+function removeChangelog(index: number) {
+  metaDraft.value.changelog.splice(index, 1);
+}
+
+function sortChangelogsByDateDesc() {
+  metaDraft.value.changelog.sort((a, b) => {
+    const da = a.date.trim();
+    const db = b.date.trim();
+    if (!da && !db) return 0;
+    if (!da) return 1;
+    if (!db) return -1;
+    return db.localeCompare(da);
+  });
+}
+
+async function addChangelogImg(index: number) {
+  const c = metaDraft.value.changelog[index];
+  if (!c) return;
+  try {
+    const picked = await openDialog({
+      multiple: false,
+      title: "选择日志配图",
+      filters: [{ name: "图片", extensions: IMAGE_EXTS }],
+    });
+    if (typeof picked !== "string") return;
+    const localPath = await api.importGameMetaImage(props.detail.id, picked, "changelog");
+    c.images.push({ url: "", localPath });
+    c.open = true;
+    emit("toast", "日志配图已导入（保存更改后生效）");
+  } catch (e) {
+    emit("toast", errorText(e), true);
+  }
+}
+
+function removeChangelogImg(changelogIndex: number, imageIndex: number) {
+  const c = metaDraft.value.changelog[changelogIndex];
+  if (!c) return;
+  c.images.splice(imageIndex, 1);
 }
 
 function imgSrc(im: DetailImageDraft): string {
@@ -1153,7 +1230,8 @@ const mediaBusy = ref(false);
 type UrlImportTarget =
   | { kind: "cover" }
   | { kind: "sample" }
-  | { kind: "detail"; index: number; isNotes: boolean };
+  | { kind: "detail"; index: number; isNotes: boolean }
+  | { kind: "changelog"; index: number };
 
 const urlImportTarget = ref<UrlImportTarget | null>(null);
 const urlImportBusy = ref(false);
@@ -1164,6 +1242,7 @@ const urlImportTitle = computed(() => {
   if (!t) return "导入在线图片";
   if (t.kind === "cover") return "导入在线图片 · 主封面";
   if (t.kind === "sample") return "导入在线图片 · 样本预览图";
+  if (t.kind === "changelog") return "导入在线图片 · 日志配图";
   return t.isNotes ? "导入在线图片 · 随笔配图" : "导入在线图片 · 段落配图";
 });
 
@@ -1197,6 +1276,15 @@ async function submitUrlImport(url: string) {
       metaDraft.value.samples.push({ url: "", localPath });
       urlImportTarget.value = null;
       emit("toast", "已添加样本图（保存更改后生效）");
+    } else if (target.kind === "changelog") {
+      const localPath = await api.importGameMetaImageFromUrl(props.detail.id, url, "changelog");
+      const c = metaDraft.value.changelog[target.index];
+      if (c) {
+        c.images.push({ url: "", localPath });
+        c.open = true;
+      }
+      urlImportTarget.value = null;
+      emit("toast", "日志配图已导入（保存更改后生效）");
     } else {
       const sec = target.isNotes
         ? notesDraft.value[target.index]
@@ -1951,6 +2039,8 @@ async function saveMeta() {
       version: c.version.trim() || null,
       date: c.date.trim() || null,
       body: c.body,
+      markdown: c.markdown,
+      images: c.images.map((im) => ({ url: im.url, local_path: im.localPath })),
     })),
     cover_local: form.coverLocal,
     cover_url: form.coverUrl,
@@ -2959,6 +3049,15 @@ async function requestClose() {
                 <button class="sm primary" @click="addDetailBlock">＋ 添加段落</button>
               </template>
               <template v-else-if="detailSub === 'changelog'">
+                <button class="sm" @click="toggleAllChangelogs(true)">全部展开</button>
+                <button class="sm" @click="toggleAllChangelogs(false)">全部收起</button>
+                <button
+                  class="sm"
+                  title="按日期新到旧排序，未填写日期的条目沉底"
+                  @click="sortChangelogsByDateDesc"
+                >
+                  按日期倒序
+                </button>
                 <button class="sm primary" @click="addChangelogBlock">＋ 添加更新记录</button>
               </template>
               <template v-else>
@@ -3188,19 +3287,139 @@ async function requestClose() {
             </div>
           </div>
 
-          <!-- 更新日志 -->
-          <div v-else class="earc-clog-list">
-            <div v-for="(c, i) in metaDraft.changelog" :key="i" class="earc-clog-card">
-              <div class="earc-clog-head">
-                <input v-model="c.version" placeholder="版本或更新分类（如 Ver1.10 / 内容追加）" />
-                <input v-model="c.date" class="mono" placeholder="日期（如 2026-01-31）" />
-                <button class="sm danger" @click="metaDraft.changelog.splice(i, 1)">删除</button>
+          <!-- 更新日志：与「详情介绍 / 我的随笔」同款手风琴卡片 + 调序 + md + 配图 -->
+          <div v-else class="earc-acc-list">
+            <div
+              v-for="(c, i) in metaDraft.changelog"
+              :key="i"
+              class="earc-acc-card"
+              :class="{ 'is-open': c.open }"
+            >
+              <div class="earc-acc-head" @click="toggleSection(c)">
+                <span class="earc-acc-caret">{{ c.open ? "▾" : "▸" }}</span>
+                <span class="earc-acc-idx">#{{ i + 1 }}</span>
+                <span class="earc-acc-title" :class="{ 'is-empty': !c.version.trim() }">
+                  {{ c.version.trim() || "（未填版本/标题）" }}
+                </span>
+                <span v-if="c.date.trim()" class="earc-clog-date mono">{{ c.date.trim() }}</span>
+                <span class="earc-acc-preview">{{ preview(c.body) }}</span>
+                <span v-if="c.images.length > 0" class="earc-acc-img-badge">
+                  🖼 {{ c.images.length }}图
+                </span>
+                <div class="earc-acc-ops" @click.stop>
+                  <button class="xs" :disabled="i === 0" @click="moveChangelog(i, -1)">↑</button>
+                  <button
+                    class="xs"
+                    :disabled="i === metaDraft.changelog.length - 1"
+                    @click="moveChangelog(i, 1)"
+                  >
+                    ↓
+                  </button>
+                  <button class="xs danger" @click="removeChangelog(i)">删除</button>
+                  <span class="md-hint-wrap">
+                    <button
+                      type="button"
+                      class="md-toggle-pill"
+                      :class="{ on: c.markdown }"
+                      :title="
+                        c.markdown
+                          ? '当前日志启用 Markdown 渲染（点击关闭，原文符号不会丢失）'
+                          : '当前日志关闭 Markdown 渲染（点击开启）'
+                      "
+                      @click="toggleSectionMarkdown(c)"
+                    >
+                      md
+                    </button>
+                    <button
+                      type="button"
+                      class="md-hint-trigger"
+                      title="查看支持的 Markdown 语法"
+                      aria-label="Markdown 语法说明"
+                      @click.stop="mdHintOpen = true"
+                    >
+                      ?
+                    </button>
+                  </span>
+                </div>
               </div>
-              <textarea v-model="c.body" rows="2" placeholder="更新说明内容…" />
+
+              <div v-if="c.open" class="earc-acc-body" @focusout="onSectionFocusout($event, c)">
+                <div
+                  v-if="c.markdown && !c.editing"
+                  class="md-render-preview"
+                  title="点击进入编辑"
+                  @click.prevent="startEditSection($event, c)"
+                >
+                  <div v-if="c.version.trim()" class="earc-clog-preview-head">
+                    <span>{{ c.version.trim() }}</span>
+                    <span v-if="c.date.trim()" class="faint mono">{{ c.date.trim() }}</span>
+                  </div>
+                  <div
+                    v-if="c.body.trim()"
+                    class="md-render-body"
+                    v-html="renderNoteBody(c.body)"
+                  ></div>
+                  <div v-else class="md-render-empty">点击此处编辑更新说明…</div>
+                </div>
+
+                <template v-else>
+                  <div class="earc-clog-head">
+                    <input
+                      v-model="c.version"
+                      placeholder="版本号或公告标题（如 Ver1.10 / Major Update v2.4）"
+                    />
+                    <input
+                      v-model="c.date"
+                      class="mono"
+                      placeholder="日期（如 2026-01-31）"
+                    />
+                  </div>
+                  <div>
+                    <label class="earc-label">更新说明内容</label>
+                    <textarea v-model="c.body" rows="6" placeholder="输入更新说明内容…" />
+                  </div>
+                </template>
+
+                <div>
+                  <label class="earc-label">日志配图（随本条更新说明展示）</label>
+                  <div class="earc-img-strip">
+                    <div
+                      v-for="(im, j) in c.images"
+                      :key="j"
+                      class="earc-img-wrap"
+                      :title="im.localPath || im.url"
+                    >
+                      <img v-if="imgSrc(im)" :src="imgSrc(im)" alt="" />
+                      <div v-else class="earc-img-empty">无图</div>
+                      <button class="earc-img-del" title="移除配图" @click="removeChangelogImg(i, j)">
+                        ×
+                      </button>
+                    </div>
+                    <div class="img-strip-split">
+                      <button
+                        type="button"
+                        title="本地导入日志配图"
+                        :disabled="mediaBusy"
+                        @click="addChangelogImg(i)"
+                      >
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6"/><path d="m9.5 13.5 2.5-2.5 2.5 2.5"/></svg>
+                      </button>
+                      <button
+                        type="button"
+                        title="在线导入日志配图"
+                        :disabled="mediaBusy"
+                        @click="openUrlImport({ kind: 'changelog', index: i })"
+                      >
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div v-if="metaDraft.changelog.length === 0" class="earc-empty-guide">
-              还没有更新记录。点右上角「＋ 添加更新记录」开始录入。
+              还没有更新记录。点右上角「＋ 添加更新记录」开始录入，或先到「下载元数据」抓取。
             </div>
           </div>
         </template>

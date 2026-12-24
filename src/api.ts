@@ -11,6 +11,7 @@ import type {
   BlocklistRow,
   CacheConfig,
   CacheUsage,
+  ChangelogDisplayStyle,
   CollectionRow,
   DeleteCachePreview,
   DrawRecommendRequest,
@@ -152,6 +153,13 @@ export const api = {
   getMarkdownDefaultEnabled: () => invoke<boolean>("get_markdown_default_enabled"),
   setMarkdownDefaultEnabled: (enabled: boolean) =>
     invoke<boolean>("set_markdown_default_enabled", { enabled }),
+  getChangelogDisplayStyle: () =>
+    invoke<ChangelogDisplayStyle>("get_changelog_display_style"),
+  setChangelogDisplayStyle: (style: ChangelogDisplayStyle) =>
+    invoke<ChangelogDisplayStyle>("set_changelog_display_style", { style }),
+  getSteamChangelogTypes: () => invoke<number[]>("get_steam_changelog_types"),
+  setSteamChangelogTypes: (types: number[]) =>
+    invoke<number[]>("set_steam_changelog_types", { types }),
   getCloseToTray: () => invoke<boolean>("get_close_to_tray"),
   setCloseToTray: (enabled: boolean) =>
     invoke<boolean>("set_close_to_tray", { enabled }),
@@ -296,12 +304,19 @@ export const api = {
   searchMetadata: (source: string, keyword: string) =>
     invoke<MetadataSearchItem[]>("search_metadata", { source, keyword }),
   /** v0.4.0：多源抓取（source = 内置 steam 或插件数据源 id） */
-  fetchMetadata: (gameId: number, source: string, workno: string, forceOverwrite = false) =>
+  fetchMetadata: (
+    gameId: number,
+    source: string,
+    workno: string,
+    forceOverwrite = false,
+    steamChangelogTypes: number[] | null = null,
+  ) =>
     invoke<MetadataFetchOutcome>("fetch_metadata", {
       gameId,
       source,
       workno,
       forceOverwrite,
+      steamChangelogTypes,
     }),
   /** v0.4.0：打开弹窗时自动识别目录编号 / 清洗游戏名 */
   detectGameSearchHint: (gameId: number) =>

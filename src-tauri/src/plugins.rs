@@ -43,6 +43,9 @@ pub struct SubSourceDef {
     pub id: String,
     #[serde(default)]
     pub badge: String,
+    /// 可选覆盖所属数据源的更新日志展示样式（`"compact"` | `"article"`）
+    #[serde(default, alias = "changelog_style")]
+    pub changelog_style: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -56,6 +59,9 @@ pub struct ProviderEntry {
 pub struct ProviderDef {
     pub id: String,
     pub label: String,
+    /// 更新日志推荐展示样式：`"compact"`（默认） | `"article"`
+    #[serde(default, alias = "changelogStyle")]
+    pub changelog_style: Option<String>,
     #[serde(default)]
     pub sub_sources: Vec<SubSourceDef>,
     #[serde(default)]
@@ -63,6 +69,14 @@ pub struct ProviderDef {
     #[serde(default)]
     pub id_patterns: Vec<String>,
     pub entry: ProviderEntry,
+}
+
+fn normalize_changelog_style(raw: Option<&str>) -> Option<String> {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("compact") => Some("compact".to_string()),
+        Some("article") => Some("article".to_string()),
+        _ => None,
+    }
 }
 
 /// 存档探测插件能力声明（`capabilities.save_detectors`）
@@ -464,6 +478,7 @@ pub struct ProviderInfo {
     pub id: String,
     pub label: String,
     pub plugin_id: String,
+    pub changelog_style: String,
     pub sub_sources: Vec<SubSourceInfo>,
 }
 
@@ -472,6 +487,7 @@ pub struct ProviderInfo {
 pub struct SubSourceInfo {
     pub id: String,
     pub badge: String,
+    pub changelog_style: String,
 }
 
 /// 已启用插件提供的启动器（「编辑档案 → 插件配置」渲染用，协议 §2.1 / §5）。
@@ -545,6 +561,7 @@ pub struct ProviderDto {
     pub plugin_id: String,
     pub plugin_name: String,
     pub badge: Option<String>,
+    pub changelog_style: String,
     pub sub_sources: Vec<SubSourceInfo>,
     pub url_patterns: Vec<String>,
     pub id_patterns: Vec<String>,
@@ -785,18 +802,27 @@ fn plugin_info(
             .capabilities
             .providers
             .iter()
-            .map(|p| ProviderInfo {
-                id: p.id.clone(),
-                label: p.label.clone(),
-                plugin_id: plugin.id.clone(),
-                sub_sources: p
-                    .sub_sources
-                    .iter()
-                    .map(|s| SubSourceInfo {
-                        id: s.id.clone(),
-                        badge: s.badge.clone(),
-                    })
-                    .collect(),
+            .map(|p| {
+                let p_style = normalize_changelog_style(p.changelog_style.as_deref())
+                    .unwrap_or_else(|| "compact".to_string());
+                ProviderInfo {
+                    id: p.id.clone(),
+                    label: p.label.clone(),
+                    plugin_id: plugin.id.clone(),
+                    changelog_style: p_style.clone(),
+                    sub_sources: p
+                        .sub_sources
+                        .iter()
+                        .map(|s| SubSourceInfo {
+                            id: s.id.clone(),
+                            badge: s.badge.clone(),
+                            changelog_style: normalize_changelog_style(
+                                s.changelog_style.as_deref(),
+                            )
+                            .unwrap_or_else(|| p_style.clone()),
+                        })
+                        .collect(),
+                }
             })
             .collect(),
         launchers: plugin.manifest.capabilities.launchers.clone(),
@@ -924,6 +950,8 @@ pub fn active_providers() -> Vec<ProviderDto> {
     let mut out = Vec::new();
     for provider in &reg.providers {
         let plugin = reg.plugins.iter().find(|p| p.id == provider.plugin_id);
+        let p_style = normalize_changelog_style(provider.provider.changelog_style.as_deref())
+            .unwrap_or_else(|| "compact".to_string());
         out.push(ProviderDto {
             id: provider.provider.id.clone(),
             label: provider.provider.label.clone(),
@@ -936,6 +964,7 @@ pub fn active_providers() -> Vec<ProviderDto> {
                     c.badge.clone()
                 }
             }),
+            changelog_style: p_style.clone(),
             sub_sources: provider
                 .provider
                 .sub_sources
@@ -943,6 +972,8 @@ pub fn active_providers() -> Vec<ProviderDto> {
                 .map(|s| SubSourceInfo {
                     id: s.id.clone(),
                     badge: s.badge.clone(),
+                    changelog_style: normalize_changelog_style(s.changelog_style.as_deref())
+                        .unwrap_or_else(|| p_style.clone()),
                 })
                 .collect(),
             url_patterns: provider.provider.url_patterns.clone(),
@@ -2973,6 +3004,62 @@ else:
             assert_eq!(outcomes[0].engine.as_deref(), Some("Unity"));
             assert_eq!(outcomes[0].candidates.len(), 1);
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn provider_changelog_style_defaults_and_overrides() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = RestoreGlobal;
+
+        let dir = temp_dir("changelog_style");
+        let pdir = dir.join("style-plugin");
+        fs::create_dir_all(&pdir).unwrap();
+        fs::write(
+            pdir.join("plugin.json"),
+            r#"{
+              "schema_version": 1,
+              "id": "style-plugin",
+              "name": "Style Plugin",
+              "version": "1.0.0",
+              "capabilities": {
+                "providers": [
+                  {
+                    "id": "prov_default",
+                    "label": "Default Provider",
+                    "entry": { "script": "main.py", "args": [] }
+                  },
+                  {
+                    "id": "prov_article",
+                    "label": "Article Provider",
+                    "changelog_style": "article",
+                    "sub_sources": [
+                      { "id": "sub_inherit", "badge": "A" },
+                      { "id": "sub_compact", "badge": "C", "changelog_style": "compact" }
+                    ],
+                    "entry": { "script": "main.py", "args": [] }
+                  }
+                ]
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let db = Db::open(&dir.join("test.db")).unwrap();
+        let infos = scan_root(&db, &dir).unwrap();
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].providers[0].changelog_style, "compact");
+        assert_eq!(infos[0].providers[1].changelog_style, "article");
+        assert_eq!(infos[0].providers[1].sub_sources[0].changelog_style, "article");
+        assert_eq!(infos[0].providers[1].sub_sources[1].changelog_style, "compact");
+
+        let dtos = active_providers();
+        assert_eq!(dtos.len(), 2);
+        assert_eq!(dtos[0].changelog_style, "compact");
+        assert_eq!(dtos[1].changelog_style, "article");
+        assert_eq!(dtos[1].sub_sources[0].changelog_style, "article");
+        assert_eq!(dtos[1].sub_sources[1].changelog_style, "compact");
 
         let _ = fs::remove_dir_all(&dir);
     }

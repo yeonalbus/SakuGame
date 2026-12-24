@@ -748,10 +748,15 @@ export interface MetadataDetailSection {
   markdown?: boolean;
 }
 
+export type ChangelogDisplayStyle = "auto" | "compact" | "article";
+export type ProviderChangelogStyle = "compact" | "article";
+
 export interface MetadataChangelogItem {
   version: string | null;
   date: string | null;
   body: string;
+  markdown?: boolean;
+  images?: MetadataImageAsset[];
 }
 
 export interface MetadataVideoAsset {
@@ -837,8 +842,8 @@ export interface GameMetadataPatch {
   samples: MetadataImageAsset[];
 }
 
-/** 导入图片的用途：详情段落配图 / 主封面 / 样本图 */
-export type MetaImageKind = "detail" | "cover" | "sample";
+/** 导入图片的用途：详情段落配图 / 主封面 / 样本图 / 更新日志配图 */
+export type MetaImageKind = "detail" | "cover" | "sample" | "changelog";
 
 export interface MetadataConflictField {
   key: string;
@@ -886,12 +891,14 @@ export interface VideoAvailability {
 export interface PluginSubSource {
   id: string;
   badge: string;
+  changelogStyle?: ProviderChangelogStyle;
 }
 
 export interface PluginProviderInfo {
   id: string;
   label: string;
   pluginId: string;
+  changelogStyle?: ProviderChangelogStyle;
   subSources: PluginSubSource[];
 }
 
@@ -1030,6 +1037,7 @@ export interface ActiveProvider {
   pluginId: string;
   pluginName: string;
   badge: string | null;
+  changelogStyle?: ProviderChangelogStyle;
   subSources: PluginSubSource[];
   urlPatterns: string[];
   idPatterns: string[];

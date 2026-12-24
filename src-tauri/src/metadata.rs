@@ -905,11 +905,16 @@ fn rewrite_section_images<F: Fn(&str) -> String>(
     }
 }
 
-/// 改写元数据中所有本地媒体路径（封面 / 缩略图 / 样本 / 视频 / 详情配图）。
+/// 改写元数据中所有本地媒体路径（封面 / 缩略图 / 样本 / 视频 / 详情配图 / 更新日志配图）。
 pub fn rewrite_game_metadata_paths<F: Fn(&str) -> String>(meta: &mut GameMetadata, f: &F) {
     meta.cover_local = meta.cover_local.take().map(|p| f(&p));
     meta.thumb_local = meta.thumb_local.take().map(|p| f(&p));
     rewrite_section_images(&mut meta.details, f);
+    for ch in &mut meta.changelog {
+        for img in &mut ch.images {
+            img.local_path = img.local_path.take().map(|p| f(&p));
+        }
+    }
     for s in &mut meta.samples {
         s.local_path = s.local_path.take().map(|p| f(&p));
     }
@@ -1411,8 +1416,300 @@ fn normalize_section_body(input: &str) -> String {
     lines.join("\n")
 }
 
+const STEAM_CHANGELOG_MAX_ITEMS: usize = 15;
+const STEAM_CHANGELOG_MAX_IMAGES_PER_ITEM: usize = 6;
+
+fn format_unix_date(ts: i64) -> Option<String> {
+    if ts <= 0 {
+        return None;
+    }
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
+}
+
+fn replace_bbcode_tag_ci(input: &str, open: &str, close: &str, rep_open: &str, rep_close: &str) -> String {
+    let Ok(re_open) = Regex::new(&format!("(?i){}", regex::escape(open))) else {
+        return input.to_string();
+    };
+    let s = re_open.replace_all(input, rep_open).to_string();
+    if close.is_empty() {
+        return s;
+    }
+    let Ok(re_close) = Regex::new(&format!("(?i){}", regex::escape(close))) else {
+        return s;
+    };
+    re_close.replace_all(&s, rep_close).to_string()
+}
+
+/// 将 Steam 公告 BBCode 转为 `noteMarkdown.ts` 支持的 Markdown 子集，并提取 `[img]` 配图 URL（单条上限 6 张）。
+pub fn steam_bbcode_to_markdown(raw: &str) -> (String, Vec<MetadataImageAsset>) {
+    let mut text = raw
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace(
+            "{STEAM_CLAN_IMAGE}",
+            "https://clan.fastly.steamstatic.com/images",
+        )
+        .replace(
+            "{STEAM_CLAN_LOC_IMAGE}",
+            "https://clan.fastly.steamstatic.com/images",
+        );
+
+    // 1. 提取 [img]...[/img] 与 [img src="..."][/img]
+    let mut images: Vec<MetadataImageAsset> = Vec::new();
+    let mut seen_urls: HashSet<String> = HashSet::new();
+    let mut push_img = |raw_url: &str| {
+        if images.len() >= STEAM_CHANGELOG_MAX_IMAGES_PER_ITEM {
+            return;
+        }
+        let u = fix_protocol_url(raw_url.trim().trim_matches('"').trim_matches('\''));
+        if (u.starts_with("https://") || u.starts_with("http://")) && seen_urls.insert(u.clone()) {
+            images.push(MetadataImageAsset {
+                url: u,
+                local_path: None,
+            });
+        }
+    };
+
+    if let Ok(re_img) = Regex::new(r#"(?is)\[img\b[^\]]*\](.*?)\[/img\]"#) {
+        text = re_img
+            .replace_all(&text, |caps: &regex::Captures| {
+                let inner = caps.get(1).map(|m| m.as_str()).unwrap_or("").trim();
+                if !inner.is_empty() {
+                    push_img(inner);
+                }
+                ""
+            })
+            .to_string();
+    }
+    if let Ok(re_img_attr) = Regex::new(r#"(?is)\[img\s+src=["']?([^"'\s\]]+)["']?[^\]]*/?\]"#) {
+        text = re_img_attr
+            .replace_all(&text, |caps: &regex::Captures| {
+                if let Some(u) = caps.get(1) {
+                    push_img(u.as_str());
+                }
+                ""
+            })
+            .to_string();
+    }
+
+    // 2. 清理嵌入视频 / 动态卡片 / carousel 外框等噪音
+    for pat in [
+        r"(?is)\[previewyoutube=[^\]]*\].*?\[/previewyoutube\]",
+        r"(?is)\[dynamiclink[^\]]*\].*?\[/dynamiclink\]",
+        r"(?is)\[storeapplink[^\]]*\].*?\[/storeapplink\]",
+    ] {
+        if let Ok(re) = Regex::new(pat) {
+            text = re.replace_all(&text, "").to_string();
+        }
+    }
+    for tag in [
+        "[carousel]",
+        "[/carousel]",
+        "[noparse]",
+        "[/noparse]",
+        "[table]",
+        "[/table]",
+        "[tr]",
+        "[/tr]",
+        "[th]",
+        "[/th]",
+        "[td]",
+        "[/td]",
+    ] {
+        text = replace_bbcode_tag_ci(&text, tag, "", "\n", "");
+    }
+
+    // 3. 标题 / 样式标签
+    text = replace_bbcode_tag_ci(&text, "[h1]", "[/h1]", "\n# ", "\n");
+    text = replace_bbcode_tag_ci(&text, "[h2]", "[/h2]", "\n## ", "\n");
+    text = replace_bbcode_tag_ci(&text, "[h3]", "[/h3]", "\n### ", "\n");
+    text = replace_bbcode_tag_ci(&text, "[b]", "[/b]", "**", "**");
+    text = replace_bbcode_tag_ci(&text, "[i]", "[/i]", "*", "*");
+    text = replace_bbcode_tag_ci(&text, "[strike]", "[/strike]", "~~", "~~");
+    text = replace_bbcode_tag_ci(&text, "[s]", "[/s]", "~~", "~~");
+    text = replace_bbcode_tag_ci(&text, "[hr]", "[/hr]", "\n---\n", "");
+    if let Ok(re_hr) = Regex::new(r"(?i)\[hr\s*/?\]") {
+        text = re_hr.replace_all(&text, "\n---\n").to_string();
+    }
+
+    // 4. 代码块与引用
+    if let Ok(re_code) = Regex::new(r"(?is)\[code\](.*?)\[/code\]") {
+        text = re_code
+            .replace_all(&text, |caps: &regex::Captures| {
+                let inner = caps.get(1).map(|m| m.as_str()).unwrap_or("").trim();
+                if inner.contains('\n') {
+                    format!("\n```\n{inner}\n```\n")
+                } else {
+                    format!("`{inner}`")
+                }
+            })
+            .to_string();
+    }
+    if let Ok(re_quote) = Regex::new(r"(?is)\[quote(?:=[^\]]*)?\](.*?)\[/quote\]") {
+        text = re_quote
+            .replace_all(&text, |caps: &regex::Captures| {
+                let inner = caps.get(1).map(|m| m.as_str()).unwrap_or("").trim();
+                let quoted = inner
+                    .lines()
+                    .map(|l| format!("> {}", l.trim()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                format!("\n{quoted}\n")
+            })
+            .to_string();
+    }
+
+    // 5. 链接 [url=...]text[/url]
+    if let Ok(re_url) = Regex::new(r#"(?is)\[url=["']?([^"'\]]+)["']?\](.*?)\[/url\]"#) {
+        text = re_url
+            .replace_all(&text, |caps: &regex::Captures| {
+                let href = caps.get(1).map(|m| m.as_str()).unwrap_or("").trim();
+                let label = caps.get(2).map(|m| m.as_str()).unwrap_or("").trim();
+                if href.starts_with("http://") || href.starts_with("https://") {
+                    if label.is_empty() || label == href {
+                        href.to_string()
+                    } else {
+                        format!("[{label}]({href})")
+                    }
+                } else {
+                    label.to_string()
+                }
+            })
+            .to_string();
+    }
+
+    // 6. 列表
+    if let Ok(re_olist) = Regex::new(r"(?is)\[olist\](.*?)\[/olist\]") {
+        text = re_olist
+            .replace_all(&text, |caps: &regex::Captures| {
+                let inner = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                let mut idx = 0usize;
+                let mut out = String::from("\n");
+                for part in inner.split("[*]").skip(1) {
+                    let item = part.trim();
+                    if !item.is_empty() {
+                        idx += 1;
+                        out.push_str(&format!("{idx}. {item}\n"));
+                    }
+                }
+                out
+            })
+            .to_string();
+    }
+    text = replace_bbcode_tag_ci(&text, "[list]", "[/list]", "\n", "\n");
+    if let Ok(re_li) = Regex::new(r"(?i)\[\*\]\s*") {
+        text = re_li.replace_all(&text, "\n- ").to_string();
+    }
+
+    // 7. 剥离残留的常见 BBCode 包装（如 [u] / [color=...] / [spoiler] / [p]）
+    if let Ok(re_strip) = Regex::new(
+        r"(?i)\[/?(?:u|p|spoiler|expand|center|left|right|color(?:=[^\]]*)?|size(?:=[^\]]*)?)\]",
+    ) {
+        text = re_strip.replace_all(&text, "").to_string();
+    }
+
+    // 8. 整理空白行
+    let mut lines: Vec<String> = Vec::new();
+    let mut prev_blank = false;
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim_end();
+        if trimmed.trim().is_empty() {
+            if !prev_blank && !lines.is_empty() {
+                lines.push(String::new());
+            }
+            prev_blank = true;
+        } else {
+            lines.push(trimmed.to_string());
+            prev_blank = false;
+        }
+    }
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+
+    (lines.join("\n"), images)
+}
+
+/// 通过 Steam Partner Events 接口按 `event_type` 精确抓取更新日志（默认最多 15 条）。
+pub fn fetch_steam_changelog(
+    client: &Client,
+    appid: &str,
+    event_types: &[u32],
+) -> Vec<MetadataChangelogItem> {
+    if event_types.is_empty() {
+        return Vec::new();
+    }
+    let allowed: HashSet<u32> = event_types.iter().copied().collect();
+    let url = format!(
+        "https://store.steampowered.com/events/ajaxgetpartnereventspageable/?appid={appid}&count=50&offset=0"
+    );
+    let resp = match client.get(&url).header("Cookie", STEAM_MATURE_COOKIE).send() {
+        Ok(r) if r.status().is_success() => r,
+        _ => return Vec::new(),
+    };
+    let json: Value = match resp.json() {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    let Some(events) = json.get("events").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+
+    let mut collected: Vec<(i64, MetadataChangelogItem)> = Vec::new();
+    for ev in events {
+        let ev_type = ev.get("event_type").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        if !allowed.contains(&ev_type) {
+            continue;
+        }
+        let ann = ev.get("announcement_body");
+        let headline = ann
+            .and_then(|a| a.get("headline"))
+            .and_then(|v| v.as_str())
+            .or_else(|| ev.get("event_name").and_then(|v| v.as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let raw_body = ann
+            .and_then(|a| a.get("body"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let (body, images) = steam_bbcode_to_markdown(raw_body);
+        if body.is_empty() && images.is_empty() {
+            continue;
+        }
+        let ts = ann
+            .and_then(|a| a.get("posttime"))
+            .and_then(|v| v.as_i64())
+            .or_else(|| ev.get("rtime32_start_time").and_then(|v| v.as_i64()))
+            .unwrap_or(0);
+        collected.push((
+            ts,
+            MetadataChangelogItem {
+                version: headline,
+                date: format_unix_date(ts),
+                body,
+                markdown: true,
+                images,
+            },
+        ));
+    }
+
+    collected.sort_by(|a, b| b.0.cmp(&a.0));
+    collected
+        .into_iter()
+        .take(STEAM_CHANGELOG_MAX_ITEMS)
+        .map(|(_, item)| item)
+        .collect()
+}
+
 /// Steam 详情抓取（Phase 4 只做解析与映射，媒体本地化在 Phase 6 的抓取管线接入）。
-pub fn fetch_steam_detail(cfg: &NetworkConfig, game_id: i64, appid: &str) -> AppResult<GameMetadata> {
+pub fn fetch_steam_detail(
+    cfg: &NetworkConfig,
+    game_id: i64,
+    appid: &str,
+    changelog_types: &[u32],
+) -> AppResult<GameMetadata> {
     let client = build_client(cfg, 30)?;
     let data = fetch_steam_appdetails(&client, appid)?.ok_or_else(|| {
         AppError::InvalidInput("未找到该 Steam 应用或接口未返回数据".into())
@@ -1435,7 +1732,9 @@ pub fn fetch_steam_detail(cfg: &NetworkConfig, game_id: i64, appid: &str) -> App
         store.rating = Some(r);
     }
 
-    Ok(build_steam_metadata(game_id, appid, &data, &store))
+    let mut meta = build_steam_metadata(game_id, appid, &data, &store);
+    meta.changelog = fetch_steam_changelog(&client, appid, changelog_types);
+    Ok(meta)
 }
 
 /// appdetails JSON + 商店页解析结果 → 统一 GameMetadata（纯函数，便于离线单测）。
@@ -1736,7 +2035,16 @@ pub fn fetch_metadata(
     force_overwrite: bool,
     cancel: &AtomicBool,
 ) -> AppResult<(MetadataFetchOutcome, Option<PendingMetaSession>)> {
-    fetch_and_prepare(app, db, game_id, source, workno, force_overwrite, cancel)
+    fetch_and_prepare(
+        app,
+        db,
+        game_id,
+        source,
+        workno,
+        force_overwrite,
+        &[12, 13, 14],
+        cancel,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1850,6 +2158,9 @@ pub fn save_game_metadata(conn: &Connection, meta: &GameMetadata) -> AppResult<(
 
 /// 详情段落配图的本地子目录（相对 game_meta_dir）
 const DETAIL_IMAGE_DIR: &str = "detail_images";
+
+/// 更新日志配图的本地子目录（相对 game_meta_dir）
+const CHANGELOG_IMAGE_DIR: &str = "changelog_images";
 
 /// 样本图的本地子目录（相对 game_meta_dir）
 const SAMPLE_IMAGE_DIR: &str = "samples";
@@ -1975,6 +2286,20 @@ pub fn apply_manual_patch(
             version: trim_opt(&item.version),
             date: trim_opt(&item.date),
             body: item.body.clone(),
+            markdown: item.markdown,
+            images: item
+                .images
+                .iter()
+                .filter_map(|asset| {
+                    let url = asset.url.trim().to_string();
+                    let local_path = trim_opt(&asset.local_path);
+                    if url.is_empty() && local_path.is_none() {
+                        None
+                    } else {
+                        Some(MetadataImageAsset { url, local_path })
+                    }
+                })
+                .collect(),
         })
         .collect();
     meta.cover_local = trim_opt(&patch.cover_local);
@@ -2036,6 +2361,10 @@ pub fn import_meta_image(
         ),
         MetaImageKind::Detail => (
             meta_dir.join(DETAIL_IMAGE_DIR),
+            format!("{}.{ext}", uuid::Uuid::new_v4()),
+        ),
+        MetaImageKind::Changelog => (
+            meta_dir.join(CHANGELOG_IMAGE_DIR),
             format!("{}.{ext}", uuid::Uuid::new_v4()),
         ),
     };
@@ -2267,6 +2596,10 @@ pub fn import_meta_image_from_url(
             meta_dir.join(DETAIL_IMAGE_DIR),
             format!("{}.{ext}", uuid::Uuid::new_v4()),
         ),
+        MetaImageKind::Changelog => (
+            meta_dir.join(CHANGELOG_IMAGE_DIR),
+            format!("{}.{ext}", uuid::Uuid::new_v4()),
+        ),
     };
     write_downloaded_image(&dir.join(name), &bytes)
 }
@@ -2326,8 +2659,8 @@ pub(crate) fn normalize_media_path_key(p: &str) -> String {
 fn cleanup_unused_media_in_dir(meta_dir: &Path, keep: &HashSet<String>) -> usize {
     let keep_keys: HashSet<String> = keep.iter().map(|p| normalize_media_path_key(p)).collect();
     let mut removed = 0usize;
-    // v0.4.0：跨源覆盖时旧视频 / 视频缩略图也要清理，避免磁盘残留
-    for sub in [DETAIL_IMAGE_DIR, SAMPLE_IMAGE_DIR, "videos"] {
+    // v0.4.0：跨源覆盖时旧视频 / 视频缩略图 / 更新日志配图也要清理，避免磁盘残留
+    for sub in [DETAIL_IMAGE_DIR, SAMPLE_IMAGE_DIR, CHANGELOG_IMAGE_DIR, "videos"] {
         let dir = meta_dir.join(sub);
         if !dir.exists() {
             continue;
@@ -2490,12 +2823,12 @@ pub fn compare_metadata(
     };
     out.push(("details".into(), d_cmp));
 
-    // changelog
+    // changelog（按版本、日期、正文、md 开关及图片 URL 比对，忽略 local_path 差异）
     let ch_cmp = if new.changelog.is_empty() {
         FieldCompare::SkipSame
     } else if old.changelog.is_empty() {
         FieldCompare::AutoFill
-    } else if old.changelog == new.changelog {
+    } else if changelogs_same(&old.changelog, &new.changelog) {
         FieldCompare::SkipSame
     } else {
         FieldCompare::Conflict
@@ -2582,6 +2915,51 @@ fn details_same(a: &[MetadataDetailSection], b: &[MetadataDetailSection]) -> boo
     })
 }
 
+fn changelogs_same(a: &[MetadataChangelogItem], b: &[MetadataChangelogItem]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b.iter()).all(|(x, y)| {
+        x.version == y.version
+            && x.date == y.date
+            && x.body == y.body
+            && x.markdown == y.markdown
+            && x.images.iter().map(|i| &i.url).collect::<Vec<_>>()
+                == y.images.iter().map(|i| &i.url).collect::<Vec<_>>()
+            && x.images.iter().all(|i| file_intact(&i.local_path))
+    })
+}
+
+/// 跨仓库归并时去重合并更新日志（以 `(version.trim(), date.trim(), body.trim())` 为键），
+/// 返回新加入条目在 `target` 中的索引（新条目置前），便于调用方迁移配图。
+pub fn merge_changelog_dedup(
+    target: &mut Vec<MetadataChangelogItem>,
+    incoming: &[MetadataChangelogItem],
+) -> Vec<usize> {
+    let norm_key = |item: &MetadataChangelogItem| -> (String, String, String) {
+        (
+            item.version.as_deref().unwrap_or("").trim().to_string(),
+            item.date.as_deref().unwrap_or("").trim().to_string(),
+            item.body.trim().to_string(),
+        )
+    };
+    let mut seen: HashSet<(String, String, String)> = target.iter().map(norm_key).collect();
+    let mut to_prepend = Vec::new();
+    for item in incoming {
+        let key = norm_key(item);
+        if seen.insert(key) {
+            to_prepend.push(item.clone());
+        }
+    }
+    if to_prepend.is_empty() {
+        return Vec::new();
+    }
+    let added_len = to_prepend.len();
+    to_prepend.append(target);
+    *target = to_prepend;
+    (0..added_len).collect()
+}
+
 // ---------------------------------------------------------------------------
 // 媒体下载（先入 .staging/<session_id>/，支持取消）
 // ---------------------------------------------------------------------------
@@ -2648,6 +3026,7 @@ pub fn fetch_and_prepare(
     source: &str,
     workno: &str,
     force_overwrite: bool,
+    steam_changelog_types: &[u32],
     cancel: &AtomicBool,
 ) -> AppResult<(MetadataFetchOutcome, Option<PendingMetaSession>)> {
     cancel.store(false, Ordering::SeqCst);
@@ -2690,7 +3069,9 @@ pub fn fetch_and_prepare(
             plugin_force_video = force;
             meta
         }
-        None if source == "steam" => fetch_steam_detail(&cfg, game_id, workno)?,
+        None if source == "steam" => {
+            fetch_steam_detail(&cfg, game_id, workno, steam_changelog_types)?
+        }
         None => {
             return Err(AppError::InvalidInput(format!(
                 "数据源「{source}」不可用：内置数据源仅 Steam，其他数据源需在设置中启用对应的扩展插件"
@@ -2735,6 +3116,7 @@ pub fn fetch_and_prepare(
     let need_thumb = need("thumb");
     let need_samples = need("samples");
     let need_details = need("details");
+    let need_changelog = need("changelog");
     let need_video_thumbs = need("videos");
     // 插件 fetch 可要求强制下载视频（如带 token 的直链，防过期），无视「下载视频」开关
     let force_videos = plugin_force_video;
@@ -2755,6 +3137,13 @@ pub fn fetch_and_prepare(
             .details
             .iter()
             .map(|s| s.images.len())
+            .sum::<usize>();
+    }
+    if need_changelog {
+        total_downloads += new_meta
+            .changelog
+            .iter()
+            .map(|c| c.images.len())
             .sum::<usize>();
     }
     if need_video_thumbs {
@@ -2888,6 +3277,36 @@ pub fn fetch_and_prepare(
         }
     }
 
+    // 下载更新日志配图（全量本地化，单张失败不阻断整体）
+    if need_changelog {
+        let mut ch_idx = 0usize;
+        for ch in &mut new_meta.changelog {
+            for im in &mut ch.images {
+                done += 1;
+                ch_idx += 1;
+                emit_progress(
+                    app,
+                    game_id,
+                    &format!("正在下载图片 {done} / {total_downloads}"),
+                    done,
+                    total_downloads.max(1),
+                );
+                let ext = ext_from_url(&im.url, "jpg");
+                let dest = staging_dir
+                    .join(CHANGELOG_IMAGE_DIR)
+                    .join(format!("chg_{ch_idx}.{ext}"));
+                match download_to_file(&client, &im.url, &dest, cancel) {
+                    Ok(true) => im.local_path = Some(dest.to_string_lossy().to_string()),
+                    Ok(false) => {
+                        abort_cleanup(&staging_dir);
+                        return Ok((cancelled_outcome(), None));
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+
     // 视频封面缩略图（几十 KB 小图）：不受「下载视频到本地」开关控制，
     // 离线 / 未下视频本体时也能秒出封面；单张失败不阻断整体。
     if need_video_thumbs {
@@ -2949,7 +3368,7 @@ pub fn fetch_and_prepare(
     // ── 跨主源整条覆盖：跳过 compare，直接把新元数据写入并清理旧磁盘缓存 ──
     if overwrite {
         let mut final_meta = new_meta.clone();
-        for key in ["cover", "thumb", "samples", "details", "videos"] {
+        for key in ["cover", "thumb", "samples", "details", "changelog", "videos"] {
             apply_field_from_new(&mut final_meta, &new_meta, key, &meta_dir)?;
         }
         write_meta_anchor(&meta_dir, &game_uuid, final_meta.workno.as_deref())?;
@@ -3087,6 +3506,13 @@ fn collect_local_paths(meta: &GameMetadata) -> HashSet<String> {
             }
         }
     }
+    for ch in &meta.changelog {
+        for im in &ch.images {
+            if let Some(p) = &im.local_path {
+                keep.insert(p.clone());
+            }
+        }
+    }
     for v in &meta.videos {
         if let Some(p) = &v.local_path {
             keep.insert(p.clone());
@@ -3137,7 +3563,35 @@ fn apply_field_from_new(
         "rating" => target.rating = new_meta.rating,
         "tags" => target.tags = new_meta.tags.clone(),
         "creators" => target.creators = new_meta.creators.clone(),
-        "changelog" => target.changelog = new_meta.changelog.clone(),
+        "changelog" => {
+            let mut items = Vec::new();
+            let mut idx = 0usize;
+            for ch in &new_meta.changelog {
+                let mut imgs = Vec::new();
+                for im in &ch.images {
+                    idx += 1;
+                    let ext = ext_from_url(&im.url, "jpg");
+                    let local = move_file_into_meta(
+                        &im.local_path,
+                        meta_dir
+                            .join(CHANGELOG_IMAGE_DIR)
+                            .join(format!("chg_{idx}.{ext}")),
+                    )?;
+                    imgs.push(MetadataImageAsset {
+                        url: im.url.clone(),
+                        local_path: local,
+                    });
+                }
+                items.push(MetadataChangelogItem {
+                    version: ch.version.clone(),
+                    date: ch.date.clone(),
+                    body: ch.body.clone(),
+                    markdown: ch.markdown,
+                    images: imgs,
+                });
+            }
+            target.changelog = items;
+        }
         "cover" => {
             target.cover_url = new_meta.cover_url.clone();
             if let Some(src) = &new_meta.cover_local {
@@ -4025,6 +4479,8 @@ mod tests {
                 version: Some("Ver1.1".into()),
                 date: Some("2026-01-31".into()),
                 body: "追加".into(),
+                markdown: false,
+                images: Vec::new(),
             }],
             ..Default::default()
         };
@@ -4984,5 +5440,75 @@ $J( function() {
         );
         assert_eq!(parsed[0].images[0].url, expected_new.to_string_lossy());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn steam_bbcode_converts_markdown_and_caps_images() {
+        let raw = r#"
+[h1]Major Update v2.0[/h1]
+[h2]Highlights[/h2]
+[b]Bold[/b] and [i]Italic[/i] and [url=https://example.com]Patch Link[/url]
+[list]
+[*] First item
+[*] Second item
+[/list]
+[previewyoutube=abc123;full][/previewyoutube]
+[img]{STEAM_CLAN_IMAGE}/111/a.png[/img]
+[img]{STEAM_CLAN_IMAGE}/111/b.png[/img]
+[img]{STEAM_CLAN_IMAGE}/111/c.png[/img]
+[img]{STEAM_CLAN_IMAGE}/111/d.png[/img]
+[img]{STEAM_CLAN_IMAGE}/111/e.png[/img]
+[img]{STEAM_CLAN_IMAGE}/111/f.png[/img]
+[img]{STEAM_CLAN_IMAGE}/111/g.png[/img]
+"#;
+        let (md, images) = steam_bbcode_to_markdown(raw);
+        assert!(md.contains("# Major Update v2.0"));
+        assert!(md.contains("## Highlights"));
+        assert!(md.contains("**Bold**"));
+        assert!(md.contains("*Italic*"));
+        assert!(md.contains("[Patch Link](https://example.com)"));
+        assert!(md.contains("- First item"));
+        assert!(!md.contains("previewyoutube"));
+        assert!(!md.contains("[img]"));
+        assert_eq!(images.len(), 6);
+        assert_eq!(
+            images[0].url,
+            "https://clan.fastly.steamstatic.com/images/111/a.png"
+        );
+    }
+
+    #[test]
+    fn merge_changelog_dedup_keeps_unique_entries() {
+        let mut target = vec![MetadataChangelogItem {
+            version: Some("1.1.0".into()),
+            date: Some("2026-01-01".into()),
+            body: "Old note".into(),
+            markdown: false,
+            images: Vec::new(),
+        }];
+        let incoming = vec![
+            MetadataChangelogItem {
+                version: Some("1.2.0".into()),
+                date: Some("2026-02-01".into()),
+                body: "New note".into(),
+                markdown: true,
+                images: vec![MetadataImageAsset {
+                    url: "https://example.com/1.png".into(),
+                    local_path: Some("C:/src/1.png".into()),
+                }],
+            },
+            MetadataChangelogItem {
+                version: Some(" 1.1.0 ".into()),
+                date: Some("2026-01-01".into()),
+                body: " Old note ".into(),
+                markdown: true,
+                images: Vec::new(),
+            },
+        ];
+        let added = merge_changelog_dedup(&mut target, &incoming);
+        assert_eq!(added, vec![0]);
+        assert_eq!(target.len(), 2);
+        assert_eq!(target[0].version.as_deref(), Some("1.2.0"));
+        assert_eq!(target[1].version.as_deref(), Some("1.1.0"));
     }
 }

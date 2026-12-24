@@ -41,6 +41,7 @@ export const MARKDOWN_SUBSET_HINTS: MarkdownSubsetHints = {
     { syntax: "\\* \\~ \\\\", usage: "符号转义：原样显示被占用的符号" },
   ],
   block: [
+    { syntax: "# / ## / ### 标题", usage: "一级 / 二级 / 三级标题（独占一行，按字号区分层级）" },
     { syntax: "```", usage: "代码块：配置文件片段、多行控制台指令" },
     { syntax: "- 条目", usage: "无序列表" },
     { syntax: "1. 步骤", usage: "有序列表" },
@@ -54,8 +55,7 @@ export const MARKDOWN_SUBSET_HINTS: MarkdownSubsetHints = {
     "关闭 md 开关只切换渲染方式，不会改写或剥离已写的符号。",
   ],
   unsupported: [
-    "# 标题：段落已有独立的「小标题」输入框，正文里不再支持",
-    "![]() 图片：配图统一走段落插图与灯箱",
+    "![]() 图片：配图统一走段落/日志插图与灯箱",
     "| a | b | 表格：手敲表格容易撑乱布局",
     "原始 HTML（如 <b>、<div>）：一律按普通文本转义显示",
     "数学公式 / 脚注 / 流程图等重度扩展",
@@ -233,6 +233,16 @@ export function renderNoteBody(raw: string): string {
     if (/^-{3,}$/.test(trimmed)) {
       flushParagraph();
       html.push('<hr class="md-render-hr">');
+      index += 1;
+      continue;
+    }
+
+    // 块级标题：# / ## / ###（仅支持 1~3 级，不加左侧竖条以区分段落小标题）
+    const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    if (headingMatch) {
+      flushParagraph();
+      const level = headingMatch[1]?.length ?? 1;
+      html.push(`<h${level} class="md-render-h${level}">${renderInline(headingMatch[2] ?? "")}</h${level}>`);
       index += 1;
       continue;
     }

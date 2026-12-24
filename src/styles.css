@@ -3633,6 +3633,153 @@ button.gdet-tag-pill:hover {
   white-space: pre-line;
 }
 
+.gdet-clog-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.gdet-clog-toolbar-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gdet-clog-article-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.gdet-clog-article-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gdet-clog-article-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.gdet-clog-img-pill {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+}
+
+.gdet-clog-fold-btn {
+  flex-shrink: 0;
+}
+
+.gdet-clog-preview {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--text-dim);
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.gdet-clog-article-body {
+  margin-top: 10px;
+}
+
+.gdet-clog-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.gdet-clog-img-wrap {
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  cursor: zoom-in;
+}
+
+.gdet-clog-img-wrap img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  transition: opacity 0.15s;
+}
+
+.gdet-clog-img-wrap img:hover {
+  opacity: 0.92;
+}
+
+.earc-clog-date {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.earc-clog-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.settings-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+
+.settings-seg-btn {
+  padding: 4px 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+
+.settings-seg-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.settings-seg-btn.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.settings-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .gdet-zoom-box {
   width: min(1080px, 94vw);
   background: var(--bg-elev);
@@ -9124,6 +9271,38 @@ button.gdet-tag-pill:hover {
   border-left: 3px solid var(--accent);
   padding-left: 10px;
   margin: 0 0 8px;
+}
+
+.md-render-body .md-render-h1 {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+  margin: 0 0 10px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border);
+  line-height: 1.4;
+}
+
+.md-render-body .md-render-h2 {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+  margin: 14px 0 7px;
+  line-height: 1.4;
+}
+
+.md-render-body .md-render-h3 {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #dce4f5;
+  margin: 10px 0 5px;
+  line-height: 1.45;
+}
+
+.md-render-body .md-render-h1:first-child,
+.md-render-body .md-render-h2:first-child,
+.md-render-body .md-render-h3:first-child {
+  margin-top: 0;
 }
 
 /* 空行分段：每个段落独立，间距由这里控制（依赖引擎输出的 <p class="md-render-para">） */
