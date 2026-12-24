@@ -3,64 +3,13 @@
  *
  * 语法口径来源：`YeonPlans/版本规划/0.6.0/支持子集表.md.md`（唯一口径）。
  * - 行内：符号转义、行内代码、粗体、斜体、删除线、链接（仅放行 http/https）
- * - 块级：围栏代码块、分隔线、引用、标注块（NOTE / TIP / WARNING）、无序列表、有序列表、任务清单
- * - 隐形规则：单回车即换行；不解析 `#` 标题、`![]()` 图片、表格与任何原始 HTML
+ * - 块级：标题（`#` / `##` / `###`）、围栏代码块、分隔线、引用、标注块（NOTE / TIP / WARNING）、无序列表、有序列表、任务清单
+ * - 隐形规则：单回车即换行；不解析 `![]()` 图片、表格与任何原始 HTML
  *
  * 安全模型：所有用户文本先做 HTML 实体转义，再基于「占位 token + 末尾还原」拼装标签；
  * 行内代码 / 链接 / 转义符号在转义前占位，因此它们内部的符号不会被二次解析，
  * 用户输入的 `<`、`>`、`"` 永远不会变成可执行标签（防 XSS 与样式污染）。
  */
-
-/** 子集条目（设置页「常规」Tab 速查表与编辑弹窗 `?` 浮层共用） */
-export interface MarkdownSubsetItem {
-  /** 写法（原样展示，不参与渲染） */
-  syntax: string;
-  /** 用途说明 */
-  usage: string;
-}
-
-export interface MarkdownSubsetHints {
-  /** 行内语法 */
-  inline: MarkdownSubsetItem[];
-  /** 块级语法 */
-  block: MarkdownSubsetItem[];
-  /** 隐形体验规则 */
-  rules: string[];
-  /** 明确不支持（按纯文本显示） */
-  unsupported: string[];
-}
-
-export const MARKDOWN_SUBSET_HINTS: MarkdownSubsetHints = {
-  inline: [
-    { syntax: "**重点**", usage: "加粗：剧透警告、关键道具、核心结论" },
-    { syntax: "*补充说明*", usage: "斜体：角色台词、内心 OS、次要备注" },
-    { syntax: "~~划掉~~", usage: "删除线：吐槽、反悔、推翻旧判断" },
-    { syntax: "`Ctrl+F2`", usage: "行内代码：快捷键、存档文件名、作弊码" },
-    { syntax: "[攻略](https://…)", usage: "链接：Wiki / 攻略站 / Mod 页（系统浏览器打开）" },
-    { syntax: "https://…", usage: "裸网址自动成链（仅 http / https）" },
-    { syntax: "\\* \\~ \\\\", usage: "符号转义：原样显示被占用的符号" },
-  ],
-  block: [
-    { syntax: "# / ## / ### 标题", usage: "一级 / 二级 / 三级标题（独占一行，按字号区分层级）" },
-    { syntax: "```", usage: "代码块：配置文件片段、多行控制台指令" },
-    { syntax: "- 条目", usage: "无序列表" },
-    { syntax: "1. 步骤", usage: "有序列表" },
-    { syntax: "- [ ] / - [x]", usage: "任务清单（只读展示）" },
-    { syntax: "> 台词或摘录", usage: "引用：左侧竖线灰块" },
-    { syntax: "> [!NOTE] / [!TIP] / [!WARNING]", usage: "标注块：蓝 / 绿 / 黄三色提示框" },
-    { syntax: "---", usage: "分隔线（独占一行）" },
-  ],
-  rules: [
-    "单回车即换行：敲一次回车就换行，不用在行尾打两个空格。",
-    "关闭 md 开关只切换渲染方式，不会改写或剥离已写的符号。",
-  ],
-  unsupported: [
-    "![]() 图片：配图统一走段落/日志插图与灯箱",
-    "| a | b | 表格：手敲表格容易撑乱布局",
-    "原始 HTML（如 <b>、<div>）：一律按普通文本转义显示",
-    "数学公式 / 脚注 / 流程图等重度扩展",
-  ],
-};
 
 // ---------------------------------------------------------------------------
 // 内部实现

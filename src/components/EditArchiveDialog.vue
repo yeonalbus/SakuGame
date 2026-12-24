@@ -3729,7 +3729,7 @@ async function requestClose() {
           <div class="md-modal-header">
             <div class="md-modal-title-group">
               <span class="md-modal-title">支持的 Markdown 格式子集</span>
-              <span class="md-modal-tip">点击左侧语法胶囊可一键复制 · 段落小标题仅支持行内语法</span>
+              <span class="md-modal-tip">点击左侧语法胶囊可一键复制 · 小标题仅支持行内语法</span>
             </div>
             <button
               type="button"

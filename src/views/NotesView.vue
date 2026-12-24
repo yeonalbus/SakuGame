@@ -589,7 +589,7 @@ onUnmounted(() => {
                 <button
                   type="button"
                   class="note-help-q"
-                  title="查看支持的 Markdown 语法子集"
+                  title="查看支持的 Markdown 格式子集"
                   @click="subsetHelpOpen = true"
                 >
                   ?
@@ -756,27 +756,38 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- 弹窗 3：Markdown 语法子集速查（复用 MarkdownSubsetCard） -->
-    <div v-if="subsetHelpOpen" class="note-modal-mask" @click.self="subsetHelpOpen = false">
-      <div class="note-modal-dialog lg" role="dialog" aria-modal="true">
-        <div class="note-modal-head">
-          <div class="note-modal-head-left">
-            <h2>支持的 Markdown 语法子集</h2>
+    <!-- 弹窗 3：Markdown 格式子集速查（与编辑页共用容器样式与 MarkdownSubsetCard） -->
+    <Teleport to="body">
+      <div
+        v-if="subsetHelpOpen"
+        class="md-modal-backdrop"
+        role="dialog"
+        aria-modal="true"
+        aria-label="支持的 Markdown 格式子集"
+        @click.self="subsetHelpOpen = false"
+      >
+        <div class="md-modal-card">
+          <div class="md-modal-header">
+            <div class="md-modal-title-group">
+              <span class="md-modal-title">支持的 Markdown 格式子集</span>
+              <span class="md-modal-tip">点击左侧语法胶囊可一键复制 · 小标题仅支持行内语法</span>
+            </div>
+            <button
+              type="button"
+              class="md-modal-close"
+              title="关闭（Esc）"
+              aria-label="关闭"
+              @click="subsetHelpOpen = false"
+            >
+              ×
+            </button>
           </div>
-          <button type="button" class="note-icon-btn" title="关闭" @click="subsetHelpOpen = false">
-            ✕
-          </button>
-        </div>
-        <div class="note-modal-body">
-          <MarkdownSubsetCard />
-        </div>
-        <div class="note-modal-foot">
-          <div class="note-modal-foot-right">
-            <button type="button" class="primary" @click="subsetHelpOpen = false">知道了</button>
+          <div class="md-modal-scroll">
+            <MarkdownSubsetCard />
           </div>
         </div>
       </div>
-    </div>
+    </Teleport>
 
     <!-- 弹窗 4：图片灯箱 -->
     <div v-if="lightboxSrc" class="note-lightbox-mask" @click.self="lightboxSrc = null">
@@ -1178,9 +1189,6 @@ onUnmounted(() => {
 }
 .note-modal-dialog.md {
   max-width: 620px;
-}
-.note-modal-dialog.lg {
-  max-width: 760px;
 }
 
 .note-modal-head {

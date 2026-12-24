@@ -9541,7 +9541,7 @@ button.gdet-tag-pill:hover {
   background: rgba(91, 140, 255, 0.16);
 }
 
-/* ---- Markdown 格式子集双栏速查卡 & 点击居中弹层（设置「常规」Tab 与随笔共用） ---- */
+/* ---- Markdown 格式子集双栏速查卡 & 点击居中弹层（编辑档案与全局便签共用） ---- */
 
 .md-modal-backdrop {
   position: fixed;
@@ -9626,50 +9626,6 @@ button.gdet-tag-pill:hover {
 
 .md-modal-scroll {
   overflow-y: auto;
-}
-
-.general-md-card {
-  margin-top: 16px;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: hidden;
-}
-
-.general-md-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 13px 16px;
-  border-bottom: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.015);
-}
-
-.general-md-title {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.general-md-scope-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  color: var(--text-dim);
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-.general-md-scope-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
 }
 
 .general-md-grid {

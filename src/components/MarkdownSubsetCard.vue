@@ -2,7 +2,7 @@
 import { onBeforeUnmount, reactive } from "vue";
 
 /**
- * v0.6.0 v3：Markdown 支持子集双栏速查卡（设置「常规」Tab 与随笔 `?` 居中弹层共用）。
+ * Markdown 支持子集双栏速查卡（编辑档案弹窗的随笔 / 更新日志与全局便签页 `?` 居中弹层共用）。
  *
  * 语法胶囊与底部 3 个标注块均支持点击一键复制，复制后原地提示并自动恢复。
  * 样式统一写在全局 `src/styles.css`。
@@ -175,9 +175,26 @@ onBeforeUnmount(() => {
       <div class="md-group-panel">
         <div class="md-group-head">
           <span class="md-group-name">块级语法（正文可用）</span>
-          <span class="md-group-count">7 项</span>
+          <span class="md-group-count">8 项</span>
         </div>
         <div class="md-syntax-rows">
+          <div class="md-syntax-row">
+            <button
+              type="button"
+              class="md-copy-pill"
+              :class="{ copied: copiedKeys['heading'] }"
+              title="点击复制"
+              @click="copySyntax('heading', '# ')"
+            >
+              {{ copiedKeys["heading"] ? "✓ 已复制" : "# / ## / ###" }}
+            </button>
+            <div class="md-desc-col">
+              <span class="md-sample"><strong>标题</strong></span>
+              <span class="md-sample-sep">·</span>
+              <span class="md-usage">一至三级标题（独占一行）</span>
+            </div>
+          </div>
+
           <div class="md-syntax-row">
             <button
               type="button"
@@ -330,8 +347,7 @@ onBeforeUnmount(() => {
       <div class="md-footer-col">
         <div class="md-footer-title">明确不支持（按纯文本原样显示）</div>
         <div class="md-unsupported-chips">
-          <span class="md-ban-chip"><code># 标题</code> 用小标题替代</span>
-          <span class="md-ban-chip"><code>![]()</code> 走段落配图与灯箱</span>
+          <span class="md-ban-chip"><code>![]()</code> 走配图与灯箱</span>
           <span class="md-ban-chip"><code>| 表格 |</code> 避免撑乱布局</span>
           <span class="md-ban-chip"><code>&lt;html&gt;</code> 禁用防污染</span>
           <span class="md-ban-chip">公式 / 脚注 / 流程图</span>
