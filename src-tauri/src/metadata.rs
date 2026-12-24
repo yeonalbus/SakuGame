@@ -1471,22 +1471,24 @@ pub fn steam_bbcode_to_markdown(raw: &str) -> (String, Vec<MetadataImageAsset>) 
         }
     };
 
+    if let Ok(re_img_attr) =
+        Regex::new(r#"(?is)\[img\b[^\]]*\bsrc=["']?([^"'\s\]]+)["']?[^\]]*\](?:\[/img\])?"#)
+    {
+        text = re_img_attr
+            .replace_all(&text, |caps: &regex::Captures| {
+                if let Some(u) = caps.get(1) {
+                    push_img(u.as_str());
+                }
+                ""
+            })
+            .to_string();
+    }
     if let Ok(re_img) = Regex::new(r#"(?is)\[img\b[^\]]*\](.*?)\[/img\]"#) {
         text = re_img
             .replace_all(&text, |caps: &regex::Captures| {
                 let inner = caps.get(1).map(|m| m.as_str()).unwrap_or("").trim();
                 if !inner.is_empty() {
                     push_img(inner);
-                }
-                ""
-            })
-            .to_string();
-    }
-    if let Ok(re_img_attr) = Regex::new(r#"(?is)\[img\s+src=["']?([^"'\s\]]+)["']?[^\]]*/?\]"#) {
-        text = re_img_attr
-            .replace_all(&text, |caps: &regex::Captures| {
-                if let Some(u) = caps.get(1) {
-                    push_img(u.as_str());
                 }
                 ""
             })
@@ -1602,19 +1604,25 @@ pub fn steam_bbcode_to_markdown(raw: &str) -> (String, Vec<MetadataImageAsset>) 
         text = re_li.replace_all(&text, "\n- ").to_string();
     }
 
-    // 7. 剥离残留的常见 BBCode 包装（如 [u] / [color=...] / [spoiler] / [p]）
+    // 7. 段落与常见 BBCode 包装（[p ...][/p] 转为换行避免粘连；剥离 [u] / [color=...] 等外壳）
+    if let Ok(re_p) = Regex::new(r"(?i)\[/?p(?:\s+[^\]]*)?\]") {
+        text = re_p.replace_all(&text, "\n").to_string();
+    }
     if let Ok(re_strip) = Regex::new(
-        r"(?i)\[/?(?:u|p|spoiler|expand|center|left|right|color(?:=[^\]]*)?|size(?:=[^\]]*)?)\]",
+        r"(?i)\[/?(?:u|spoiler|expand|center|left|right|color(?:=[^\]]*)?|size(?:=[^\]]*)?)\]",
     ) {
         text = re_strip.replace_all(&text, "").to_string();
     }
 
-    // 8. 整理空白行
+    // 8. 整理空白行（含 Steam 常见的盲文/韩文填充空白字符 \u{3164} / \u{2800}）
     let mut lines: Vec<String> = Vec::new();
     let mut prev_blank = false;
     for raw_line in text.lines() {
         let trimmed = raw_line.trim_end();
-        if trimmed.trim().is_empty() {
+        let is_blank = trimmed
+            .chars()
+            .all(|c| c.is_whitespace() || c == '\u{3164}' || c == '\u{2800}');
+        if is_blank {
             if !prev_blank && !lines.is_empty() {
                 lines.push(String::new());
             }
@@ -1642,9 +1650,15 @@ pub fn fetch_steam_changelog(
     }
     let allowed: HashSet<u32> = event_types.iter().copied().collect();
     let url = format!(
-        "https://store.steampowered.com/events/ajaxgetpartnereventspageable/?appid={appid}&count=50&offset=0"
+        "https://store.steampowered.com/events/ajaxgetpartnereventspageable/?appid={appid}&count=50&offset=0&l=schinese"
     );
-    let resp = match client.get(&url).header("Cookie", STEAM_MATURE_COOKIE).send() {
+    let cookie = format!("{STEAM_MATURE_COOKIE}; Steam_Language=schinese");
+    let resp = match client
+        .get(&url)
+        .header("Cookie", cookie)
+        .header("Accept-Language", "zh-CN,zh;q=0.9")
+        .send()
+    {
         Ok(r) if r.status().is_success() => r,
         _ => return Vec::new(),
     };
@@ -5475,6 +5489,22 @@ $J( function() {
             images[0].url,
             "https://clan.fastly.steamstatic.com/images/111/a.png"
         );
+    }
+
+    #[test]
+    fn steam_bbcode_extracts_img_src_attr_and_strips_p_tags() {
+        let raw = r#"[p][img src="{STEAM_CLAN_IMAGE}/45974186/03a2d780243b5d4940f8cd0ff8bcdf0be772ab9b.png"][/img][/p][p]ㅤ[/p][p align="start"]各位阴阳师，大家好！[/p][p]第二段[/p]"#;
+        let (md, images) = steam_bbcode_to_markdown(raw);
+        assert_eq!(images.len(), 1);
+        assert_eq!(
+            images[0].url,
+            "https://clan.fastly.steamstatic.com/images/45974186/03a2d780243b5d4940f8cd0ff8bcdf0be772ab9b.png"
+        );
+        assert!(!md.contains("[p"));
+        assert!(!md.contains("[/p]"));
+        assert!(!md.contains("[img"));
+        assert!(!md.contains("[/img]"));
+        assert_eq!(md, "各位阴阳师，大家好！\n\n第二段");
     }
 
     #[test]
