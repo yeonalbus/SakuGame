@@ -1523,9 +1523,27 @@ pub fn steam_bbcode_to_markdown(raw: &str) -> (String, Vec<MetadataImageAsset>) 
     }
 
     // 3. 标题 / 样式标签
-    text = replace_bbcode_tag_ci(&text, "[h1]", "[/h1]", "\n# ", "\n");
-    text = replace_bbcode_tag_ci(&text, "[h2]", "[/h2]", "\n## ", "\n");
-    text = replace_bbcode_tag_ci(&text, "[h3]", "[/h3]", "\n### ", "\n");
+    if let Ok(re_h) = Regex::new(r"(?is)\[h([123])\](.*?)\[/h[123]\]") {
+        text = re_h
+            .replace_all(&text, |caps: &regex::Captures| {
+                let level: usize = caps
+                    .get(1)
+                    .and_then(|m| m.as_str().parse().ok())
+                    .unwrap_or(1);
+                let inner = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+                let cleaned: String = inner
+                    .replace(['\u{3164}', '\u{2800}'], " ")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if cleaned.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n{} {}\n", "#".repeat(level), cleaned)
+                }
+            })
+            .to_string();
+    }
     text = replace_bbcode_tag_ci(&text, "[b]", "[/b]", "**", "**");
     text = replace_bbcode_tag_ci(&text, "[i]", "[/i]", "*", "*");
     text = replace_bbcode_tag_ci(&text, "[strike]", "[/strike]", "~~", "~~");
@@ -1581,7 +1599,10 @@ pub fn steam_bbcode_to_markdown(raw: &str) -> (String, Vec<MetadataImageAsset>) 
             .to_string();
     }
 
-    // 6. 列表
+    // 6. 列表（先去掉 [/*] 闭合标签，再处理 [*] 与嵌套的 [p]...[/p]）
+    if let Ok(re_li_close) = Regex::new(r"(?i)\[/\*\]") {
+        text = re_li_close.replace_all(&text, "").to_string();
+    }
     if let Ok(re_olist) = Regex::new(r"(?is)\[olist\](.*?)\[/olist\]") {
         text = re_olist
             .replace_all(&text, |caps: &regex::Captures| {
@@ -1589,7 +1610,12 @@ pub fn steam_bbcode_to_markdown(raw: &str) -> (String, Vec<MetadataImageAsset>) 
                 let mut idx = 0usize;
                 let mut out = String::from("\n");
                 for part in inner.split("[*]").skip(1) {
-                    let item = part.trim();
+                    let item = if let Ok(re_p) = Regex::new(r"(?i)\[/?p(?:\s+[^\]]*)?\]") {
+                        re_p.replace_all(part, "\n").to_string()
+                    } else {
+                        part.to_string()
+                    };
+                    let item = item.trim();
                     if !item.is_empty() {
                         idx += 1;
                         out.push_str(&format!("{idx}. {item}\n"));
@@ -1600,7 +1626,7 @@ pub fn steam_bbcode_to_markdown(raw: &str) -> (String, Vec<MetadataImageAsset>) 
             .to_string();
     }
     text = replace_bbcode_tag_ci(&text, "[list]", "[/list]", "\n", "\n");
-    if let Ok(re_li) = Regex::new(r"(?i)\[\*\]\s*") {
+    if let Ok(re_li) = Regex::new(r"(?i)\[\*\](?:\s*\[p(?:\s+[^\]]*)?\])*\s*") {
         text = re_li.replace_all(&text, "\n- ").to_string();
     }
 
@@ -5493,7 +5519,8 @@ $J( function() {
 
     #[test]
     fn steam_bbcode_extracts_img_src_attr_and_strips_p_tags() {
-        let raw = r#"[p][img src="{STEAM_CLAN_IMAGE}/45974186/03a2d780243b5d4940f8cd0ff8bcdf0be772ab9b.png"][/img][/p][p]ㅤ[/p][p align="start"]各位阴阳师，大家好！[/p][p]第二段[/p]"#;
+        let raw = r#"[p][img src="{STEAM_CLAN_IMAGE}/45974186/03a2d780243b5d4940f8cd0ff8bcdf0be772ab9b.png"][/img][/p][p]ㅤ[/p][p align="start"]各位阴阳师，大家好！[/p][p]第二段[/p][h3]ㅤ
+[b]【问题修复与优化】[/b][/h3][list][*][p]修复剖面图中灵力卵的动画与数量计算。[/p][/*][/list]"#;
         let (md, images) = steam_bbcode_to_markdown(raw);
         assert_eq!(images.len(), 1);
         assert_eq!(
@@ -5504,7 +5531,10 @@ $J( function() {
         assert!(!md.contains("[/p]"));
         assert!(!md.contains("[img"));
         assert!(!md.contains("[/img]"));
-        assert_eq!(md, "各位阴阳师，大家好！\n\n第二段");
+        assert!(!md.contains("[/*]"));
+        assert!(md.contains("### **【问题修复与优化】**"));
+        assert!(md.contains("- 修复剖面图中灵力卵的动画与数量计算。"));
+        assert!(!md.contains("\n-\n"));
     }
 
     #[test]
