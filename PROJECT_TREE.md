@@ -1,7 +1,7 @@
 # SakuGame 项目结构（PROJECT_TREE）
 
 > 维护者：AI（`DSPlans/` 体系）。目录结构或文件职责发生变化时同步更新本文件（发布流程 §5）。
-> 最近更新：2026-12-15（v0.9.0 施工收尾）
+> 最近更新：2026-12-24（v0.10.0 发布准备）
 
 ## 一、根目录
 
@@ -64,7 +64,9 @@ SakuGame/
 | `components/LanguageMultiSelect.vue` | v0.6.0 版本语言多选下拉组件：触发框单行溢出 `+N` 收拢、默认 6 项 + 自定义项（含删除确认）+ 底部新增输入 |
 | `components/LaunchConfigDialog.vue` | v0.6.0 启动项配置小弹窗：弹窗内纯暂存（切换选中 / 深层扫描 / 手动指定 / 复活失效项），保存才落库 |
 | `components/MarkdownSubsetCard.vue` | v0.6.0 随笔 Markdown 格式子集展示与点击速查弹层 |
-| `components/ImportImageUrlDialog.vue` | 通用「导入在线图片」弹窗：单图 URL 校验、提交下载与错误展示，供全项目 6 处图片导入复用 |
+| `components/ImportImageUrlDialog.vue` | 通用「导入在线图片」弹窗：单图 URL 校验、提交下载与错误展示，供全项目图像导入复用 |
+| `components/RepositoryForm.vue` | 仓库添加/编辑表单组件（名称、定位项、存储类型 HDD/SSD 校验与配置） |
+| `components/SettingsIgnoreListSubpage.vue` | 设置二级页：黑名单与游玩期目录监听忽略名单管理（支持重置默认） |
 | `components/ArchiveToHddDialog.vue` | v0.8.0 SSD → HDD 整游戏入库配置弹窗：目标 HDD 仓库选择、预检容量/冲突/紧凑型升格提示、源目录处理方式（删除或单版本移入缓存池）；v0.9.0 缓存池容量不足时提供「智能清理腾出空间」入口并在清理后刷新预检 |
 | `components/EditArchiveDialog.vue` | 「编辑档案」弹窗：基础信息、所属收藏夹勾选、封面与图集、档案正文（详情介绍 / 我的随笔子页签，独立脏标记与保存，支持 Markdown 三态预览）、版本与语言/启动项管理（SSD 隐藏用户路径与变更组/基线）、v0.7.0 第 5 页签「插件配置」（原生直启 / 内置 Steam / 启动器组合与实时执行链路预览），带脏标记与放弃确认 |
 | `components/MetadataDialog.vue` | v0.3.0 在线元数据弹窗：按编号/关键词检索、字段级冲突对比与覆写 |
@@ -102,7 +104,7 @@ SakuGame/
 | `src/plugins.rs` | v0.4.0 扩展插槽引擎（v0.7.0 扩展启动器）：`SakuPlugin/` 扫描与 `plugin.json` 清单解析、插件词表/映射按启用状态并入激活词表、Python 短进程 JSON CLI、插件配置（含 `file`/`select` 控件）与数据源注册、`capabilities.launchers` 分层启动链求值（`resolve_launcher_chain`）、`capabilities.save_detectors` 引擎指纹探测执行（5s 硬超时） |
 | `src/scanner.rs` | 扫描器：两层枚举（游戏标识层 → 版本标识层）、版本大小递归统计（含子目录）、压缩白名单与分卷聚合、排除名单、根级目录排除、可见性告警 |
 | `src/store.rs` | 两层结构幂等落库：游戏 + 版本 + 可执行文件，重扫保护矩阵，黑名单跳过 |
-| `src/db.rs` | SQLite 持久化层（WAL、外键、schema v18：v2–v17 基础与算法状态表 + v18 `global_notes` 全局便签表及排序索引） |
+| `src/db.rs` | SQLite 持久化层（WAL、外键、schema v22：含基础与算法状态表、`global_notes`、传输明细与仅同步标记、直达链接、用户评分及存档探测候选字段） |
 | `src/cache.rs` | 缓存池：配置读写与校验（`paths_overlap` 双向重叠校验、有缓存时锁路径）、槽位号分配（最小可用号）、容量记账（已用 / 预留 / 安全线）、预检（拒绝 SSD 仓库）、池内路径约定（`R{槽位}`）、对账（`missing` 标记）、从缓存池移除与联动清理 |
 | `src/hdd_writer.rs` | v0.8.0 HDD 串行写入与校验引擎：staging 写入、全量 Blake3 回读校验、进度与失败文件清单产出 |
 | `src/transfer.rs` | 搬运机：任务创建与预留（兜底拒绝 SSD 仓库）、调度线程（全局 32 通道 + 按文件数定档 4/8/16/32，v2.1 回写优先 + v0.8.0 入库调度 + 可抢占搬运）、staging 复制与进度、L1 校验、原子 rename、注入与基线阶段、暂停 / 恢复 / 取消、失败重试、崩溃恢复、回写与整游戏入库执行器（紧凑型升格、`SakuMeta` 迁移、删源或单版本入池）；v0.9.0 入队成功后触发 14 天内回搬后悔信号 |
