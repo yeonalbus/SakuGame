@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use regex::Regex;
@@ -194,6 +195,7 @@ pub fn build_client(cfg: &NetworkConfig, timeout_secs: u64) -> AppResult<Client>
     let mut builder = Client::builder()
         .user_agent(UA)
         .cookie_store(true)
+        .connect_timeout(Duration::from_secs(timeout_secs.min(12)))
         .timeout(Duration::from_secs(timeout_secs));
 
     // v0.4.0：「允许自签证书」开关（SteamTools 等加速器会 MITM 证书，默认关闭）
@@ -1751,29 +1753,46 @@ pub fn fetch_steam_detail(
     changelog_types: &[u32],
 ) -> AppResult<GameMetadata> {
     let client = build_client(cfg, 30)?;
-    let data = fetch_steam_appdetails(&client, appid)?.ok_or_else(|| {
+    let store_url = format!("https://store.steampowered.com/app/{appid}/");
+
+    // 4 个接口彼此独立，使用并发请求避免串行叠加延迟
+    let (data_res, mut store, review_rating, changelog) = std::thread::scope(|s| {
+        let h_details = s.spawn(|| fetch_steam_appdetails(&client, appid));
+        let h_store = s.spawn(|| {
+            match client
+                .get(&store_url)
+                .header("Cookie", STEAM_MATURE_COOKIE)
+                .send()
+            {
+                Ok(resp) if resp.status().is_success() => match resp.text() {
+                    Ok(html) => parse_steam_store_html(&html),
+                    Err(_) => SteamStorePage::default(),
+                },
+                _ => SteamStorePage::default(),
+            }
+        });
+        let h_review = s.spawn(|| fetch_steam_review_rating(&client, appid));
+        let h_changelog = s.spawn(|| fetch_steam_changelog(&client, appid, changelog_types));
+
+        let data_res = h_details
+            .join()
+            .unwrap_or_else(|_| Err(AppError::Internal("Steam 详情线程异常中止".into())));
+        let store = h_store.join().unwrap_or_default();
+        let review_rating = h_review.join().unwrap_or(None);
+        let changelog = h_changelog.join().unwrap_or_default();
+        (data_res, store, review_rating, changelog)
+    });
+
+    let data = data_res?.ok_or_else(|| {
         AppError::InvalidInput("未找到该 Steam 应用或接口未返回数据".into())
     })?;
 
-    // 商店页 HTML：标签（tagid + 中文名）与好评率（兜底）
-    let store_url = format!("https://store.steampowered.com/app/{appid}/");
-    let mut store = match client
-        .get(&store_url)
-        .header("Cookie", STEAM_MATURE_COOKIE)
-        .send()
-    {
-        Ok(resp) if resp.status().is_success() => match resp.text() {
-            Ok(html) => parse_steam_store_html(&html),
-            Err(_) => SteamStorePage::default(),
-        },
-        _ => SteamStorePage::default(),
-    };
-    if let Some(r) = fetch_steam_review_rating(&client, appid) {
+    if let Some(r) = review_rating {
         store.rating = Some(r);
     }
 
     let mut meta = build_steam_metadata(game_id, appid, &data, &store);
-    meta.changelog = fetch_steam_changelog(&client, appid, changelog_types);
+    meta.changelog = changelog;
     Ok(meta)
 }
 
@@ -3026,6 +3045,33 @@ fn ext_from_url(url: &str, default_ext: &str) -> String {
         .to_string()
 }
 
+const IMAGE_DOWNLOAD_CONCURRENCY: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImageDownloadSlot {
+    Cover,
+    Thumb,
+    Sample(usize),
+    Detail { sec: usize, img: usize },
+    Changelog { item: usize, img: usize },
+    VideoThumb(usize),
+}
+
+#[derive(Debug, Clone)]
+struct ImageDownloadTask {
+    slot: ImageDownloadSlot,
+    url: String,
+    dest: PathBuf,
+    required: bool,
+    is_video_thumb: bool,
+}
+
+enum ImageDownloadOutcome {
+    Completed(Vec<(ImageDownloadSlot, String)>),
+    Cancelled,
+    Failed(AppError),
+}
+
 fn download_to_file(
     client: &Client,
     url: &str,
@@ -3038,7 +3084,7 @@ fn download_to_file(
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(scanner::extend_path(parent))?;
     }
-    let resp = client
+    let mut resp = client
         .get(url)
         .send()
         .map_err(|e| AppError::Network(format!("下载资源失败 ({url}): {e}")))?;
@@ -3048,15 +3094,118 @@ fn download_to_file(
             resp.status()
         )));
     }
-    let bytes = resp
-        .bytes()
-        .map_err(|e| AppError::Network(format!("读取资源流失败: {e}")))?;
     if cancel.load(Ordering::SeqCst) {
         return Ok(false);
     }
-    let mut f = fs::File::create(scanner::extend_path(dest))?;
-    f.write_all(&bytes)?;
+    let ext_dest = scanner::extend_path(dest);
+    let mut f = fs::File::create(&ext_dest)?;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            drop(f);
+            let _ = fs::remove_file(&ext_dest);
+            return Ok(false);
+        }
+        let n = match resp.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                drop(f);
+                let _ = fs::remove_file(&ext_dest);
+                return Err(AppError::Network(format!("读取资源流失败: {e}")));
+            }
+        };
+        if let Err(e) = f.write_all(&buf[..n]) {
+            drop(f);
+            let _ = fs::remove_file(&ext_dest);
+            return Err(AppError::Io(e));
+        }
+    }
     Ok(true)
+}
+
+fn run_image_download_tasks<F, P>(
+    tasks: &[ImageDownloadTask],
+    cancel: &AtomicBool,
+    total_downloads: usize,
+    downloader: F,
+    mut on_progress: P,
+) -> ImageDownloadOutcome
+where
+    F: Fn(&ImageDownloadTask, &AtomicBool) -> AppResult<bool> + Sync,
+    P: FnMut(usize, usize, bool) + Send,
+{
+    if tasks.is_empty() {
+        return ImageDownloadOutcome::Completed(Vec::new());
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return ImageDownloadOutcome::Cancelled;
+    }
+
+    let worker_count = tasks.len().min(IMAGE_DOWNLOAD_CONCURRENCY);
+    let next_idx = AtomicUsize::new(0);
+    let done_counter = AtomicUsize::new(0);
+    let abort = AtomicBool::new(false);
+    let results = Mutex::new(Vec::<(ImageDownloadSlot, String)>::with_capacity(tasks.len()));
+    let first_err = Mutex::new(None::<AppError>);
+    let progress_cb = Mutex::new(&mut on_progress);
+
+    std::thread::scope(|s| {
+        for _ in 0..worker_count {
+            s.spawn(|| loop {
+                if abort.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                let idx = next_idx.fetch_add(1, Ordering::SeqCst);
+                if idx >= tasks.len() {
+                    break;
+                }
+                let task = &tasks[idx];
+                match downloader(task, cancel) {
+                    Ok(true) => {
+                        if let Ok(mut guard) = results.lock() {
+                            guard.push((task.slot, task.dest.to_string_lossy().to_string()));
+                        }
+                        let done_now = done_counter.fetch_add(1, Ordering::SeqCst) + 1;
+                        if let Ok(mut cb) = progress_cb.lock() {
+                            cb(done_now, total_downloads.max(1), task.is_video_thumb);
+                        }
+                    }
+                    Ok(false) => {
+                        abort.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    Err(e) => {
+                        if task.required {
+                            abort.store(true, Ordering::SeqCst);
+                            if let Ok(mut err_guard) = first_err.lock() {
+                                if err_guard.is_none() {
+                                    *err_guard = Some(e);
+                                }
+                            }
+                            break;
+                        } else {
+                            let done_now = done_counter.fetch_add(1, Ordering::SeqCst) + 1;
+                            if let Ok(mut cb) = progress_cb.lock() {
+                                cb(done_now, total_downloads.max(1), task.is_video_thumb);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    if cancel.load(Ordering::SeqCst) {
+        return ImageDownloadOutcome::Cancelled;
+    }
+    if let Ok(mut err_guard) = first_err.lock() {
+        if let Some(err) = err_guard.take() {
+            return ImageDownloadOutcome::Failed(err);
+        }
+    }
+    let collected = results.into_inner().unwrap_or_default();
+    ImageDownloadOutcome::Completed(collected)
 }
 
 pub fn fetch_and_prepare(
@@ -3202,180 +3351,185 @@ pub fn fetch_and_prepare(
     let staging_dir = meta_dir.join(".staging").join(&session_id);
     fs::create_dir_all(scanner::extend_path(&staging_dir))?;
 
-    let client = build_client(&cfg, 45)?;
-    let mut done = 0usize;
+    let client = build_client(&cfg, 30)?;
 
     let abort_cleanup = |st_dir: &Path| {
         let _ = fs::remove_dir_all(scanner::extend_path(st_dir));
     };
 
-    // 下载封面
+    // 收集所有图片/视频封面下载任务，通过动态派发并发池下载
+    let mut tasks: Vec<ImageDownloadTask> = Vec::with_capacity(total_downloads);
     if need_cover {
         if let Some(url) = &new_meta.cover_url {
-            done += 1;
-            emit_progress(
-                app,
-                game_id,
-                &format!("正在下载图片 {done} / {total_downloads}"),
-                done,
-                total_downloads.max(1),
-            );
             let ext = ext_from_url(url, "jpg");
-            let dest = staging_dir.join(format!("cover.{ext}"));
-            match download_to_file(&client, url, &dest, cancel) {
-                Ok(true) => new_meta.cover_local = Some(dest.to_string_lossy().to_string()),
-                Ok(false) => {
-                    abort_cleanup(&staging_dir);
-                    return Ok((cancelled_outcome(), None));
-                }
-                Err(e) => {
-                    abort_cleanup(&staging_dir);
-                    return Err(e);
-                }
-            }
+            tasks.push(ImageDownloadTask {
+                slot: ImageDownloadSlot::Cover,
+                url: url.clone(),
+                dest: staging_dir.join(format!("cover.{ext}")),
+                required: true,
+                is_video_thumb: false,
+            });
         }
     }
-
-    // 下载缩略图
     if need_thumb {
         if let Some(url) = &new_meta.thumb_url {
-            done += 1;
-            emit_progress(
-                app,
-                game_id,
-                &format!("正在下载图片 {done} / {total_downloads}"),
-                done,
-                total_downloads.max(1),
-            );
             let ext = ext_from_url(url, "jpg");
-            let dest = staging_dir.join(format!("thumb.{ext}"));
-            match download_to_file(&client, url, &dest, cancel) {
-                Ok(true) => new_meta.thumb_local = Some(dest.to_string_lossy().to_string()),
-                Ok(false) => {
-                    abort_cleanup(&staging_dir);
-                    return Ok((cancelled_outcome(), None));
-                }
-                Err(e) => {
-                    abort_cleanup(&staging_dir);
-                    return Err(e);
-                }
-            }
+            tasks.push(ImageDownloadTask {
+                slot: ImageDownloadSlot::Thumb,
+                url: url.clone(),
+                dest: staging_dir.join(format!("thumb.{ext}")),
+                required: true,
+                is_video_thumb: false,
+            });
         }
     }
-
-    // 下载样本图
     if need_samples {
-        for (i, smp) in new_meta.samples.iter_mut().enumerate() {
-            done += 1;
-            emit_progress(
-                app,
-                game_id,
-                &format!("正在下载图片 {done} / {total_downloads}"),
-                done,
-                total_downloads.max(1),
-            );
+        for (i, smp) in new_meta.samples.iter().enumerate() {
             let ext = ext_from_url(&smp.url, "jpg");
-            let dest = staging_dir.join("samples").join(format!("smp_{i}.{ext}"));
-            match download_to_file(&client, &smp.url, &dest, cancel) {
-                Ok(true) => smp.local_path = Some(dest.to_string_lossy().to_string()),
-                Ok(false) => {
-                    abort_cleanup(&staging_dir);
-                    return Ok((cancelled_outcome(), None));
-                }
-                Err(_) => {} // 单张样本图失败不阻断整体
-            }
+            tasks.push(ImageDownloadTask {
+                slot: ImageDownloadSlot::Sample(i),
+                url: smp.url.clone(),
+                dest: staging_dir.join("samples").join(format!("smp_{i}.{ext}")),
+                required: false,
+                is_video_thumb: false,
+            });
         }
     }
-
-    // 下载详情内嵌图（全量本地化）
     if need_details {
         let mut img_idx = 0usize;
-        for sec in &mut new_meta.details {
-            for im in &mut sec.images {
-                done += 1;
+        for (sec_idx, sec) in new_meta.details.iter().enumerate() {
+            for (im_idx, im) in sec.images.iter().enumerate() {
                 img_idx += 1;
-                emit_progress(
-                    app,
-                    game_id,
-                    &format!("正在下载图片 {done} / {total_downloads}"),
-                    done,
-                    total_downloads.max(1),
-                );
                 let ext = ext_from_url(&im.url, "jpg");
-                let dest = staging_dir
-                    .join("detail_images")
-                    .join(format!("det_{img_idx}.{ext}"));
-                match download_to_file(&client, &im.url, &dest, cancel) {
-                    Ok(true) => im.local_path = Some(dest.to_string_lossy().to_string()),
-                    Ok(false) => {
-                        abort_cleanup(&staging_dir);
-                        return Ok((cancelled_outcome(), None));
-                    }
-                    Err(_) => {}
-                }
+                tasks.push(ImageDownloadTask {
+                    slot: ImageDownloadSlot::Detail {
+                        sec: sec_idx,
+                        img: im_idx,
+                    },
+                    url: im.url.clone(),
+                    dest: staging_dir
+                        .join("detail_images")
+                        .join(format!("det_{img_idx}.{ext}")),
+                    required: false,
+                    is_video_thumb: false,
+                });
             }
         }
     }
-
-    // 下载更新日志配图（全量本地化，单张失败不阻断整体）
     if need_changelog {
         let mut ch_idx = 0usize;
-        for ch in &mut new_meta.changelog {
-            for im in &mut ch.images {
-                done += 1;
+        for (item_idx, ch) in new_meta.changelog.iter().enumerate() {
+            for (im_idx, im) in ch.images.iter().enumerate() {
                 ch_idx += 1;
-                emit_progress(
-                    app,
-                    game_id,
-                    &format!("正在下载图片 {done} / {total_downloads}"),
-                    done,
-                    total_downloads.max(1),
-                );
                 let ext = ext_from_url(&im.url, "jpg");
-                let dest = staging_dir
-                    .join(CHANGELOG_IMAGE_DIR)
-                    .join(format!("chg_{ch_idx}.{ext}"));
-                match download_to_file(&client, &im.url, &dest, cancel) {
-                    Ok(true) => im.local_path = Some(dest.to_string_lossy().to_string()),
-                    Ok(false) => {
-                        abort_cleanup(&staging_dir);
-                        return Ok((cancelled_outcome(), None));
-                    }
-                    Err(_) => {}
-                }
+                tasks.push(ImageDownloadTask {
+                    slot: ImageDownloadSlot::Changelog {
+                        item: item_idx,
+                        img: im_idx,
+                    },
+                    url: im.url.clone(),
+                    dest: staging_dir
+                        .join(CHANGELOG_IMAGE_DIR)
+                        .join(format!("chg_{ch_idx}.{ext}")),
+                    required: false,
+                    is_video_thumb: false,
+                });
             }
         }
     }
-
-    // 视频封面缩略图（几十 KB 小图）：不受「下载视频到本地」开关控制，
-    // 离线 / 未下视频本体时也能秒出封面；单张失败不阻断整体。
     if need_video_thumbs {
-        for (i, vid) in new_meta.videos.iter_mut().enumerate() {
-            let Some(thumb_url) = vid.thumb_url.clone() else {
+        for (i, vid) in new_meta.videos.iter().enumerate() {
+            let Some(thumb_url) = vid.thumb_url.as_ref() else {
                 continue;
             };
-            done += 1;
+            let ext = ext_from_url(thumb_url, "jpg");
+            tasks.push(ImageDownloadTask {
+                slot: ImageDownloadSlot::VideoThumb(i),
+                url: thumb_url.clone(),
+                dest: staging_dir
+                    .join("videos")
+                    .join(format!("pv_{i}_thumb.{ext}")),
+                required: false,
+                is_video_thumb: true,
+            });
+        }
+    }
+
+    if !tasks.is_empty() {
+        emit_progress(
+            app,
+            game_id,
+            &format!("正在下载图片 0 / {total_downloads}"),
+            0,
+            total_downloads.max(1),
+        );
+    }
+
+    let image_outcome = run_image_download_tasks(
+        &tasks,
+        cancel,
+        total_downloads,
+        |task, cancel_flag| download_to_file(&client, &task.url, &task.dest, cancel_flag),
+        |done_now, total, is_video_thumb| {
+            let label = if is_video_thumb {
+                "正在下载视频封面"
+            } else {
+                "正在下载图片"
+            };
             emit_progress(
                 app,
                 game_id,
-                &format!("正在下载视频封面 {done} / {total_downloads}"),
-                done,
-                total_downloads.max(1),
+                &format!("{label} {done_now} / {total}"),
+                done_now,
+                total,
             );
-            let ext = ext_from_url(&thumb_url, "jpg");
-            let dest = staging_dir
-                .join("videos")
-                .join(format!("pv_{i}_thumb.{ext}"));
-            match download_to_file(&client, &thumb_url, &dest, cancel) {
-                Ok(true) => vid.thumb_local = Some(dest.to_string_lossy().to_string()),
-                Ok(false) => {
-                    abort_cleanup(&staging_dir);
-                    return Ok((cancelled_outcome(), None));
+        },
+    );
+
+    match image_outcome {
+        ImageDownloadOutcome::Cancelled => {
+            abort_cleanup(&staging_dir);
+            return Ok((cancelled_outcome(), None));
+        }
+        ImageDownloadOutcome::Failed(e) => {
+            abort_cleanup(&staging_dir);
+            return Err(e);
+        }
+        ImageDownloadOutcome::Completed(paths) => {
+            for (slot, local_path) in paths {
+                match slot {
+                    ImageDownloadSlot::Cover => new_meta.cover_local = Some(local_path),
+                    ImageDownloadSlot::Thumb => new_meta.thumb_local = Some(local_path),
+                    ImageDownloadSlot::Sample(i) => {
+                        if let Some(smp) = new_meta.samples.get_mut(i) {
+                            smp.local_path = Some(local_path);
+                        }
+                    }
+                    ImageDownloadSlot::Detail { sec, img } => {
+                        if let Some(s) = new_meta.details.get_mut(sec) {
+                            if let Some(im) = s.images.get_mut(img) {
+                                im.local_path = Some(local_path);
+                            }
+                        }
+                    }
+                    ImageDownloadSlot::Changelog { item, img } => {
+                        if let Some(ch) = new_meta.changelog.get_mut(item) {
+                            if let Some(im) = ch.images.get_mut(img) {
+                                im.local_path = Some(local_path);
+                            }
+                        }
+                    }
+                    ImageDownloadSlot::VideoThumb(i) => {
+                        if let Some(vid) = new_meta.videos.get_mut(i) {
+                            vid.thumb_local = Some(local_path);
+                        }
+                    }
                 }
-                Err(_) => {} // 缩略图下载失败不阻断整体
             }
         }
     }
+
+    let mut done = tasks.len();
 
     // 可选下载视频到本地（视频体积可达数十 MB，单独用长超时 client，避免 45s 总超时被掐断）
     if need_videos && !new_meta.videos.is_empty() {
@@ -5570,5 +5724,131 @@ $J( function() {
         assert_eq!(target.len(), 2);
         assert_eq!(target[0].version.as_deref(), Some("1.2.0"));
         assert_eq!(target[1].version.as_deref(), Some("1.1.0"));
+    }
+
+    fn make_test_task(slot: ImageDownloadSlot, name: &str, required: bool) -> ImageDownloadTask {
+        ImageDownloadTask {
+            slot,
+            url: format!("https://example.com/{name}"),
+            dest: PathBuf::from(format!("staging/{name}")),
+            required,
+            is_video_thumb: matches!(slot, ImageDownloadSlot::VideoThumb(_)),
+        }
+    }
+
+    #[test]
+    fn image_download_pool_completes_all_tasks_and_reports_progress() {
+        let tasks = vec![
+            make_test_task(ImageDownloadSlot::Cover, "cover.jpg", true),
+            make_test_task(ImageDownloadSlot::Sample(0), "smp_0.jpg", false),
+            make_test_task(ImageDownloadSlot::Detail { sec: 0, img: 1 }, "det_1.jpg", false),
+            make_test_task(ImageDownloadSlot::Changelog { item: 0, img: 0 }, "chg_1.jpg", false),
+            make_test_task(ImageDownloadSlot::VideoThumb(0), "pv_0_thumb.jpg", false),
+        ];
+        let cancel = AtomicBool::new(false);
+        let mut progress_events = Vec::new();
+        let outcome = run_image_download_tasks(
+            &tasks,
+            &cancel,
+            tasks.len(),
+            |_task, _cancel| Ok(true),
+            |done, total, is_vt| progress_events.push((done, total, is_vt)),
+        );
+        match outcome {
+            ImageDownloadOutcome::Completed(paths) => {
+                assert_eq!(paths.len(), 5);
+                assert!(paths.iter().any(|(s, p)| *s == ImageDownloadSlot::Cover && p.ends_with("cover.jpg")));
+                assert!(paths.iter().any(|(s, _)| *s == ImageDownloadSlot::VideoThumb(0)));
+            }
+            _ => panic!("expected Completed"),
+        }
+        assert_eq!(progress_events.len(), 5);
+        assert!(progress_events.iter().all(|(_, total, _)| *total == 5));
+        let mut done_nums: Vec<usize> = progress_events.iter().map(|(d, _, _)| *d).collect();
+        done_nums.sort();
+        assert_eq!(done_nums, vec![1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn image_download_pool_ignores_optional_failures() {
+        let tasks = vec![
+            make_test_task(ImageDownloadSlot::Cover, "cover.jpg", true),
+            make_test_task(ImageDownloadSlot::Sample(0), "fail_smp.jpg", false),
+            make_test_task(ImageDownloadSlot::Sample(1), "ok_smp.jpg", false),
+        ];
+        let cancel = AtomicBool::new(false);
+        let mut progress_count = 0usize;
+        let outcome = run_image_download_tasks(
+            &tasks,
+            &cancel,
+            tasks.len(),
+            |task, _cancel| {
+                if task.url.contains("fail_smp") {
+                    Err(AppError::Network("timeout".into()))
+                } else {
+                    Ok(true)
+                }
+            },
+            |_done, _total, _is_vt| progress_count += 1,
+        );
+        match outcome {
+            ImageDownloadOutcome::Completed(paths) => {
+                assert_eq!(paths.len(), 2);
+                assert!(!paths.iter().any(|(s, _)| *s == ImageDownloadSlot::Sample(0)));
+            }
+            _ => panic!("expected Completed despite optional failure"),
+        }
+        assert_eq!(progress_count, 3);
+    }
+
+    #[test]
+    fn image_download_pool_aborts_on_required_failure() {
+        let tasks = vec![
+            make_test_task(ImageDownloadSlot::Cover, "cover.jpg", true),
+            make_test_task(ImageDownloadSlot::Sample(0), "smp_0.jpg", false),
+            make_test_task(ImageDownloadSlot::Sample(1), "smp_1.jpg", false),
+        ];
+        let cancel = AtomicBool::new(false);
+        let outcome = run_image_download_tasks(
+            &tasks,
+            &cancel,
+            tasks.len(),
+            |task, _cancel| {
+                if task.required {
+                    Err(AppError::Network("cover 404".into()))
+                } else {
+                    Ok(true)
+                }
+            },
+            |_done, _total, _is_vt| {},
+        );
+        match outcome {
+            ImageDownloadOutcome::Failed(AppError::Network(msg)) => {
+                assert!(msg.contains("cover 404"));
+            }
+            _ => panic!("expected Failed on required task"),
+        }
+    }
+
+    #[test]
+    fn image_download_pool_stops_when_cancelled() {
+        let tasks: Vec<ImageDownloadTask> = (0..12)
+            .map(|i| make_test_task(ImageDownloadSlot::Sample(i), &format!("smp_{i}.jpg"), false))
+            .collect();
+        let cancel = AtomicBool::new(false);
+        let executed = AtomicUsize::new(0);
+        let outcome = run_image_download_tasks(
+            &tasks,
+            &cancel,
+            tasks.len(),
+            |_task, cancel_flag| {
+                executed.fetch_add(1, Ordering::SeqCst);
+                cancel_flag.store(true, Ordering::SeqCst);
+                Ok(false)
+            },
+            |_done, _total, _is_vt| {},
+        );
+        assert!(matches!(outcome, ImageDownloadOutcome::Cancelled));
+        assert!(executed.load(Ordering::SeqCst) < tasks.len());
     }
 }
