@@ -66,6 +66,8 @@ interface VerDraft {
   playHours: string;
   playMins: string;
   playSecs: string;
+  /** 是否由用户手动编辑过游玩次数或时长（防止后台刷新后旧草稿覆盖新统计） */
+  playStatsTouched: boolean;
   /** v0.6.0 v2：版本语言（多选；空数组 = 未配置语言） */
   langs: string[];
   /** v0.7.0 v2：版本启动方式（direct 原生直启 / steam 内置 Steam / plugins 插件启动器链） */
@@ -276,6 +278,15 @@ function splitPlayDuration(total: number): { h: string; m: string; s: string } {
   };
 }
 
+/** 将版本最新游玩次数与时长写入草稿 */
+function applyPlayStatsToDraft(d: VerDraft, v: GameVersionRow) {
+  const split = splitPlayDuration(v.play_duration_secs);
+  d.playCount = String(v.play_count ?? 0);
+  d.playHours = split.h;
+  d.playMins = split.m;
+  d.playSecs = split.s;
+}
+
 /** 版本行 → 草稿（名称 / 备注 / 用户路径 / 启动项 / 游玩统计 / 语言 / 启动方式） */
 function buildVerDraft(v: GameVersionRow): VerDraft {
   const d = splitPlayDuration(v.play_duration_secs);
@@ -288,6 +299,7 @@ function buildVerDraft(v: GameVersionRow): VerDraft {
     playHours: d.h,
     playMins: d.m,
     playSecs: d.s,
+    playStatsTouched: false,
     langs: [...(v.languages ?? [])],
     launchMode: v.launch_mode ?? "direct",
     launcherIds: [...(v.launcher_ids ?? [])],
@@ -350,8 +362,8 @@ const versionDirty = computed(() => {
     }
     const cur = v.executables.find((e) => e.is_selected)?.id ?? null;
     if (d.exeId !== null && d.exeId !== cur) return true;
-    // 启动中 / 游玩中：统计由后台计时接管，草稿差异不算脏（也禁止保存）
-    if (playStatusOfVersion(v) === "idle") {
+    // 启动中 / 游玩中：统计由后台计时接管，草稿差异不算脏（也禁止保存）；仅当用户手动编辑过才计入脏标记
+    if (d.playStatsTouched && playStatusOfVersion(v) === "idle") {
       const stats = playStatsOf(d);
       if ("error" in stats) return true;
       if (stats.count !== v.play_count || stats.secs !== v.play_duration_secs) return true;
@@ -1733,8 +1745,11 @@ function resetFromDetail() {
 /** 父组件 reload 后：补新版本、清已删版本，不覆盖用户正在编辑的草稿 */
 function syncAfterRefresh() {
   for (const v of versions.value) {
-    if (!drafts.value[v.id]) {
+    const existing = drafts.value[v.id];
+    if (!existing) {
       drafts.value[v.id] = buildVerDraft(v);
+    } else if (!existing.playStatsTouched) {
+      applyPlayStatsToDraft(existing, v);
     }
   }
   for (const key of Object.keys(drafts.value)) {
@@ -1756,7 +1771,13 @@ async function reloadStates() {
   try {
     const list = await api.getVersionStates(props.detail.id);
     const map: Record<number, VersionState> = {};
-    for (const s of list) map[s.version_id] = s;
+    for (const s of list) {
+      map[s.version_id] = s;
+      // 若版本已进入启动中/游玩中，复位手动修改标记以防退出后旧草稿冲掉新统计
+      if (s.play_status !== "idle" && drafts.value[s.version_id]) {
+        drafts.value[s.version_id].playStatsTouched = false;
+      }
+    }
     states.value = map;
   } catch {
     /* 运行时状态取不到不阻塞编辑 */
@@ -2067,8 +2088,8 @@ async function saveAll() {
   for (const v of versions.value) {
     const d = drafts.value[v.id];
     if (!d) continue;
-    // 启动中 / 游玩中由后台计时接管，不走手动保存
-    if (playStatusOfVersion(v) !== "idle") continue;
+    // 未手动修改或启动中 / 游玩中由后台计时接管，不走手动保存
+    if (!d.playStatsTouched || playStatusOfVersion(v) !== "idle") continue;
     const stats = playStatsOf(d);
     if ("error" in stats) {
       emit("toast", `${v.display_name}：${stats.error}`, true);
@@ -2176,6 +2197,7 @@ async function saveAll() {
       }
       const stats = playStatsOf(d);
       if (
+        d.playStatsTouched &&
         playStatusOfVersion(v) === "idle" &&
         !("error" in stats) &&
         (stats.count !== v.play_count || stats.secs !== v.play_duration_secs)
@@ -2327,6 +2349,7 @@ async function requestClose() {
                   inputmode="numeric"
                   placeholder="0"
                   :disabled="playEditLocked"
+                  @input="activeDraft.playStatsTouched = true"
                 />
               </div>
               <div>
@@ -2338,6 +2361,7 @@ async function requestClose() {
                       inputmode="numeric"
                       placeholder="0"
                       :disabled="playEditLocked"
+                      @input="activeDraft.playStatsTouched = true"
                     />
                     <span class="earc-hms-unit">时</span>
                   </div>
@@ -2347,6 +2371,7 @@ async function requestClose() {
                       inputmode="numeric"
                       placeholder="0"
                       :disabled="playEditLocked"
+                      @input="activeDraft.playStatsTouched = true"
                     />
                     <span class="earc-hms-unit">分</span>
                   </div>
@@ -2356,6 +2381,7 @@ async function requestClose() {
                       inputmode="numeric"
                       placeholder="0"
                       :disabled="playEditLocked"
+                      @input="activeDraft.playStatsTouched = true"
                     />
                     <span class="earc-hms-unit">秒</span>
                   </div>
