@@ -2238,7 +2238,7 @@ async function requestClose() {
 </script>
 
 <template>
-  <div v-if="open" class="meta-mask earc-mask" @click.self="requestClose">
+  <div v-if="open" class="meta-mask earc-mask" v-mask-close="requestClose">
     <div class="earc-dialog">
       <div class="earc-head">
         <div class="earc-head-text">
@@ -3749,7 +3749,7 @@ async function requestClose() {
         role="dialog"
         aria-modal="true"
         aria-label="支持的 Markdown 格式子集"
-        @click.self="mdHintOpen = false"
+        v-mask-close="() => (mdHintOpen = false)"
       >
         <div class="md-modal-card">
           <div class="md-modal-header">

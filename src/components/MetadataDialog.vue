@@ -403,7 +403,7 @@ async function cancelConflict() {
 </script>
 
 <template>
-  <div v-if="open" class="meta-mask" @click.self="handleMaskClick">
+  <div v-if="open" class="meta-mask" v-mask-close="handleMaskClick">
     <div class="meta-dialog">
       <div class="meta-dialog-head">
         <div class="meta-dialog-title">

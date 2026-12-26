@@ -7,7 +7,7 @@ function onMask() {
 </script>
 
 <template>
-  <div v-if="confirmState" class="modal-mask" @click.self="onMask">
+  <div v-if="confirmState" class="modal-mask" v-mask-close="onMask">
     <div class="modal">
       <div class="modal-title">{{ confirmState.title }}</div>
       <div class="modal-body">{{ confirmState.message }}</div>

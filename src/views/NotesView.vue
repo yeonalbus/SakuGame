@@ -518,7 +518,7 @@ onUnmounted(() => {
     </div>
 
     <!-- 弹窗 1：新建 / 编辑便签 -->
-    <div v-if="editOpen" class="note-modal-mask" @click.self="tryCloseEditModal">
+    <div v-if="editOpen" class="note-modal-mask" v-mask-close="tryCloseEditModal">
       <div class="note-modal-dialog" role="dialog" aria-modal="true">
         <div class="note-modal-head">
           <div class="note-modal-head-left">
@@ -703,7 +703,7 @@ onUnmounted(() => {
     </div>
 
     <!-- 弹窗 2：全文阅读弹窗 -->
-    <div v-if="readingNote" class="note-modal-mask" @click.self="readingNote = null">
+    <div v-if="readingNote" class="note-modal-mask" v-mask-close="() => (readingNote = null)">
       <div class="note-modal-dialog md" role="dialog" aria-modal="true">
         <div class="note-modal-head">
           <div class="note-modal-head-left">
@@ -764,7 +764,7 @@ onUnmounted(() => {
         role="dialog"
         aria-modal="true"
         aria-label="支持的 Markdown 格式子集"
-        @click.self="subsetHelpOpen = false"
+        v-mask-close="() => (subsetHelpOpen = false)"
       >
         <div class="md-modal-card">
           <div class="md-modal-header">
@@ -790,7 +790,7 @@ onUnmounted(() => {
     </Teleport>
 
     <!-- 弹窗 4：图片灯箱 -->
-    <div v-if="lightboxSrc" class="note-lightbox-mask" @click.self="lightboxSrc = null">
+    <div v-if="lightboxSrc" class="note-lightbox-mask" v-mask-close="() => (lightboxSrc = null)">
       <button type="button" class="note-lightbox-close" title="关闭" @click="lightboxSrc = null">
         ✕
       </button>

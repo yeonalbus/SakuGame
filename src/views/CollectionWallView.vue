@@ -543,7 +543,7 @@ onUnmounted(() => {
     </div>
 
     <!-- 重命名弹窗 -->
-    <div v-if="renameTarget" class="simple-modal-mask" @click.self="closeRename">
+    <div v-if="renameTarget" class="simple-modal-mask" v-mask-close="closeRename">
       <div class="simple-modal">
         <h3 class="simple-modal-title">重命名收藏夹</h3>
         <input
@@ -565,7 +565,7 @@ onUnmounted(() => {
     </div>
 
     <!-- 设置封面弹窗 -->
-    <div v-if="coverTarget" class="simple-modal-mask" @click.self="closeCoverPicker">
+    <div v-if="coverTarget" class="simple-modal-mask" v-mask-close="closeCoverPicker">
       <div class="simple-modal wide">
         <h3 class="simple-modal-title">设置封面 · {{ coverTarget.name }}</h3>
         <div class="cover-picker-top">

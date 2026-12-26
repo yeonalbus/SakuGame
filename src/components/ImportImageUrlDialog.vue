@@ -72,7 +72,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="url-import-mask" @click.self="handleClose">
+    <div v-if="open" class="url-import-mask" v-mask-close="handleClose">
       <div class="url-import-modal" role="dialog" aria-modal="true">
         <div class="url-import-head">
           <h3>{{ title }}</h3>

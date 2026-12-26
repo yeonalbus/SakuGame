@@ -275,7 +275,7 @@ async function confirm() {
 </script>
 
 <template>
-  <div v-if="open" class="arc-mask" @click.self="close">
+  <div v-if="open" class="arc-mask" v-mask-close="close">
     <div class="arc-dialog">
       <header class="arc-head">
         <div>

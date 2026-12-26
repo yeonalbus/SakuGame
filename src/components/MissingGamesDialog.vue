@@ -83,7 +83,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="missing-dialog-mask" @click.self="emit('close')">
+  <div class="missing-dialog-mask" v-mask-close="() => emit('close')">
     <div class="missing-dialog">
       <div class="missing-dialog-head">
         <div>

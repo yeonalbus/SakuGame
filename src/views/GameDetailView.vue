@@ -2558,7 +2558,7 @@ onUnmounted(() => {
   <div
     v-if="zoomImage"
     class="meta-mask"
-    @click.self="closeZoom"
+    v-mask-close="closeZoom"
   >
     <div class="gdet-zoom-box">
       <div class="gdet-zoom-head">

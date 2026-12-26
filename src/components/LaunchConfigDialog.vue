@@ -382,7 +382,7 @@ const footStatus = computed(() => {
 </script>
 
 <template>
-  <div v-if="open" class="meta-mask lcfg-mask" @click.self="cancel">
+  <div v-if="open" class="meta-mask lcfg-mask" v-mask-close="cancel">
     <div class="lcfg-dialog" role="dialog" aria-modal="true" aria-labelledby="lcfgTitle">
       <div class="lcfg-head">
         <div class="lcfg-head-text">
