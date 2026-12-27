@@ -113,6 +113,9 @@ pub enum AppError {
 
     #[error("内部错误: {0}")]
     Internal(String),
+
+    #[error("缓存池内目录已丢失，无法检测本体改动")]
+    CacheDirMissing,
 }
 
 /// 让错误可以跨 IPC 传给前端：序列化为 { kind, message }
@@ -157,6 +160,7 @@ impl Serialize for AppError {
             AppError::VerifyMismatch { .. } => "verify_mismatch",
             AppError::Network(_) => "network",
             AppError::Internal(_) => "internal",
+            AppError::CacheDirMissing => "cache_dir_missing",
         };
         let mut s = serializer.serialize_struct("AppError", 2)?;
         s.serialize_field("kind", kind)?;

@@ -251,8 +251,8 @@ export const api = {
     invoke<number>("retry_archive_failed_files", { taskId }),
 
   // ---- 变更组 / 回写（v2.1）----
-  startWriteback: (versionId: number, keepCache = false) =>
-    invoke<number>("start_writeback", { versionId, keepCache }),
+  startWriteback: (versionId: number, keepCache = false, allowMissingCache = false) =>
+    invoke<number>("start_writeback", { versionId, keepCache, allowMissingCache }),
   getWritebackPlan: (taskId: number) =>
     invoke<WritebackCandidates>("get_writeback_plan", { taskId }),
   /** v0.9.0：移出缓存前预检存档变更（纯读，不建任务） */
@@ -504,6 +504,15 @@ export function onTrayNavigate(cb: (target: "notes" | "transfer") => void): Prom
 /** v1.0.0：存在活跃搬运任务时退出前的确认请求 */
 export function onTrayConfirmExit(cb: (activeCount: number) => void): Promise<UnlistenFn> {
   return listen<number>("tray://confirm-exit", (e) => cb(e.payload));
+}
+
+/** 读取后端 AppError 的 kind 标识 */
+export function errorKind(err: unknown): string | null {
+  if (err && typeof err === "object" && "kind" in err) {
+    const k = (err as { kind: unknown }).kind;
+    return typeof k === "string" ? k : null;
+  }
+  return null;
 }
 
 /** 把后端 AppError（{ kind, message }）转成可读文本 */

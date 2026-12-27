@@ -3103,14 +3103,16 @@ pub fn start_writeback(
     state: State<'_, AppState>,
     version_id: i64,
     keep_cache: Option<bool>,
+    allow_missing_cache: Option<bool>,
 ) -> AppResult<i64> {
     let keep_cache = keep_cache.unwrap_or(false);
+    let allow_missing_cache = allow_missing_cache.unwrap_or(false);
     // v0.7.0：SSD 仓库没有缓存副本，移出缓存 / 回写均不适用
     ensure_cache_ops_allowed(&state.db, version_id)?;
     // v0.5.0：游玩中（starting / playing）不允移出缓存或同步存档，避免边玩边删缓存或拷到写一半的存档
     state.play.ensure_cache_removable(version_id)?;
     let mode_label = if keep_cache { "同步存档" } else { "移出回写" };
-    let res = transfer::start_writeback(&state.transfer, version_id, keep_cache);
+    let res = transfer::start_writeback(&state.transfer, version_id, keep_cache, allow_missing_cache);
     match &res {
         Ok(task_id) => crate::logger::info("writeback", &format!("开始{mode_label}检测 version_id={version_id} task_id={task_id}")),
         Err(e) => crate::logger::warn("writeback", &format!("开始{mode_label}检测失败 version_id={version_id}: {e}")),
@@ -3199,7 +3201,13 @@ pub fn set_version_user_path(
     // 让刚配好的用户目录按「全量新增」重新出现在候选里（方案：未配置→配置必定全失配）
     let requeued = db.with(|conn| {
         conn.execute(
-            "UPDATE transfer_tasks SET status='queued', stage='detect', updated_at=?1
+            "UPDATE transfer_tasks
+             SET status='queued',
+                 stage = CASE WHEN EXISTS (
+                     SELECT 1 FROM writeback_packages wp
+                     WHERE wp.task_id = transfer_tasks.id AND wp.manifest LIKE '%\"bg_missing\":true%'
+                 ) THEN 'detect_missing' ELSE 'detect' END,
+                 updated_at=?1
              WHERE version_id=?2 AND direction='writeback'
                AND status IN ('waiting_confirm','paused')",
             params![Db::now(), version_id],
@@ -3413,11 +3421,12 @@ fn load_launch_meta(conn: &Connection, version_id: i64) -> AppResult<LaunchMeta>
 /// v0.7.0 v2：解析版本层根目录（不含启动项），供 Steam 启动与插件启动链复用。
 ///
 /// - `ssd`：仓库内原地版本目录（离线 / 版本缺失先拦截，**不**读缓存池配置）；
-/// - `hdd`：缓存池内 `cache_entries(status='ok')` 落点（未缓存报「请先搬运」）。
+/// - `hdd`：缓存池内 `cache_entries(status='ok')` 落点（支持锚点自愈；彻底丢失按 1C 策略处理）。
 pub(crate) fn resolve_version_root(
     db: &Db,
     version_id: i64,
     meta: &LaunchMeta,
+    app: Option<&AppHandle>,
 ) -> AppResult<PathBuf> {
     if meta.storage_type == "ssd" {
         if meta.version_status != "ok" {
@@ -3435,19 +3444,59 @@ pub(crate) fn resolve_version_root(
         let root = repo_root.ok_or_else(|| AppError::LaunchFailed("仓库未连接".into()))?;
         return Ok(join_rel(&root, &meta.version_rel));
     }
-    let pool = cache::pool_root(db)?;
-    let dest_rel: Option<String> = db.with(|conn| {
-        Ok(conn
-            .query_row(
-                "SELECT dest_rel FROM cache_entries WHERE version_id=?1 AND status='ok'",
+    match cache::resolve_cache_version_root(db, version_id)? {
+        cache::CacheDirResolution::NotCached => {
+            Err(AppError::LaunchFailed("该版本尚未缓存，请先搬运".into()))
+        }
+        cache::CacheDirResolution::Found { root, .. } => Ok(root),
+        cache::CacheDirResolution::Missing { .. } => {
+            Err(handle_hdd_cache_dir_missing(app, db, version_id))
+        }
+    }
+}
+
+/// 1C 策略：点「启动」发现缓存目录彻底丢失（锚点也找不到）时：
+/// - 未配置用户路径：直接重置为未缓存（删除 `cache_entries`），返回 `(true, err)`；
+/// - 已配置用户路径：不自动重置，引导点「移出」回写或清除，返回 `(false, err)`。
+pub(crate) fn handle_hdd_cache_dir_missing_db(db: &Db, version_id: i64) -> (bool, AppError) {
+    let user_path = alter::load_user_path(db, version_id).ok().flatten();
+    if user_path.is_none() {
+        let _ = db.with(|conn| {
+            conn.execute(
+                "DELETE FROM cache_entries WHERE version_id=?1",
                 params![version_id],
-                |r| r.get(0),
-            )
-            .optional()?)
-    })?;
-    let dest_rel =
-        dest_rel.ok_or_else(|| AppError::LaunchFailed("该版本尚未缓存，请先搬运".into()))?;
-    Ok(cache::join_rel(&pool, &dest_rel))
+            )?;
+            Ok(())
+        });
+        (
+            true,
+            AppError::LaunchFailed(
+                "缓存池内目录已丢失，已重置为未缓存状态，请重新搬运".into(),
+            ),
+        )
+    } else {
+        (
+            false,
+            AppError::LaunchFailed(
+                "缓存池内目录已丢失，该版本已配置用户目录，请点击「移出」以回写存档或重置状态"
+                    .into(),
+            ),
+        )
+    }
+}
+
+fn handle_hdd_cache_dir_missing(
+    app: Option<&AppHandle>,
+    db: &Db,
+    version_id: i64,
+) -> AppError {
+    let (reset, err) = handle_hdd_cache_dir_missing_db(db, version_id);
+    if reset {
+        if let Some(a) = app {
+            let _ = a.emit("transfer://state", Option::<TransferTaskView>::None);
+        }
+    }
+    err
 }
 
 /// v0.7.0 v2：Steam AppID 解析（纯函数）：版本覆写 > 元数据 `workno` > 缺失报错。
@@ -3615,15 +3664,15 @@ fn spawn_launch_item(exe_abs: &Path, abs_str: &str) -> AppResult<()> {
 /// - `plugins`：`plugins::resolve_launcher_chain` 求值后按 `env → hook → exe` 串联拉起，
 ///   监控口径（是否计时 / `starting` 超时）由启动链声明决定。
 #[tauri::command]
-pub fn launch_game(state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
-    let res = launch_game_impl(&state, game_id);
+pub fn launch_game(app: AppHandle, state: State<'_, AppState>, game_id: i64) -> AppResult<()> {
+    let res = launch_game_impl(&app, &state, game_id);
     if let Err(e) = &res {
         crate::logger::warn("launch", &format!("启动失败 game_id={game_id}: {e}"));
     }
     res
 }
 
-fn launch_game_impl(state: &State<'_, AppState>, game_id: i64) -> AppResult<()> {
+fn launch_game_impl(app: &AppHandle, state: &State<'_, AppState>, game_id: i64) -> AppResult<()> {
     let db = &state.db;
     let version_id = launch_guard(db, &state.play, game_id)?;
 
@@ -3634,7 +3683,7 @@ fn launch_game_impl(state: &State<'_, AppState>, game_id: i64) -> AppResult<()> 
     // ---- 内置 Steam 启动 ----
     if meta.launch_mode == "steam" {
         let appid = resolve_steam_appid(db, &meta)?;
-        let version_root = resolve_version_root(db, version_id, &meta)?;
+        let version_root = resolve_version_root(db, version_id, &meta, Some(app))?;
         std::process::Command::new("explorer")
             .arg(format!("steam://rungameid/{appid}"))
             .spawn()
@@ -3652,7 +3701,7 @@ fn launch_game_impl(state: &State<'_, AppState>, game_id: i64) -> AppResult<()> 
 
     // ---- 插件启动器链（env → hook → exe） ----
     if meta.launch_mode == "plugins" {
-        let version_root = resolve_version_root(db, version_id, &meta)?;
+        let version_root = resolve_version_root(db, version_id, &meta, Some(app))?;
         // 启动项可为空（如「仅打开 MTool 主页」）：是否强制要求由启动链的 require_game_exe 决定
         let exe_rel = selected_executable_opt(db, version_id)?;
         let exe_abs = exe_rel
@@ -3703,6 +3752,15 @@ fn launch_game_impl(state: &State<'_, AppState>, game_id: i64) -> AppResult<()> 
         };
         db.with(|conn| resolve_ssd_launch_target(conn, version_id, &exe_rel, repo_root.as_deref()))?
     } else {
+        match cache::resolve_cache_version_root(db, version_id)? {
+            cache::CacheDirResolution::NotCached => {
+                return Err(AppError::LaunchFailed("该版本尚未缓存，请先搬运".into()));
+            }
+            cache::CacheDirResolution::Missing { .. } => {
+                return Err(handle_hdd_cache_dir_missing(Some(app), db, version_id));
+            }
+            cache::CacheDirResolution::Found { .. } => {}
+        }
         let pool = cache::pool_root(db)?;
         db.with(|conn| resolve_hdd_launch_target(conn, version_id, &exe_rel, &pool))?
     };
@@ -5159,6 +5217,10 @@ pub fn open_version_path(
     let repo_root = if target == "repo" {
         Some(resolve_repository(db, repository_id)?)
     } else {
+        // 打开缓存目录前先走统一锚点解析，若用户重命名过缓存池目录可自动找回并更新 dest_rel
+        if target == "cache" {
+            let _ = cache::resolve_cache_version_root(db, version_id);
+        }
         None
     };
     let pool = cache::pool_root(db).ok();
@@ -6989,6 +7051,46 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("test.db");
         (Db::open(&path).expect("open db"), dir)
+    }
+
+    #[test]
+    fn handle_hdd_cache_dir_missing_1c_branches() {
+        let (db, dir) = temp_db("1c_missing");
+        db.with(|c| {
+            c.execute_batch(
+                "INSERT INTO repositories(id,name,relative_root,created_at,cache_slot)
+                   VALUES(1,'R','',datetime('now'),1);
+                 INSERT INTO games(id,repository_id,relative_path,layout,display_name,size_bytes,
+                     status,created_at,updated_at)
+                   VALUES(1,1,'G','standard','G',0,'ok','x','x');
+                 INSERT INTO game_versions(id,game_id,relative_path,version_label,display_name,
+                     game_type,size_bytes,source,status,created_at,updated_at)
+                   VALUES(1,1,'G/V1','V1','V1','folder',0,'scan','ok','x','x');
+                 INSERT INTO game_versions(id,game_id,relative_path,version_label,display_name,
+                     game_type,size_bytes,source,status,created_at,updated_at,user_path)
+                   VALUES(2,1,'G/V2','V2','V2','folder',0,'scan','ok','x','x','C:/Saves/G');
+                 INSERT INTO cache_entries(repository_id,game_id,version_id,repo_no,dest_rel,
+                     size_bytes,file_count,status,created_at)
+                   VALUES(1,1,1,'R01','R01/G/V1',0,0,'ok','x'),
+                         (1,1,2,'R01','R01/G/V2',0,0,'ok','x');",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 版本 1 未配置 user_path → 重置为未缓存（删除 cache_entries）
+        let (reset1, err1) = handle_hdd_cache_dir_missing_db(&db, 1);
+        assert!(reset1);
+        assert!(matches!(err1, AppError::LaunchFailed(ref m) if m.contains("已重置为未缓存状态")));
+        assert!(!cache::is_cached(&db, 1).unwrap());
+
+        // 版本 2 已配置 user_path → 不自动重置，引导点「移出」
+        let (reset2, err2) = handle_hdd_cache_dir_missing_db(&db, 2);
+        assert!(!reset2);
+        assert!(matches!(err2, AppError::LaunchFailed(ref m) if m.contains("移出")));
+        assert!(cache::is_cached(&db, 2).unwrap());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 建一个「1 仓库 / 1 档案 / 1 版本」的最小夹具，返回 `(repository_id, game_id, version_id)`

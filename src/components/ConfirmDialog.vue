@@ -12,10 +12,16 @@ function onMask() {
       <div class="modal-title">{{ confirmState.title }}</div>
       <div class="modal-body">{{ confirmState.message }}</div>
       <div class="modal-actions">
-        <button @click="resolveConfirm(false)">取消</button>
+        <button @click="resolveConfirm('cancel')">{{ confirmState.cancelText }}</button>
+        <button
+          v-if="confirmState.secondaryText"
+          @click="resolveConfirm('secondary')"
+        >
+          {{ confirmState.secondaryText }}
+        </button>
         <button
           :class="confirmState.danger ? 'danger-solid' : 'primary'"
-          @click="resolveConfirm(true)"
+          @click="resolveConfirm('confirm')"
         >
           {{ confirmState.confirmText }}
         </button>

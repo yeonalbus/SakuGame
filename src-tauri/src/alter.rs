@@ -298,25 +298,29 @@ fn load_baseline(db: &Db, version_id: i64) -> AppResult<BaselineMap> {
 
 /// 递归扫描当前缓存池版本层根与用户路径，与变更组记录 / mtime 基线比对，产出候选集合。
 pub fn detect(db: &Db, version_id: i64) -> AppResult<WritebackCandidates> {
+    detect_with_options(db, version_id, false)
+}
+
+/// 同 `detect`，当 `allow_missing_bg == true` 且缓存池目录彻底丢失时，
+/// 降级为仅检测外部用户目录（UD）变动（跳过 BG 扫描与 deleted 误报）。
+pub fn detect_with_options(
+    db: &Db,
+    version_id: i64,
+    allow_missing_bg: bool,
+) -> AppResult<WritebackCandidates> {
     let meta = cache::load_version_meta(db, version_id)?;
-    let pool = cache::pool_root(db)?;
-    let dest_rel: Option<String> = db.with(|conn| {
-        Ok(conn
-            .query_row(
-                "SELECT dest_rel FROM cache_entries WHERE version_id=?1 AND status='ok'",
-                params![version_id],
-                |r| r.get(0),
-            )
-            .optional()?)
-    })?;
-    let dest_rel = dest_rel
-        .ok_or_else(|| AppError::InvalidInput("该版本不在缓存池中，无法移出".into()))?;
-    let version_root = join_rel(&pool, &dest_rel);
-    if !version_root.is_dir() {
-        return Err(AppError::InvalidInput(
-            "缓存池内目录已丢失，请重新搬运后再试".into(),
-        ));
-    }
+    let (version_root, bg_missing) = match cache::resolve_cache_version_root(db, version_id)? {
+        cache::CacheDirResolution::NotCached => {
+            return Err(AppError::InvalidInput("该版本不在缓存池中，无法移出".into()));
+        }
+        cache::CacheDirResolution::Found { root, .. } => (Some(root), false),
+        cache::CacheDirResolution::Missing { .. } => {
+            if !allow_missing_bg {
+                return Err(AppError::CacheDirMissing);
+            }
+            (None, true)
+        }
+    };
 
     let user_path = load_user_path(db, version_id)?;
     let up_state = user_path_state(user_path.as_deref());
@@ -329,7 +333,10 @@ pub fn detect(db: &Db, version_id: i64) -> AppResult<WritebackCandidates> {
     let ud_baseline_ready = baseline.keys().any(|(scope, _)| scope == "ud");
     let baseline_ready = bg_baseline_ready;
 
-    let bg_now = scan_files(&version_root, Some(ALTER_DIR))?;
+    let bg_now = match version_root.as_deref() {
+        Some(root) => scan_files(root, Some(ALTER_DIR))?,
+        None => Vec::new(),
+    };
     let ud_now = if up_state == "ok" {
         scan_files(Path::new(user_path.as_deref().unwrap_or_default()), None)?
     } else {
@@ -348,6 +355,10 @@ pub fn detect(db: &Db, version_id: i64) -> AppResult<WritebackCandidates> {
 
     // 1) 已入库文件：hash 严格口径（内容变了 → required，必须回写）
     for row in &alter_rows {
+        // 本体目录已丢失时跳过 BG，避免把所有已入库 BG 误报为 deleted
+        if bg_missing && row.scope == "bg" {
+            continue;
+        }
         // 用户路径不可达时跳过 UD，避免全量误报为删除
         if row.scope == "ud" && up_state != "ok" {
             continue;
@@ -355,8 +366,9 @@ pub fn detect(db: &Db, version_id: i64) -> AppResult<WritebackCandidates> {
         let current = find_file(&bg_now, &ud_now, &row.scope, &row.rel_path);
         match current {
             Some(f) => {
+                let base_root = version_root.as_deref().unwrap_or_else(|| Path::new(""));
                 let path = current_path(
-                    &version_root,
+                    base_root,
                     user_path.as_deref(),
                     &row.scope,
                     &row.rel_path,
@@ -376,7 +388,7 @@ pub fn detect(db: &Db, version_id: i64) -> AppResult<WritebackCandidates> {
 
     // 2) 游戏本体：mtime 基线门槛。本体一定存在于 HDD，未变的文件不回写也不必列出。
     //    已入库文件已在 1) 用 hash 判定，这里只看「未入库」的当前文件。
-    if bg_baseline_ready {
+    if bg_baseline_ready && !bg_missing {
         let bg_alter: HashSet<&str> = alter_rows
             .iter()
             .filter(|r| r.scope == "bg")
@@ -484,6 +496,7 @@ pub fn detect(db: &Db, version_id: i64) -> AppResult<WritebackCandidates> {
             Some(hidden.join("；"))
         },
         keep_cache: false,
+        bg_missing,
     })
 }
 
@@ -729,7 +742,12 @@ pub fn run_writeback(app: Option<&AppHandle>, db: &Db, task_id: i64) -> AppResul
     })?;
     let manifest = load_confirmed_manifest(db, task_id)?;
 
-    let version_root = join_rel(&pool, &dest_rel_of(db, version_id)?);
+    let (version_root, bg_missing) = match cache::resolve_cache_version_root(db, version_id)? {
+        cache::CacheDirResolution::Found { root, .. } => (root, false),
+        cache::CacheDirResolution::Missing { .. } | cache::CacheDirResolution::NotCached => {
+            (pool.clone(), true)
+        }
+    };
 
     // ---- ① 提取到 .waiting/<task_id>/staged/ ----
     set_stage(app, db, task_id, "extract")?;
@@ -798,46 +816,50 @@ pub fn run_writeback(app: Option<&AppHandle>, db: &Db, task_id: i64) -> AppResul
 
     // ---- ② 写回 HDD SakuAlter：合并既有内容 → 全量 Blake3 校验 → 整体原子换入 ----
     // 校验通过前绝不清理缓存池副本；校验失败也不触碰原 SakuAlter
-    set_stage(app, db, task_id, "store")?;
-    if let Err(e) = apply_manifest(db, &final_manifest) {
-        if let AppError::VerifyMismatch {
-            failed_files,
-            failed_details,
-        } = &e
-        {
-            let msg = crate::hdd_writer::summarize_verify_failures(failed_details);
-            let failed_json = serde_json::to_string(failed_files).unwrap_or_default();
-            let details_json = serde_json::to_string(failed_details).unwrap_or_default();
-            let _ = db.with(|conn| {
-                conn.execute(
-                    "UPDATE transfer_tasks SET status='error', error_message=?1,
-                        failed_files=?2, failed_details=?3, updated_at=?4 WHERE id=?5",
-                    params![msg, failed_json, details_json, Db::now(), task_id],
-                )?;
-                Ok(())
-            });
-            crate::logger::error(
-                "writeback",
-                &format!(
-                    "回写校验失败 task_id={task_id} {msg} | {}",
-                    crate::hdd_writer::format_verify_log_details(failed_details, 20)
-                ),
-            );
-            crate::transfer::emit_task_state(app, db, task_id);
-            return Ok(());
+    // 若缓存目录已丢失且本次回写清单为空（0 文件），直接跳过写仓（仓库离线时也能顺利重置状态）
+    if !final_manifest.files.is_empty() || !bg_missing {
+        set_stage(app, db, task_id, "store")?;
+        if let Err(e) = apply_manifest(db, &final_manifest) {
+            if let AppError::VerifyMismatch {
+                failed_files,
+                failed_details,
+            } = &e
+            {
+                let msg = crate::hdd_writer::summarize_verify_failures(failed_details);
+                let failed_json = serde_json::to_string(failed_files).unwrap_or_default();
+                let details_json = serde_json::to_string(failed_details).unwrap_or_default();
+                let _ = db.with(|conn| {
+                    conn.execute(
+                        "UPDATE transfer_tasks SET status='error', error_message=?1,
+                            failed_files=?2, failed_details=?3, updated_at=?4 WHERE id=?5",
+                        params![msg, failed_json, details_json, Db::now(), task_id],
+                    )?;
+                    Ok(())
+                });
+                crate::logger::error(
+                    "writeback",
+                    &format!(
+                        "回写校验失败 task_id={task_id} {msg} | {}",
+                        crate::hdd_writer::format_verify_log_details(failed_details, 20)
+                    ),
+                );
+                crate::transfer::emit_task_state(app, db, task_id);
+                return Ok(());
+            }
+            return Err(e);
         }
-        return Err(e);
     }
 
     // ---- ③ 落位成功后的收尾：仅同步存档时保留缓存并刷新已回写文件的基线；否则清理缓存池副本与记账 ----
-    if keep_cache {
+    if keep_cache && !bg_missing {
         refresh_synced_baseline(db, version_id, &version_root, user_path.as_deref(), &final_manifest.files)?;
     } else {
         set_stage(app, db, task_id, "clean")?;
-        let dest_rel = dest_rel_of(db, version_id)?;
-        let pool_version_root = join_rel(&pool, &dest_rel);
-        if pool_version_root.exists() {
-            std::fs::remove_dir_all(extend_path(&pool_version_root))?;
+        if let Ok(dest_rel) = dest_rel_of(db, version_id) {
+            let pool_version_root = join_rel(&pool, &dest_rel);
+            if pool_version_root.exists() {
+                std::fs::remove_dir_all(extend_path(&pool_version_root))?;
+            }
         }
         db.with(|conn| {
             conn.execute("DELETE FROM cache_entries WHERE version_id=?1", params![version_id])?;
@@ -1972,6 +1994,117 @@ mod tests {
             next.files.iter().any(|f| f.rel_path == "skip.dat"),
             "未勾选文件仍应检出"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cache_anchor_recovery_and_reconcile_self_heal() {
+        let (db, base) = seed_db("cache_anchor_heal");
+        let pool = cache::pool_root(&db).unwrap();
+        let orig = pool.join("R01/G/Ver");
+        std::fs::create_dir_all(&orig).unwrap();
+        anchor::ensure_anchor(&orig, "g-uuid", "v-uuid").unwrap();
+
+        // 1. 原路径存在时走快路径，不被同池副本抢占
+        let dup = pool.join("R01/G/VerCopy");
+        std::fs::create_dir_all(&dup).unwrap();
+        anchor::ensure_anchor(&dup, "g-uuid", "v-uuid").unwrap();
+        let res = cache::resolve_cache_version_root(&db, 1).unwrap();
+        assert_eq!(
+            res,
+            cache::CacheDirResolution::Found {
+                root: orig.clone(),
+                dest_rel: "R01/G/Ver".into(),
+                recovered: false,
+            }
+        );
+
+        // 2. 删除副本并重命名原目录：resolve_cache_version_root 自动按锚点找回并写回 dest_rel
+        std::fs::remove_dir_all(&dup).unwrap();
+        let renamed = pool.join("R01/G_Renamed/Ver_Renamed");
+        std::fs::create_dir_all(renamed.parent().unwrap()).unwrap();
+        std::fs::rename(&orig, &renamed).unwrap();
+        let res = cache::resolve_cache_version_root(&db, 1).unwrap();
+        assert_eq!(
+            res,
+            cache::CacheDirResolution::Found {
+                root: renamed.clone(),
+                dest_rel: "R01/G_Renamed/Ver_Renamed".into(),
+                recovered: true,
+            }
+        );
+
+        // 3. 再次重命名并用 reconcile 对账：应自愈保持 status='ok'
+        let renamed2 = pool.join("R01/G_Renamed/Ver_Renamed2");
+        std::fs::rename(&renamed, &renamed2).unwrap();
+        cache::reconcile(&db).unwrap();
+        let (status, dest_rel): (String, String) = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT status, dest_rel FROM cache_entries WHERE version_id=1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(status, "ok");
+        assert_eq!(dest_rel, "R01/G_Renamed/Ver_Renamed2");
+
+        // 4. 彻底删除目录后对账：置 missing
+        std::fs::remove_dir_all(&renamed2).unwrap();
+        cache::reconcile(&db).unwrap();
+        let status: String = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT status FROM cache_entries WHERE version_id=1",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(status, "missing");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn detect_with_options_allows_missing_bg_without_false_deleted() {
+        let (db, base) = seed_db("detect_missing_bg");
+        let ud_dir = base.join("user_saves");
+        std::fs::create_dir_all(&ud_dir).unwrap();
+        std::fs::write(ud_dir.join("new_ud.sav"), b"SAVE").unwrap();
+
+        // 写入已入库 BG 与基线 BG、以及用户路径
+        db.with(|c| {
+            c.execute(
+                "UPDATE game_versions SET user_path=?1 WHERE id=1",
+                params![ud_dir.to_string_lossy().as_ref()],
+            )?;
+            c.execute(
+                "INSERT INTO alter_files(version_id,scope,rel_path,size_bytes,hash,updated_at)
+                 VALUES(1,'bg','bg_tracked.dat',3,'deadbeef','x')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO mtime_baseline(version_id,scope,rel_path,size_bytes,mtime_ms)
+                 VALUES(1,'bg','bg_base.dat',4,1000)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 缓存池目录不存在时：默认 detect 返回 CacheDirMissing
+        let err = detect(&db, 1).unwrap_err();
+        assert!(matches!(err, AppError::CacheDirMissing), "实际: {err}");
+
+        // 降级检测：跳过 BG，不误报 deleted，正常检出 UD 改动
+        let cand = detect_with_options(&db, 1, true).unwrap();
+        assert!(cand.bg_missing);
+        assert!(cand.deleted.is_empty(), "不应把 BG 误报为 deleted: {:?}", cand.deleted);
+        assert_eq!(cand.files.len(), 1);
+        assert_eq!(cand.files[0].scope, "ud");
+        assert_eq!(cand.files[0].rel_path, "new_ud.sav");
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

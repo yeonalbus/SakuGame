@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, errorText, onTransferState } from "../api";
 import { askConfirm } from "../confirm";
+import { startWritebackWithMissingFallback } from "../writeback";
 import ArchiveToHddDialog from "../components/ArchiveToHddDialog.vue";
 import GameCard from "../components/GameCard.vue";
 import HomeFilterPanel from "../components/HomeFilterPanel.vue";
@@ -524,18 +525,24 @@ async function ctxWriteback(keepCache: boolean) {
   );
   if (!ok) return;
   try {
-    const tid = await api.startWriteback(cachedVer.id, keepCache);
-    if (keepCache) pendingCtxWritebackId.value = tid;
-    emit("toast", keepCache ? "已开始检测变动" : "已开始检测变更组");
+    const out = await startWritebackWithMissingFallback(
+      cachedVer.id,
+      keepCache,
+      cachedVer.display_name,
+    );
+    if (!out) return;
+    const { taskId: tid, effectiveKeepCache } = out;
+    if (effectiveKeepCache) pendingCtxWritebackId.value = tid;
+    emit("toast", effectiveKeepCache ? "已开始检测变动" : "已开始检测变更组");
     window.setTimeout(async () => {
-      if (keepCache && pendingCtxWritebackId.value !== tid) return;
+      if (effectiveKeepCache && pendingCtxWritebackId.value !== tid) return;
       const list = await api.listTransfers().catch(() => []);
       const hit = list.find((t) => t.task_id === tid);
       if (hit?.status === "waiting_confirm") {
         pendingCtxWritebackId.value = null;
         wbTaskId.value = hit.task_id;
         wbDialogOpen.value = true;
-      } else if (keepCache && hit?.status === "done" && hit.total_files === 0) {
+      } else if (effectiveKeepCache && hit?.status === "done" && hit.total_files === 0) {
         pendingCtxWritebackId.value = null;
         emit("toast", "未检测到新增或修改的文件，无需回写");
       }

@@ -913,6 +913,9 @@ pub struct WritebackCandidates {
     /// true = 仅同步存档（不移出缓存）；false = 移出回写
     #[serde(default)]
     pub keep_cache: bool,
+    /// true = 缓存池内本体目录已丢失，本次仅检测外部用户目录（UD）变动
+    #[serde(default)]
+    pub bg_missing: bool,
 }
 
 /// 变更组摘要（详情页展示）

@@ -558,6 +558,8 @@ export interface WritebackCandidates {
   hidden_note: string | null;
   /** true = 仅同步存档（不移出缓存）；false = 移出回写 */
   keep_cache?: boolean;
+  /** true = 缓存池内本体目录已丢失，本次仅检测外部用户目录（UD）变动 */
+  bg_missing?: boolean;
 }
 
 /** 变更组摘要（详情页配置抽屉） */

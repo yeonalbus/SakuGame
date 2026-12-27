@@ -294,6 +294,7 @@ async function cancel() {
                 {{ requiredCount }} 个已入库文件内容已变更，确认后将直接回写。
               </template>
               <template v-else-if="hasFiles">请勾选需要存入 SakuAlter 的文件。</template>
+              <template v-else-if="plan?.bg_missing">没有检测到需要回写的外部存档，确认后将直接重置为未缓存状态。</template>
               <template v-else>没有检测到需要回写的文件，确认后将直接移除缓存副本。</template>
             </template>
           </p>
@@ -306,6 +307,9 @@ async function cancel() {
 
         <template v-else-if="plan">
           <!-- 状态提示 -->
+          <div v-if="plan.bg_missing" class="wb-warn">
+            缓存池内游戏目录已丢失，本次仅检测外部用户目录（UD）变动；确认后将回写已选文件并重置为未缓存状态。
+          </div>
           <template v-if="plan.user_path_state === 'unset'">
             <div v-if="detected && detected.candidates.length > 0" class="wb-detect-box">
               <div class="wb-detect-head">
@@ -372,7 +376,7 @@ async function cancel() {
           <div v-else-if="plan.user_path_state === 'unreachable'" class="wb-warn">
             用户路径不可达：{{ plan.user_path }}，已跳过用户目录检测
           </div>
-          <div v-if="!plan.baseline_ready" class="wb-warn">
+          <div v-if="!plan.baseline_ready && !plan.bg_missing" class="wb-warn">
             该版本未建立 mtime 基线（v2.1 之前的旧缓存）：游戏本体内的变动无法检测，
             建议先取消并重新搬运一次（搬运会建立基线）。用户路径若已配置，本次仍会列出其全部文件。
           </div>

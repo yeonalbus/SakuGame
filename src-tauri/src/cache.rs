@@ -388,24 +388,213 @@ pub fn repo_dir(root: &Path, repo_slot: i64) -> PathBuf {
 }
 
 // ---------------------------------------------------------------------------
+// 池内锚点检索与统一路径解析
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CacheDirResolution {
+    NotCached,
+    Found {
+        root: PathBuf,
+        dest_rel: String,
+        recovered: bool,
+    },
+    Missing {
+        dest_rel: String,
+    },
+}
+
+fn cache_anchor_matches(dir: &Path, version_uuid: &str) -> bool {
+    crate::anchor::read_anchor(&crate::anchor::anchor_path(dir))
+        .map(|a| a.version_uuid == version_uuid)
+        .unwrap_or(false)
+}
+
+fn strip_extended_prefix(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p.to_path_buf()
+    }
+}
+
+fn rel_under_pool(pool: &Path, dir: &Path) -> Option<String> {
+    let clean_pool = strip_extended_prefix(pool);
+    let clean_dir = strip_extended_prefix(dir);
+    let rel = clean_dir.strip_prefix(&clean_pool).ok()?;
+    let rel_str = rel
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_matches('/')
+        .to_string();
+    if rel_str.is_empty() {
+        None
+    } else {
+        Some(rel_str)
+    }
+}
+
+/// 在缓存池根目录下浅层检索（最多 3 层）携带指定 `version_uuid` 的 `.SakuAnchor.json`。
+/// 跳过以 `.` 开头的隐藏/临时目录（如 `.waiting`），绝不递归游戏本体深层目录。
+pub fn find_cache_dir_by_anchor(pool: &Path, version_uuid: &str) -> Option<(PathBuf, String)> {
+    if version_uuid.is_empty() || !extend_path(pool).is_dir() {
+        return None;
+    }
+    let l1_entries = std::fs::read_dir(extend_path(pool)).ok()?;
+    for e1 in l1_entries.flatten() {
+        let p1 = e1.path();
+        if !extend_path(&p1).is_dir()
+            || e1.file_name().to_string_lossy().starts_with('.')
+        {
+            continue;
+        }
+        if cache_anchor_matches(&p1, version_uuid) {
+            if let Some(rel) = rel_under_pool(pool, &p1) {
+                return Some((join_rel(pool, &rel), rel));
+            }
+        }
+        let Ok(l2_entries) = std::fs::read_dir(extend_path(&p1)) else {
+            continue;
+        };
+        for e2 in l2_entries.flatten() {
+            let p2 = e2.path();
+            if !extend_path(&p2).is_dir()
+                || e2.file_name().to_string_lossy().starts_with('.')
+            {
+                continue;
+            }
+            if cache_anchor_matches(&p2, version_uuid) {
+                if let Some(rel) = rel_under_pool(pool, &p2) {
+                    return Some((join_rel(pool, &rel), rel));
+                }
+            }
+            let Ok(l3_entries) = std::fs::read_dir(extend_path(&p2)) else {
+                continue;
+            };
+            for e3 in l3_entries.flatten() {
+                let p3 = e3.path();
+                if !extend_path(&p3).is_dir()
+                    || e3.file_name().to_string_lossy().starts_with('.')
+                {
+                    continue;
+                }
+                if cache_anchor_matches(&p3, version_uuid) {
+                    if let Some(rel) = rel_under_pool(pool, &p3) {
+                        return Some((join_rel(pool, &rel), rel));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 统一解析已缓存版本的缓存池目录：
+/// 1. 快路径：`dest_rel` 对应目录存在 → 直接返回（绝不扫锚点）；
+/// 2. 锚点兜底：按 `version_uuid` 在缓存池浅层找回并写回 `cache_entries.dest_rel`；
+/// 3. 均未命中 → `Missing`。
+pub fn resolve_cache_version_root(db: &Db, version_id: i64) -> AppResult<CacheDirResolution> {
+    let pool = pool_root(db)?;
+    let row: Option<(i64, String, String)> = db.with(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT ce.id, ce.dest_rel, COALESCE(v.version_uuid, '')
+                 FROM cache_entries ce
+                 JOIN game_versions v ON v.id = ce.version_id
+                 WHERE ce.version_id=?1 AND ce.status='ok'",
+                params![version_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    })?;
+    let Some((entry_id, dest_rel, version_uuid)) = row else {
+        return Ok(CacheDirResolution::NotCached);
+    };
+    let candidate = join_rel(&pool, &dest_rel);
+    if extend_path(&candidate).is_dir() {
+        return Ok(CacheDirResolution::Found {
+            root: candidate,
+            dest_rel,
+            recovered: false,
+        });
+    }
+    if !version_uuid.is_empty() {
+        if let Some((new_root, new_rel)) = find_cache_dir_by_anchor(&pool, &version_uuid) {
+            db.with(|conn| {
+                conn.execute(
+                    "UPDATE cache_entries SET dest_rel=?1, last_verified_at=?2 WHERE id=?3",
+                    params![new_rel, Db::now(), entry_id],
+                )?;
+                Ok(())
+            })?;
+            crate::logger::info(
+                "cache",
+                &format!(
+                    "缓存池目录已通过锚点找回并更新路径 version_id={version_id}: {dest_rel} -> {new_rel}"
+                ),
+            );
+            return Ok(CacheDirResolution::Found {
+                root: new_root,
+                dest_rel: new_rel,
+                recovered: true,
+            });
+        }
+    }
+    Ok(CacheDirResolution::Missing { dest_rel })
+}
+
+// ---------------------------------------------------------------------------
 // 对账与清理
 // ---------------------------------------------------------------------------
 
-/// 启动对账：记录在、目录不在 → missing
+/// 启动对账：记录在、目录不在 → 先按池内锚点找回，仍找不到再置 missing
 pub fn reconcile(db: &Db) -> AppResult<()> {
     let cfg = load_config(db)?;
     let Some(root) = cfg.root else {
         return Ok(());
     };
     let root = PathBuf::from(root);
-    let rows: Vec<(i64, String)> = db.with(|conn| {
-        let mut stmt = conn.prepare("SELECT id, dest_rel FROM cache_entries WHERE status='ok'")?;
-        let it = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    let rows: Vec<(i64, i64, String, String)> = db.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT ce.id, ce.version_id, ce.dest_rel, COALESCE(v.version_uuid, '')
+             FROM cache_entries ce
+             JOIN game_versions v ON v.id = ce.version_id
+             WHERE ce.status='ok'",
+        )?;
+        let it = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
         Ok(it.filter_map(|r| r.ok()).collect())
     })?;
-    for (id, rel) in rows {
+    for (id, version_id, rel, version_uuid) in rows {
         let dir = join_rel(&root, &rel);
-        if !dir.exists() {
+        if !extend_path(&dir).is_dir() {
+            if !version_uuid.is_empty() {
+                if let Some((_, new_rel)) = find_cache_dir_by_anchor(&root, &version_uuid) {
+                    db.with(|conn| {
+                        conn.execute(
+                            "UPDATE cache_entries SET dest_rel=?1, last_verified_at=?2 WHERE id=?3",
+                            params![new_rel, Db::now(), id],
+                        )?;
+                        Ok(())
+                    })?;
+                    crate::logger::info(
+                        "cache",
+                        &format!(
+                            "启动对账通过锚点找回缓存目录 version_id={version_id}: {rel} -> {new_rel}"
+                        ),
+                    );
+                    continue;
+                }
+            }
             db.with(|conn| {
                 conn.execute(
                     "UPDATE cache_entries SET status='missing', last_verified_at=?1 WHERE id=?2",

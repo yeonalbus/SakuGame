@@ -561,8 +561,9 @@ fn run_writeback_task(
     let Some(version_id) = task.version_id else {
         return Err(AppError::InvalidInput("回写任务缺少版本 ID".into()));
     };
-    if stage.is_empty() || stage == "detect" {
-        let candidates = crate::alter::detect(db, version_id)?;
+    if stage.is_empty() || stage == "detect" || stage == "detect_missing" {
+        let allow_missing = stage == "detect_missing";
+        let candidates = crate::alter::detect_with_options(db, version_id, allow_missing)?;
         let has_detected_user_paths = if candidates.user_path_state == "unset" {
             match crate::save_watch::probe_version_user_paths(db, version_id) {
                 Ok(res) => !res.candidates.is_empty(),
@@ -2192,7 +2193,12 @@ pub fn list_tasks(db: &Db) -> AppResult<Vec<TransferTaskView>> {
 /// v2.1：创建回写任务（`direction=writeback`，`stage=detect`）。
 /// `keep_cache=true` 时仅同步存档，不移出缓存副本；`keep_cache=false` 时回写并移出缓存。
 /// 调度器启动后先做检测，完成后停在 `waiting_confirm` 并释放额度（`keep_cache=true` 且 0 变更直接 `done`）。
-pub fn start_writeback(engine: &TransferEngine, version_id: i64, keep_cache: bool) -> AppResult<i64> {
+pub fn start_writeback(
+    engine: &TransferEngine,
+    version_id: i64,
+    keep_cache: bool,
+    allow_missing_cache: bool,
+) -> AppResult<i64> {
     let db = &engine.db;
     let meta = cache::load_version_meta(db, version_id)?;
     // v0.7.0：SSD 仓库没有缓存副本可回写（commands 层已拦，这里兜底）
@@ -2204,22 +2210,25 @@ pub fn start_writeback(engine: &TransferEngine, version_id: i64, keep_cache: boo
     if meta.game_type == "archive" {
         return Err(AppError::ArchiveUnsupported);
     }
-    if !cache::is_cached(db, version_id)? {
-        return Err(AppError::InvalidInput("该版本不在缓存池中，无法执行回写".into()));
-    }
     if cache::has_active_task(db, version_id)? {
         return Err(AppError::TransferBusy);
     }
-    let dest_rel: String = db.with(|conn| {
-        Ok(conn
-            .query_row(
-                "SELECT dest_rel FROM cache_entries WHERE version_id=?1 AND status='ok'",
-                params![version_id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| AppError::InvalidInput("该版本不在缓存池中，无法执行回写".into()))?)
-    })?;
+    let (dest_rel, stage, effective_keep_cache) =
+        match cache::resolve_cache_version_root(db, version_id)? {
+            cache::CacheDirResolution::NotCached => {
+                return Err(AppError::InvalidInput("该版本不在缓存池中，无法执行回写".into()));
+            }
+            cache::CacheDirResolution::Found { dest_rel, .. } => {
+                (dest_rel, "detect", keep_cache)
+            }
+            cache::CacheDirResolution::Missing { dest_rel } => {
+                if !allow_missing_cache {
+                    return Err(AppError::CacheDirMissing);
+                }
+                // 目录已丢失时走「回写并清除」，强制不保留缓存
+                (dest_rel, "detect_missing", false)
+            }
+        };
 
     // 用基线规模估算档位（检测阶段不预先全扫）
     let (files, bytes): (i64, i64) = db.with(|conn| {
@@ -2236,14 +2245,14 @@ pub fn start_writeback(engine: &TransferEngine, version_id: i64, keep_cache: boo
         Ok((f.max(1), b))
     })?;
     let concurrency = pick_concurrency(files);
-    let keep_cache_int: i64 = if keep_cache { 1 } else { 0 };
+    let keep_cache_int: i64 = if effective_keep_cache { 1 } else { 0 };
 
     let task_id = db.with(|conn| {
         conn.execute(
             "INSERT INTO transfer_tasks(repository_id, game_id, version_id, repo_no, source_rel,
                 dest_rel, total_bytes, total_files, written_bytes, written_files, concurrency,
                 direction, stage, status, keep_cache, created_at, updated_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0,0,?9,'writeback','detect','queued',?10,?11,?11)",
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0,0,?9,'writeback',?10,'queued',?11,?12,?12)",
             params![
                 meta.repository_id,
                 meta.game_id,
@@ -2254,6 +2263,7 @@ pub fn start_writeback(engine: &TransferEngine, version_id: i64, keep_cache: boo
                 bytes,
                 files,
                 concurrency,
+                stage,
                 keep_cache_int,
                 Db::now()
             ],
@@ -2289,11 +2299,24 @@ pub fn resume_task(engine: &TransferEngine, task_id: i64) -> AppResult<()> {
                 "只有暂停中的任务可以恢复".into(),
             ));
         }
+        let next_stage: Option<String> = conn
+            .query_row(
+                "SELECT CASE
+                    WHEN direction='writeback' THEN
+                        CASE WHEN EXISTS (
+                            SELECT 1 FROM writeback_packages wp
+                            WHERE wp.task_id = transfer_tasks.id AND wp.manifest LIKE '%\"bg_missing\":true%'
+                        ) THEN 'detect_missing' ELSE 'detect' END
+                    ELSE stage
+                 END
+                 FROM transfer_tasks WHERE id=?1",
+                params![task_id],
+                |r| r.get(0),
+            )
+            .optional()?;
         conn.execute(
-            "UPDATE transfer_tasks SET status='queued', updated_at=?1,
-                stage = CASE WHEN direction='writeback' THEN 'detect' ELSE stage END
-             WHERE id=?2",
-            params![Db::now(), task_id],
+            "UPDATE transfer_tasks SET status='queued', updated_at=?1, stage=?2 WHERE id=?3",
+            params![Db::now(), next_stage, task_id],
         )?;
         Ok(())
     })?;
@@ -2383,7 +2406,7 @@ pub fn retry_task(engine: &TransferEngine, task_id: i64) -> AppResult<i64> {
         Ok(())
     })?;
     if task.direction.as_str() == "writeback" {
-        return start_writeback(engine, version_id, task.keep_cache);
+        return start_writeback(engine, version_id, task.keep_cache, false);
     }
     start_transfer(engine, version_id)
 }
@@ -2570,11 +2593,84 @@ mod tests {
             matches!(err, AppError::InvalidInput(ref m) if m == "SSD 仓库直接原地启动，无需缓存池操作"),
             "搬运入口应拒绝 SSD 仓库，实际: {err}"
         );
-        let err = start_writeback(&engine, 1, false).unwrap_err();
+        let err = start_writeback(&engine, 1, false, false).unwrap_err();
         assert!(
             matches!(err, AppError::InvalidInput(ref m) if m == "SSD 仓库直接原地启动，无需缓存池操作"),
             "回写入口应拒绝 SSD 仓库，实际: {err}"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn start_writeback_missing_cache_guard_and_clear_on_empty() {
+        let (base, pool, engine, _task_id) = setup("wb_missing_guard");
+        // 清理 setup 预建的在途搬运任务，并将版本标记为已缓存（缓存池中故意不建目录）
+        engine
+            .db
+            .with(|conn| {
+                conn.execute("DELETE FROM transfer_tasks", [])?;
+                conn.execute(
+                    "INSERT INTO cache_entries(repository_id,game_id,version_id,repo_no,dest_rel,
+                        size_bytes,file_count,status,created_at)
+                     VALUES(1,1,1,'R01','R01/G001/Ver1',10,1,'ok','x')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        // 1. allow_missing_cache = false：返回 CacheDirMissing，且不插入脏任务
+        let err = start_writeback(&engine, 1, false, false).unwrap_err();
+        assert!(matches!(err, AppError::CacheDirMissing), "实际: {err}");
+        let task_count: i64 = engine
+            .db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM transfer_tasks WHERE direction='writeback'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(task_count, 0, "失败时不得残留脏任务");
+
+        // 2. allow_missing_cache = true（即使从 keep_cache=true 传入）：强制 keep_cache=0，stage='detect_missing'
+        let tid = start_writeback(&engine, 1, true, true).unwrap();
+        let (stage, keep_cache): (Option<String>, i64) = engine
+            .db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT stage, keep_cache FROM transfer_tasks WHERE id=?1",
+                    params![tid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(stage.as_deref(), Some("detect_missing"));
+        assert_eq!(keep_cache, 0);
+
+        // 3. 降级检测 + 空确认 + 仓库目录完全删除（模拟仓库离线）下仍能完成清除并重置状态
+        let cand = crate::alter::detect_with_options(&engine.db, 1, true).unwrap();
+        assert!(cand.bg_missing);
+        crate::alter::save_plan(&engine.db, tid, 1, &cand).unwrap();
+        crate::alter::confirm(&engine.db, tid, &[]).unwrap();
+        let _ = std::fs::remove_dir_all(base.join("repo"));
+        crate::alter::run_writeback(None, &engine.db, tid).unwrap();
+
+        let status: String = engine
+            .db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT status FROM transfer_tasks WHERE id=?1",
+                    params![tid],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        let cached = cache::is_cached(&engine.db, 1).unwrap();
+        assert_eq!(status, "done");
+        assert!(!cached, "回写并清除后应重置为未缓存");
+        let _ = std::fs::remove_dir_all(&pool);
         let _ = std::fs::remove_dir_all(&base);
     }
 

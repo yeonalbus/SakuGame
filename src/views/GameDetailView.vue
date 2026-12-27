@@ -14,6 +14,7 @@ import {
   onTransferState,
 } from "../api";
 import { askConfirm } from "../confirm";
+import { startWritebackWithMissingFallback } from "../writeback";
 import { FALLBACK_OPTION, normalizeWorkType } from "../homeFilterState";
 import { renderNoteBody, renderNoteHeading } from "../noteMarkdown";
 import { setContainerScrollTop } from "../scrollMemory";
@@ -1199,6 +1200,7 @@ async function onPrimary(v: GameVersionRow) {
       await loadStates();
     } catch (e) {
       emit("toast", errorText(e), true);
+      void loadStates();
     } finally {
       busyVersion.value = 0;
     }
@@ -1307,18 +1309,20 @@ async function syncWritebackOf(v: GameVersionRow) {
   );
   if (!ok) return;
   try {
-    const tid = await api.startWriteback(v.id, true);
-    pendingSyncTaskId.value = tid;
+    const out = await startWritebackWithMissingFallback(v.id, true, v.display_name);
+    if (!out) return;
+    const { taskId: tid, effectiveKeepCache } = out;
+    if (effectiveKeepCache) pendingSyncTaskId.value = tid;
     await loadStates();
-    emit("toast", "已开始检测变动");
+    emit("toast", effectiveKeepCache ? "已开始检测变动" : "已开始检测外部存档");
     window.setTimeout(async () => {
-      if (pendingSyncTaskId.value !== tid) return;
+      if (effectiveKeepCache && pendingSyncTaskId.value !== tid) return;
       await loadStates();
       const t = versionStates.value[v.id]?.task;
       if (t?.task_id === tid && t.status === "waiting_confirm") {
         pendingSyncTaskId.value = null;
         openDialog(t.task_id);
-      } else if (t?.task_id === tid && t.status === "done" && t.total_files === 0) {
+      } else if (effectiveKeepCache && t?.task_id === tid && t.status === "done" && t.total_files === 0) {
         pendingSyncTaskId.value = null;
         emit("toast", "未检测到新增或修改的文件，无需回写");
       }
@@ -1336,7 +1340,8 @@ async function removeCacheOf(v: GameVersionRow) {
   );
   if (!ok) return;
   try {
-    await api.startWriteback(v.id, false);
+    const out = await startWritebackWithMissingFallback(v.id, false, v.display_name);
+    if (!out) return;
     await loadStates();
     emit("toast", "已开始检测变更组");
     window.setTimeout(async () => {
