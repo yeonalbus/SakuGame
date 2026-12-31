@@ -2,6 +2,7 @@ import { createApp } from "vue";
 import App from "./App.vue";
 import { api } from "./api";
 import { vMaskClose } from "./maskClose";
+import { vTextareaHeight } from "./textareaHeight";
 import "./styles.css";
 
 function formatUnknownError(err: unknown): string {
@@ -19,6 +20,7 @@ function formatUnknownError(err: unknown): string {
 const app = createApp(App);
 
 app.directive("mask-close", vMaskClose);
+app.directive("textarea-height", vTextareaHeight);
 
 app.config.errorHandler = (err, _instance, info) => {
   api.logFrontendError("ERROR", `vue:${info || "unknown"}`, formatUnknownError(err));

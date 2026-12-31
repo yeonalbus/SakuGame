@@ -58,6 +58,10 @@ button:disabled {
   cursor: not-allowed;
 }
 
+textarea {
+  resize: vertical;
+}
+
 button.primary {
   background: var(--accent);
   border-color: var(--accent);
@@ -4574,6 +4578,11 @@ button.gdet-tag-pill:hover {
 .earc-body select:focus,
 .earc-body textarea:focus {
   border-color: var(--accent-dim);
+}
+
+.earc-body textarea {
+  resize: vertical;
+  min-height: 72px;
 }
 
 .earc-sec-head {

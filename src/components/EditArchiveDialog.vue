@@ -3255,7 +3255,12 @@ async function requestClose() {
                   </div>
                   <div>
                     <label class="earc-label">正文内容</label>
-                    <textarea v-model="sec.body" rows="4" placeholder="输入段落正文…" />
+                    <textarea
+                      v-model="sec.body"
+                      v-textarea-height="detailSub === 'notes' ? 'notes' : 'detail'"
+                      rows="4"
+                      placeholder="输入段落正文…"
+                    />
                   </div>
                 </template>
 
@@ -3402,7 +3407,12 @@ async function requestClose() {
                   </div>
                   <div>
                     <label class="earc-label">更新说明内容</label>
-                    <textarea v-model="c.body" rows="6" placeholder="输入更新说明内容…" />
+                    <textarea
+                      v-model="c.body"
+                      v-textarea-height="'changelog'"
+                      rows="6"
+                      placeholder="输入更新说明内容…"
+                    />
                   </div>
                 </template>
 

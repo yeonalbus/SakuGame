@@ -600,6 +600,7 @@ onUnmounted(() => {
             <textarea
               v-if="!(draft.markdown && editorViewMode === 'preview')"
               v-model="draft.body"
+              v-textarea-height="'memo'"
               rows="9"
               placeholder="记录命名规范、搜刮进度、仓库迁移待办…（支持单回车换行）"
             />
@@ -1246,6 +1247,7 @@ onUnmounted(() => {
 }
 .note-modal-body textarea {
   resize: vertical;
+  min-height: 72px;
   line-height: 1.65;
 }
 
