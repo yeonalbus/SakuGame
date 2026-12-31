@@ -1,7 +1,7 @@
 # SakuGame 项目结构（PROJECT_TREE）
 
 > 维护者：AI（`DSPlans/` 体系）。目录结构或文件职责发生变化时同步更新本文件（发布流程 §5）。
-> 最近更新：2026-12-24（v0.10.0 发布准备）
+> 最近更新：2026-12-31（v1.0.0 发布准备）
 
 ## 一、根目录
 
@@ -42,6 +42,9 @@ SakuGame/
 | `main.ts` | 应用入口：创建 Vue 应用并挂载 |
 | `App.vue` | 根组件：无边框标题栏、视图切换（主页 / 搬运 / 收藏架书架墙 / 详情 / 设置 / v0.9.0 推荐页）、统一数据源（`repositories` + 全库 `games` + `collections` + `homeScope` 含本机 SSD 范围 + 侧栏计数，监听扫描完成、搬运结束与游玩状态刷新）、下钻来源高亮（含推荐页来源）与滚动记忆清理、v0.7.0 启动延迟 3s 静默更新检测与提示条 |
 | `confirm.ts` | 全局二次确认弹窗服务 |
+| `maskClose.ts` | 全局 `v-mask-close` 指令：校验 `pointerdown` 与 `click` 双端同靶，防止框选文本滑出遮罩时误关弹窗 |
+| `textareaHeight.ts` | 全局 `v-textarea-height` 指令：按编辑框类型（`detail` / `notes` / `changelog` / `memo`）独立记忆并恢复纵向高度 |
+| `writeback.ts` | 缓存回写与目录找回前置辅助逻辑（供详情页与主页共用） |
 | `api.ts` | Tauri IPC 封装：仓库（含类型编辑与删除预览）、档案/版本删除预览、档案/版本与语言/启动配置、自定义语言词表与 Markdown 默认开关、可执行文件、黑名单、扫描、缓存池、搬运、v0.8.0 SSD → HDD 整游戏入库（预检 / 启动 / 重试失败文件）、v0.9.0 智能淘汰推荐（计划 / 反馈 / 变更预检）与抽卡推荐（抽卡 / 计数 / 反馈 / 清空冷却）、启动、在线元数据、我的随笔与配图导入、启动器插件列表、版本更新检测、失效记录、应用路径与文件管理器直达、收藏架 CRUD（8 个命令）+ 事件（`scan://*` / `transfer://*` / `cache://usage` / `play://state`） |
 | `types.ts` | 与 Rust `models.rs` 对应的 TS 类型（snake_case 字段，与 serde 输出一致），含 `HomeScope`（含 `local`）、`StorageType`、`LaunchMode`、`LauncherInfo`、`AppUpdateInfo`、`ArchivePreflightResult`、`DeleteCachePreview`、`AppPathsInfo`、`CollectionRow`、`PlayStateEvent`、`TagItem`、版本语言与随笔字段，以及 v0.9.0 淘汰候选 / 推荐卡 / 筛选请求等类型 |
 | `homeFilterState.ts` | 主页筛选状态：模块级持久的搜索草稿 / 已生效词 / 历史（localStorage 10 条）/ 六维筛选（作品类型 / 年份 / 标签 / 版本语言均支持 `+`/`-` 双态，含元数据状态与年龄）/ 面板展开；词表归一、跨字段 AND 搜索、`matchesScope` 统一范围口径与 `jumpTo*` 覆盖式直达函数 |
